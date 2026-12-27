@@ -1,0 +1,43 @@
+namespace access
+
+priv fn inference_indicator(key: str, label: str, description: str) -> str {
+    let extra = ""
+    if key == "p95" { extra = "<span data-first-count></span>" }
+    let html = "<div><dt>$label</dt><dd data-$key></dd><dd>$extra"
+    html.push("<svg viewBox=\"0 0 900 60\" preserveAspectRatio=\"none\" role=\"img\" aria-label=\"$description over the last 15 minutes\">")
+    html.push(r#"<path class="inference-grid" d="M0 56H900 M300 4V56 M600 4V56"/>
+        <path class="inference-trend" vector-effect="non-scaling-stroke"/>
+        <path class="inference-selection" vector-effect="non-scaling-stroke"/>
+        </svg></dd></div>"#)
+    html
+}
+
+priv fn inference_panel(id: str) -> str {
+    let spark = escape_text(id)
+    let html = "<section data-inference=\"$spark\" hidden>"
+    html.push(r#"<link rel="stylesheet" href="/assets/inference.css">
+        <h2>Model performance</h2>
+        <p data-inference-totals hidden></p>
+        <div data-inference-rows></div>
+        <template id="inference-service">
+            <article data-inference-service>
+                <h3></h3>
+                <p data-inference-source></p>
+                <p data-inference-summary></p>
+            </article>
+        </template>
+        <template id="inference-engine">
+            <div data-engine>
+                <h4></h4>
+                <dl>"#)
+    html.push(inference_indicator("rate", "Generation", "Generated tokens per second"))
+    html.push(inference_indicator("waiting", "Queue", "Requests waiting"))
+    html.push(inference_indicator("cache", "KV cache used", "Percentage of attention cache used"))
+    html.push(inference_indicator("p95", "First token · p95 · 1 min", "Estimated 95th percentile time to first token in milliseconds"))
+    html.push(r#"</dl>
+            </div>
+        </template>
+        <script src="/assets/inference.js" defer></script>
+    </section>"#)
+    html
+}

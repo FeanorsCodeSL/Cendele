@@ -1,0 +1,44 @@
+namespace access
+
+priv fn inference_histogram(tick: u64) -> Observation {
+    inference_sample(tick, [Engine {
+        scope: "0"
+        tokens: .Some(1000 + tick)
+        waiting: .Some(3)
+        first_count: .Some(10 + tick)
+        buckets: [
+            Bucket { upper_seconds: .Some(0.1), count: tick },
+            Bucket { upper_seconds: .None, count: 10 + tick }
+        ]
+    }])
+}
+
+test "a non-cumulative increment invalidates the percentile even when both endpoint snapshots are valid" {
+    let history = Vec.new<Observation>()
+    for tick in 1..=60 { history.push(inference_histogram(tick)) }
+    let current = inference_histogram(61)
+    let valid = inference_services("a", current, history)
+    assert valid[0].engines[0].p95_ms == .Some(95.0)
+    history[28].services[0].engines[0].buckets[0].count += 1
+    let invalid = inference_services("a", current, history)
+    assert invalid[0].engines[0].p95_ms == .None
+    assert invalid[0].engines[0].first_count == .Some(60)
+    assert invalid[0].engines[0].tokens_per_second == .Some(1)
+}
+
+test "conflicting duplicate buckets or gauges leave independent counters available" {
+    let history = Vec.new<Observation>()
+    for tick in 1..=60 { history.push(inference_histogram(tick)) }
+    let current = inference_histogram(61)
+    let other = current.services[0].clone()
+    other.engines[0].waiting = .Some(4)
+    other.engines[0].buckets[0].count -= 1
+    current.services.push(other)
+    let rows = inference_services("a", current, history)
+    assert rows.len() == 1
+    assert rows[0].tokens_per_second == .Some(1)
+    assert rows[0].waiting == .None
+    assert rows[0].partial
+    assert rows[0].engines[0].p95_ms == .None
+    assert rows[0].engines[0].first_count == .Some(60)
+}

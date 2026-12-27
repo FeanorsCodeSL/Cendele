@@ -22,3 +22,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 
 - [Discover serving endpoints from bounded local evidence](0005-bounded-local-discovery.md)
 - [Link the agent with an HTTP-only libcurl build](0010-agent-http-dependencies.md)
+
+## Inference
+
+- [Derive rates within a continuous service run](0007-service-counter-identity.md)

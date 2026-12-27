@@ -1,0 +1,19 @@
+{
+    "hub": {
+        "requires": [
+            "history",
+            "discovery"
+        ],
+        "files": [
+            "series.blood",
+            "histogram.blood",
+            "panel.blood"
+        ],
+        "hooks": {
+            "derive_history": "record_inference(id, sample, mut fields)",
+            "project_history": "project_inference(roster, now_ms, mut fields)",
+            "overview_panels": "panels.push(inference_panel(\"\"))",
+            "detail_panels": "panels.push(inference_panel(id))"
+        }
+    }
+}
