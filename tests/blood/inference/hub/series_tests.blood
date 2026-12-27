@@ -1,0 +1,125 @@
+namespace access
+
+priv fn inference_sample(tick: u64, engines: Vec<Engine>) -> Observation {
+    Observation {
+        version: 1
+        generation: "session"
+        sequence: tick
+        tick
+        timestamp: tick
+        measurements: Measurement {}
+        services: [ServiceEvidence {
+            endpoint: "127.0.0.1:8000"
+            generation: "run"
+            names: ["Acorn", "Acorn-chat"]
+            engines: engines.clone()
+            available: true
+        }]
+        peers: []
+    }
+}
+
+priv fn inference_counters(first: u64, second: u64) -> Vec<InferenceService> {
+    let a = Engine { scope: "0", tokens: .Some(100), waiting: .Some(3) }
+    let b = Engine { scope: "0", tokens: .Some(300), waiting: .Some(0) }
+    let old_a = inference_sample(1, [a.clone()])
+    let old_b = inference_sample(1, [b.clone()])
+    a.tokens = .Some(100 + first)
+    b.tokens = .Some(300 + second)
+    let rows = inference_services("a", inference_sample(2, [a]), [old_a])
+    for row in move inference_services("b", inference_sample(2, [b]), [old_b]) { rows.push(row) }
+    rows
+}
+
+test "an eligible service contributes once across aliases, repeated keys and repeated rows" {
+    let a = "a|127.0.0.1:8000|run"
+    let b = "b|127.0.0.1:8000|run"
+    let rows = inference_counters(42, 26)
+    let duplicate = rows[0].clone()
+    rows.push(duplicate)
+    let one = inference_totals(rows, [a.clone(), a.clone()])
+    assert one.tokens_per_second == .Some(42)
+    assert one.waiting == .Some(3)
+    assert one.partial
+    let both = inference_totals(rows, [a, b])
+    assert both.tokens_per_second == .Some(68)
+    assert both.waiting == .Some(3)
+    assert !both.partial
+}
+
+test "no eligible rate stays unknown while an eligible idle service has measured zero" {
+    let rows = inference_counters(42, 0)
+    let unknown = inference_totals(rows, ["a|127.0.0.1:8000|old"])
+    assert unknown.tokens_per_second == .None
+    assert unknown.waiting == .None
+    assert unknown.partial
+    let idle = inference_totals(rows, ["b|127.0.0.1:8000|run"])
+    assert idle.tokens_per_second == .Some(0)
+    assert idle.waiting == .Some(0)
+    assert idle.partial
+}
+
+test "conflicting sources cannot inflate a confirmed contribution" {
+    let rows = inference_counters(42, 26)
+    let other = rows[0].clone()
+    other.tokens_per_second = .Some(43)
+    rows.push(other)
+    let eligible: Vec<str> = ["a|127.0.0.1:8000|run", "b|127.0.0.1:8000|run"]
+    let totals = inference_totals(rows, eligible)
+    assert totals.tokens_per_second == .Some(26)
+    assert totals.waiting == .Some(0)
+    assert totals.partial
+}
+
+test "matching duplicates collapse and overlapping engine and service scopes stay separate" {
+    let whole = Engine { scope: "service", tokens: .Some(1), waiting: .Some(2) }
+    let part = Engine { scope: "0", tokens: .Some(1), waiting: .Some(1) }
+    let before = inference_sample(1, [whole.clone(), part.clone()])
+    whole.tokens = .Some(43)
+    part.tokens = .Some(11)
+    let current = inference_sample(2, [whole.clone(), whole, part])
+    let rows = inference_services("a", current, [before])
+    assert rows.len() == 1
+    assert rows[0].engines.len() == 2
+    assert rows[0].engines[0].tokens_per_second == .Some(42)
+    assert rows[0].engines[1].tokens_per_second == .Some(10)
+    assert rows[0].tokens_per_second == .None
+    assert rows[0].waiting == .None
+    assert rows[0].partial
+}
+
+test "a sequence gap or changed session invalidates rates independently of gauges" {
+    let before = inference_sample(1, [Engine { scope: "0", tokens: .Some(10) }])
+    let now = inference_sample(2, [Engine {
+        scope: "0"
+        tokens: .Some(52)
+        cache: .Some(0.75)
+        waiting: .Some(3)
+    }])
+    now.sequence = 3
+    let missing = inference_services("a", now, [before.clone()])
+    assert missing[0].tokens_per_second == .None
+    assert missing[0].waiting == .Some(3)
+    now.sequence = 2
+    now.generation = "reconnected"
+    let restarted = inference_services("a", now, [before])
+    assert restarted[0].tokens_per_second == .None
+    assert restarted[0].engines[0].cache_pct == .Some(75.0)
+}
+
+test "an invalid counter and out of range cache cannot mask a disjoint valid engine" {
+    let before = inference_sample(1, [
+        Engine { scope: "0", tokens: .Some(100) },
+        Engine { scope: "1", tokens: .Some(1) }
+    ])
+    let now = inference_sample(2, [
+        Engine { scope: "0", tokens: .Some(9007199254740992), cache: .Some(1.25) },
+        Engine { scope: "1", tokens: .Some(3), cache: .Some(0.0) }
+    ])
+    let rows = inference_services("a", now, [before])
+    assert rows[0].tokens_per_second == .Some(2)
+    assert rows[0].partial
+    assert rows[0].engines[0].cache_pct == .None
+    assert rows[0].engines[0].tokens_per_second == .None
+    assert rows[0].engines[1].cache_pct == .Some(0.0)
+}

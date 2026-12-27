@@ -1,0 +1,76 @@
+namespace access
+
+priv fn same_inference_buckets(a: Engine, b: Engine) -> bool {
+    if a.buckets.len() != b.buckets.len() { return false }
+    for i in 0..a.buckets.len() {
+        if a.buckets[i].count != b.buckets[i].count ||
+           a.buckets[i].upper_seconds != b.buckets[i].upper_seconds { return false }
+    }
+    true
+}
+
+priv fn compatible_buckets(earlier: Engine, later: Engine) -> bool {
+    let .Some(before) = earlier.first_count else { return false }
+    let .Some(after) = later.first_count else { return false }
+    let size = earlier.buckets.len()
+    if size < 2 || later.buckets.len() != size { return false }
+    let lower = 0.0
+    let cumulative: u64 = 0
+    let delta: u64 = 0
+    for i in 0..size {
+        let start = earlier.buckets[i]
+        let end = later.buckets[i]
+        if start.upper_seconds != end.upper_seconds || start.count < cumulative ||
+           end.count < start.count || end.count - start.count < delta { return false }
+        let .Some(upper) = start.upper_seconds else {
+            return i + 1 == size && start.count == before && end.count == after
+        }
+        if !std.f64.is_finite(upper) || upper <= lower { return false }
+        lower = upper
+        cumulative = start.count
+        delta = end.count - start.count
+    }
+    false
+}
+
+priv fn inference_percentile(earlier: Engine, later: Engine, count: u64) -> Option<f64> {
+    if count < 20 { return .None }
+    let rank = 95 * count
+    let lower = 0.0
+    let below: u64 = 0
+    for i in 0..later.buckets.len() {
+        let bucket = later.buckets[i]
+        let .Some(upper) = bucket.upper_seconds else { return .None }
+        let cumulative = bucket.count - earlier.buckets[i].count
+        if cumulative * 100 >= rank {
+            let fraction = (rank - below * 100).to_f64() / ((cumulative - below) * 100).to_f64()
+            let ms = (lower + (upper - lower) * fraction) * 1000.0
+            if !std.f64.is_finite(ms) { return .None }
+            return .Some(ms)
+        }
+        below = cumulative
+        lower = upper
+    }
+    .None
+}
+
+priv fn inference_latency(history: Vec<Observation>, sample: Observation, service: ServiceEvidence,
+                          engine: Engine, mut reading: InferenceEngine) {
+    if history.len() != 60 { return }
+    let .Some(total) = inference_count(engine.first_count) else { return }
+    let next = engine.clone()
+    let compatible = true
+    for offset in 1..=60 {
+        let previous = history[60 - offset]
+        if !inference_contiguous(previous, sample, offset) { return }
+        let .Some(earlier) = inference_source(previous, service, engine.scope) else { return }
+        let .Some(count) = inference_count(earlier.first_count) else { return }
+        if count > (next.first_count ?? 0) { return }
+        compatible = compatible && compatible_buckets(earlier, next)
+        if offset == 60 {
+            reading.first_count = .Some(total - count)
+            if compatible { reading.p95_ms = inference_percentile(earlier, engine, total - count) }
+        }
+        next = earlier
+    }
+}

@@ -72,3 +72,14 @@ Another visible name for the same served model.
 
 **Service generation**
 One observed run of a service at an endpoint. Its counters share a continuous identity.
+
+### Inference
+
+**Time to first token**
+Elapsed time from a request to the first generated token. The dashboard estimates the 95th percentile over one minute.
+
+**Generation rate**
+Number of new output tokens generated each second.
+
+**KV cache**
+Memory an inference engine reserves to reuse attention keys and values. The dashboard shows how much of that space is in use.
