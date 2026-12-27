@@ -38,4 +38,5 @@ The agent never follows redirects, probes a peer or requires credentials for inf
 ## Topics
 
 - [Local models and metrics](models.md)
+- [Coordination peer and worker checks](peers.md): Interface addresses, netlink socket inspection, and local worker process detection.
 - [Product contract](stories/models.md)

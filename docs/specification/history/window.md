@@ -1,7 +1,7 @@
 # Observation window and contact state
 [History](README.md) · [System specification](../README.md)
 
-The [retention decision](../../adr/0003-receipt-time-window.md) governs this extension to [report admission](../registration/pairing.md#observation-admission).
+The [retention decision](../../adr/0003-receipt-time-window.md) governs this extension to [report admission](../registration/reporting.md).
 
 ## Assign a report
 

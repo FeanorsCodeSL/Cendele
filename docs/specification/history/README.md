@@ -37,4 +37,6 @@ Additional viewers never trigger collection. An outage leaves gaps. An observed 
 ## Topics
 
 - [Observation window and contact state](window.md)
+- [Snapshot pagination and browser cache](snapshot.md): Cursor pagination, page and queued payload budgets, and browser history cache.
+- [Contact and sensor freshness](freshness.md): Missing, stale, and offline thresholds, freshness keys, and initial-render hooks.
 - [Product contract](stories/window.md)
