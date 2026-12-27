@@ -1,6 +1,12 @@
 # T9 — Compare the cost of the two deployments
 
-Status: Next
+Status: Doing
+
+Branch: t9-measurement
+
+Worktree: .worktrees/t9-measurement
+
+Session: spark-monitoring
 
 Provide an operator-run comparison of both placements with matched inference trials. Report all process, container and agent costs, missed observations and both inference measures. Exercise three real machines under separately authorized conditions. Keep research captures and measurement reports outside telemetry retention.
 
