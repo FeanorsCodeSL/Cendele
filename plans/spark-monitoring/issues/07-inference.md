@@ -1,6 +1,6 @@
 # T7 — Show throughput, queue, cache and meaningful first-token latency
 
-Status: Doing
+Status: Integrated
 
 Branch: t7-inference
 
@@ -29,3 +29,7 @@ Show each service’s derived measurements and trends. Compute current rates, qu
 - `docs/specification/README.md`, `docs/specification/implementation.md` and `docs/REPO_NAVIGATION_MAP.md` for inference and `src/inference/**` including any owned files outside `src/`.
 - `docs/agents/verify.md` for RATE-01.
 - `GLOSSARY.md` (time to first token, generation rate, KV cache).
+
+## Integration evidence
+
+The worktree passed python scripts/check.py for RATE-01, FIND-01, LIVE-01 and LIVE-02, 19 Hub and 14 native agent Blood tests and the documentation check. The integrated 4e916c2 passed all five RATE-01 cases. python scripts/live.py RATE-01 exercised a controlled vLLM metrics endpoint and Chromium. .artifacts/RATE-01/ records 42 then 10 tokens/s, an insufficient count of 19, 150 ms for 20 first tokens and an unavailable rate after reset. Independent real model verification remains open.
