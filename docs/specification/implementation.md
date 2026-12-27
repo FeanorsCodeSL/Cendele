@@ -9,7 +9,7 @@ Source path → owning capability. `KB-MAP` fails when a path that a `source_are
 | `deploy/hub/**` | [Access](access/README.md) |
 | `workspace.blood`, `.dockerignore`, `scripts/*.py`, `tests/support/**`, `tests/blood/**` | [Engineering](engineering/README.md) |
 | `src/registration/**` | [Registration](registration/README.md) |
-| `deploy/agent/**`, `tests/support/agents.py` | [Registration](registration/README.md) |
+| `deploy/agent/**` | [Registration](registration/README.md) |
 | `src/hardware/**` | [Hardware](hardware/README.md) |
 | `src/history/**` | [History](history/README.md) |
 | `src/discovery/**` | [Discovery](discovery/README.md) |

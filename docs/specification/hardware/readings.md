@@ -1,7 +1,7 @@
 # Hardware readings
 [Hardware](README.md) · [System specification](../README.md)
 
-The [probe decision](../../adr/0004-optional-hardware-probes.md) governs these extensions to the [measurement schema](../registration/pairing.md#shared-contracts).
+The [probe decision](../../adr/0004-optional-hardware-probes.md) governs these extensions to the [measurement schema](../registration/contracts.md).
 
 ## Sample hardware
 

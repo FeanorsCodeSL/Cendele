@@ -1,7 +1,7 @@
 # Local models and metrics
 [Discovery](README.md) · [System specification](../README.md)
 
-The [discovery decision](../../adr/0005-bounded-local-discovery.md) governs the [service and peer evidence](../registration/pairing.md#shared-contracts) a Spark supplies.
+The [discovery decision](../../adr/0005-bounded-local-discovery.md) governs the [service and peer evidence](../registration/contracts.md) a Spark supplies.
 
 ## Select local sources
 

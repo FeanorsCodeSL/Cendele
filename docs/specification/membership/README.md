@@ -36,5 +36,6 @@ An ambiguous service contributes no throughput or queue count until resolved. A 
 
 ## Topics
 
+- [Worker corroboration and matching](matching.md): Peer socket corroboration, three-tick streaks, competing endpoints, and eligibility.
 - [Review and apply a worker match](review.md)
 - [Product contract](stories/review.md)

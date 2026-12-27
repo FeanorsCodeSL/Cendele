@@ -43,4 +43,6 @@ No listener on the Spark. A code can yield only one credential. Restart or crede
 ## Topics
 
 - [Pairing, identity and reporting](pairing.md)
+- [Observation reporting and admission](reporting.md): Agent sessions, sampling cadence, payload admission, and backoff.
+- [Shared wire, hook, and browser contracts](contracts.md): Wire structs, Blood extension hooks, and shared browser snapshot polling.
 - [Product contract](stories/pairing.md)

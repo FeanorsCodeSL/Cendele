@@ -39,4 +39,5 @@ A foreign site cannot sign an administrator in or out. An invalid identity block
 ## Topics
 
 - [Hub trust and sessions](hub.md)
+- [Browser requests and sessions](sessions.md): HTTP dispatch, origin and CSRF protection, sign-in rate limits, and session cookies.
 - [Hub product contract](stories/hub.md)

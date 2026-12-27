@@ -37,4 +37,6 @@ A delayed or inaccessible sensor cannot hide other data. Frozen shared counters 
 ## Topics
 
 - [Hardware readings](readings.md)
+- [GPU telemetry source selection](gpu.md): DGX Spark shared-driver telemetry, freshness checks, and NVML fallback.
+- [Network port rates and display](network.md): Ethernet and RDMA sysfs counters, rate derivation, and hardware panel display.
 - [Product contract](stories/readings.md)

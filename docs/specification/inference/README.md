@@ -35,4 +35,5 @@ Aliases and workers do not multiply generation rates. Invalid intervals remain g
 ## Topics
 
 - [Read service performance](performance.md)
+- [Inference browser panel](panel.md): Overview and Spark detail cards, sparklines, and missing or insufficient data display.
 - [Product contract](stories/performance.md)
