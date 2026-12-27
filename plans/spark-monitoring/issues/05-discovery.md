@@ -1,6 +1,6 @@
 # T5 — Discover locally served vLLM models without host administration
 
-Status: Doing
+Status: Integrated
 
 Branch: t5-discovery
 
@@ -29,3 +29,7 @@ Display automatic local service discovery and model changes even when workers ha
 - `docs/specification/README.md`, `docs/specification/implementation.md` and `docs/REPO_NAVIGATION_MAP.md` for discovery and `src/discovery/**` including any owned files outside `src/`.
 - `docs/agents/verify.md` for FIND-01.
 - `GLOSSARY.md` (serving endpoint, alias, service generation).
+
+## Integration evidence
+
+After syncing hardware and history, python scripts/check.py passed FIND-01, HOST-01, LIVE-01, LIVE-02 and PAIR-01. The documentation check and integrated FIND-01 at 227288c passed. python scripts/live.py FIND-01 recorded an inventory change and an unavailable service with fresh hardware (.artifacts/FIND-01/). The passive socket reader recognized a controlled local worker link and its withdrawal. A sixty-second Linux amd64 Docker run with three native agents and a test metrics endpoint recorded 60 reports each, 8708–8892 KiB resident per agent and 0.166–0.182% of one core (.artifacts/measurement/local-diag.json). These are intermediate measurements without a GPU workload. Physical vLLM validation remains open.
