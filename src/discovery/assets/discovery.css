@@ -1,0 +1,24 @@
+[data-discovery] {
+    clear: both;
+    margin-top: 1.75rem;
+    overflow-wrap: anywhere;
+}
+[data-discovery] ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    gap: 1rem;
+    list-style: none;
+    padding: 0;
+    margin: .85rem 0 0;
+}
+[data-discovery] ul:not(:empty) + p { display: none }
+[data-service] {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 15px;
+    padding: 1rem 1.25rem;
+}
+[data-service] p { font-size: .9rem; margin-bottom: .35rem }
+[data-service] strong { color: var(--accent); font-weight: 600 }
+[data-service="missing"] strong { color: var(--warn) }
+[data-connection="disconnected"] [data-service] strong { color: var(--muted) }

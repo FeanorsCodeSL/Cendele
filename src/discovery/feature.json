@@ -1,0 +1,39 @@
+{
+    "hub": {
+        "requires": [
+            "registration"
+        ],
+        "files": [
+            "panel.blood"
+        ],
+        "hooks": {
+            "overview_panels": "panels.push(discovery_panel(\"\"))",
+            "detail_panels": "panels.push(discovery_panel(id))"
+        }
+    },
+    "agent": {
+        "requires": [
+            "registration"
+        ],
+        "files": [
+            "local.blood",
+            "inventory.blood",
+            "metrics.blood",
+            "native/discovery.c",
+            "native/discovery.h",
+            "native/peers.c"
+        ],
+        "extern": "discovery.ffi",
+        "link": {
+            "c_sources": [
+                "native/discovery.c",
+                "native/peers.c"
+            ]
+        },
+        "hooks": {
+            "start_collectors": "configure_discovery()",
+            "begin_collection": "begin_discovery(tick, deadline_ns)",
+            "collect_extra": "collect_discovery(mut sample, deadline_ns)"
+        }
+    }
+}

@@ -95,6 +95,10 @@ def stage(role: str, folder: Path, testing: bool) -> Path:
     assets.mkdir()
     manifest = target / "package.blood"
     package = manifest.read_text()
+    transport = Path("/transport/libcendele_http.a")
+    if role == "agent" and transport.is_file():
+        shutil.copyfile(transport, target / "native" / transport.name)
+        package = package.replace('libs: ["curl"', 'lib_dirs: ["native"]\n            libs: ["cendele_http"')
     owners = [base]
     hooks = {}
     for directory, data in features(role):
@@ -102,6 +106,8 @@ def stage(role: str, folder: Path, testing: bool) -> Path:
         for name in data.get("files", []):
             path = directory / name
             destination = target / name
+            if path.suffix == ".blood":
+                destination = destination.with_name(f"{directory.name}_{destination.name}")
             if destination.exists() or directory not in path.resolve().parents or target not in destination.resolve().parents:
                 raise ValueError(f"Invalid or duplicate feature file {name}")
             destination.parent.mkdir(exist_ok=True, parents=True)
@@ -154,7 +160,11 @@ def build(role: str, output: Path, testing: bool) -> None:
         ):
             subprocess.run(["blood", *args], cwd=folder, check=True,
                            env={**os.environ, "BLOOD_OFFLINE": "1", "BLOOD_NO_VERDICT_CACHE": "1"})
-        shutil.copytree(assets, output / "assets", dirs_exist_ok=True)
+        if role == "hub":
+            shutil.copytree(assets, output / "assets", dirs_exist_ok=True)
+        if role == "agent" and Path("/transport").exists():
+            for name in ("curl-COPYING", "curl-version"):
+                shutil.copyfile(Path("/transport") / name, output / name)
 
 
 if __name__ == "__main__":

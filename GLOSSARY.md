@@ -45,3 +45,14 @@ A one-use secret that authorizes one Spark to receive its own credential.
 
 **Agent identity**
 The Hub’s permanent identifier for a Spark. Replacing a lost credential keeps this identifier.
+
+### Discovery
+
+**Serving endpoint**
+A local address and port at which an inference service answers requests.
+
+**Alias**
+Another visible name for the same served model.
+
+**Service generation**
+One observed run of a service at an endpoint. Its counters share a continuous identity.

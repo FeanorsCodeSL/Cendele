@@ -9,3 +9,8 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## Registration
 
 - [Bind each Spark to a permanent identity and a short-lived pairing code](0002-agent-identity.md)
+
+## Discovery
+
+- [Discover serving endpoints from bounded local evidence](0005-bounded-local-discovery.md)
+- [Link the agent with an HTTP-only libcurl build](0010-agent-http-dependencies.md)

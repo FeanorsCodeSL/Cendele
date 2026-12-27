@@ -1,0 +1,49 @@
+namespace registration
+
+test "inventory is bounded, deduplicated and subordinate to permitted metric labels" {
+    let catalog = r#"{"data":[{"id":"Org/Model","root":"hidden"},{"id":"alias"},{"id":"alias"},{"id":"/a/path"},{"id":"hf_private"}]}"#
+    let names = model_names("Org/Model", catalog)
+    assert names.len() == 2
+    assert names[0] == "Org/Model"
+    assert names[1] == "alias"
+    assert model_names("other", catalog).len() == 1
+    assert model_names("other", "broken")[0] == "other"
+    assert model_names("", "broken").is_empty()
+    assert model_names("", catalog).len() == 2
+    for name in [
+        ".hidden", "../B", "/x", "C:/file", "sk-apikey", "x/y/z", "https://x", "x\\y",
+        "ghp_hidden", "a/.env", "my_token", "BearER-123", "Aa123456789012345678901234567890",
+        "two words", "a<alert>", "key.pem"
+    ] {
+        assert !display_name(name)
+    }
+}
+
+test "aliases keep a generation, model change, reset, restart and gaps rotate it" {
+    let state = ServiceState {}
+    let metrics = parse_metrics(r#"vllm:generation_tokens_total{model_name="A"} 42"#)
+    assert due_inventory(state, metrics, 1)
+    update_inventory(mut state, metrics, 1, .Some(r#"{"data":[{"id":"A"}]}"#), "one")
+    for tick in 2..16 {
+        assert !due_inventory(state, metrics, tick)
+        update_inventory(mut state, metrics, tick, .None, "")
+    }
+    assert due_inventory(state, metrics, 16)
+    update_inventory(mut state, metrics, 16, .Some(r#"{"data":[{"id":"A"},{"id":"B"}]}"#), "two")
+    assert state.generation == "one"
+    assert state.names.len() == 2
+    metrics.model = "B"
+    assert due_inventory(state, metrics, 17)
+    update_inventory(mut state, metrics, 17, .Some(""), "three")
+    assert state.generation == "three"
+    assert state.names.len() == 1
+    metrics.engines[0].tokens = .Some(1)
+    assert due_inventory(state, metrics, 18)
+    update_inventory(mut state, metrics, 18, .Some(""), "four")
+    assert state.generation == "four"
+    metrics.start = "1000"
+    update_inventory(mut state, metrics, 19, .Some(""), "five")
+    assert state.generation == "start-1000"
+    update_inventory(mut state, metrics, 21, .Some(""), "six")
+    assert state.generation == "six"
+}

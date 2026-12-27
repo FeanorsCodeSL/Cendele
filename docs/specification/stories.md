@@ -6,3 +6,4 @@ The product contracts of Cendelë, one per feature. Each contract says what a pe
 |---|---|
 | [Access](access/stories/hub.md) | HUB-01, HUB-02 |
 | [Registration](registration/stories/pairing.md) | PAIR-01 |
+| [Discovery](discovery/stories/models.md) | FIND-01 |

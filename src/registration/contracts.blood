@@ -44,6 +44,7 @@ pub struct ServiceEvidence {
     names: Vec<str>
     engines: Vec<Engine>
     available: bool
+    @std.Json(omit_empty) missing_seconds: Option<u64> = .None
 }
 
 @derive(std.Json)
