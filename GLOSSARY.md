@@ -96,3 +96,7 @@ A proposed group that the administrator accepted for a specific deployment and w
 
 **Selected second**
 The moment shared by the overview and Spark details until the operator returns to live readings or the moment expires.
+
+### Measurement
+
+A **matched pair** is a baseline trial with monitoring off and its equivalent with monitoring on. A **placement** identifies the host that runs the Hub. A **rehearsal** uses controlled inputs to exercise reporting without measuring physical inference.

@@ -34,3 +34,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## Overview
 
 - [Keep one selected second across the dashboard](0008-shared-selection.md)
+
+## Measurement
+
+- [Compare inference with matched monitoring trials](0009-paired-overhead-evidence.md)

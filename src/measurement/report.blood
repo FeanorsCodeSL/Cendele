@@ -1,0 +1,168 @@
+namespace measurement
+
+@derive(std.Json)
+pub struct Report {
+    trials: Vec<Reading> = Vec.new()
+    groups: Vec<Group> = Vec.new()
+}
+
+@derive(std.Json)
+pub struct Group {
+    placement: str
+    scenario: str
+    status: str = "inconclusive"
+    matched: u64 = 0
+    reasons: Vec<str> = Vec.new()
+    pairs: Vec<Pair> = Vec.new()
+    generation_delta_tps: Option<Spread> = .None
+    first_token_delta_ms: Option<Spread> = .None
+}
+
+@derive(std.Json)
+pub struct Pair {
+    pair: str
+    baseline: Option<u64> = .None
+    monitored: Option<u64> = .None
+    reasons: Vec<str> = Vec.new()
+    generation_delta_tps: Option<f64> = .None
+    first_token_delta_ms: Option<f64> = .None
+}
+
+@derive(Copy, std.Json)
+pub struct Spread {
+    min: f64
+    max: f64
+    mean: f64
+}
+
+pub fn compare(trials: Vec<Trial>) -> Report {
+    let report = Report {}
+    let conditions = Set.new<str>()
+    let empty_ids = Set.new<str>()
+    for trial in trials {
+        let reading = assess(trial)
+        if trial.scenario == "empty_hub" && !empty_ids.insert("${trial.placement}/${trial.pair}") {
+            reading.reasons.push("duplicate_empty_hub")
+        }
+        report.trials.push(reading)
+    }
+    for trial in trials {
+        if trial.scenario == "empty_hub" || !conditions.insert("${trial.placement}/${trial.scenario}") { continue }
+        report.groups.push(summarize(report.trials, trial.placement, trial.scenario))
+    }
+    report
+}
+
+priv fn summarize(readings: Vec<Reading>, placement: str, scenario: str) -> Group {
+    let group = Group { placement: placement.clone(), scenario: scenario.clone() }
+    let ids = Set.new<str>()
+    let reference: Option<u64> = .None
+    let previous_order: Option<u64> = .None
+    let generation = Vec.new<f64>()
+    let latency = Vec.new<f64>()
+    for reading in readings {
+        let trial = reading.trial
+        if trial.placement != placement || trial.scenario != scenario || !ids.insert(trial.pair.clone()) { continue }
+        let pair = find_halves(readings, trial)
+        if pair.baseline is .Some(off) && pair.monitored is .Some(on) {
+            let baseline = readings[off].trial
+            let monitored = readings[on].trial
+            if previous_order == .Some(baseline.order) { include(mut group.reasons, "non_alternating_order") }
+            previous_order = .Some(baseline.order)
+            check_conditions(baseline, monitored, mut pair.reasons)
+            if reference is .Some(first) { check_conditions(readings[first].trial, monitored, mut pair.reasons) }
+            if pair.reasons.is_empty() {
+                reference = .Some(on)
+                group.matched += 1
+                if baseline.generation_tps is .Some(off_rate) && monitored.generation_tps is .Some(on_rate) &&
+                   baseline.first_token_ms is .Some(off_delay) && monitored.first_token_ms is .Some(on_delay) {
+                    let rate = on_rate - off_rate
+                    let delay = on_delay - off_delay
+                    pair.generation_delta_tps = .Some(rate)
+                    pair.first_token_delta_ms = .Some(delay)
+                    generation.push(rate)
+                    latency.push(delay)
+                }
+            }
+        }
+        for reason in pair.reasons { include(mut group.reasons, reason) }
+        group.pairs.push(pair)
+    }
+    if group.matched < 3 { group.reasons.push("fewer_than_three_pairs") }
+    if reference is .Some(index) && !has_empty_hub(readings, placement, readings[index].trial.hardware) {
+        group.reasons.push("incomplete_empty_hub")
+    }
+    if group.reasons.is_empty() { group.status = "matched" }
+    group.generation_delta_tps = spread(generation)
+    group.first_token_delta_ms = spread(latency)
+    group
+}
+
+priv fn find_halves(readings: Vec<Reading>, trial: Trial) -> Pair {
+    let pair = Pair { pair: trial.pair.clone() }
+    let off = Vec.new<u64>()
+    let on = Vec.new<u64>()
+    let position: u64 = 0
+    for i in 0..readings.len() {
+        let row = readings[i]
+        if row.trial.placement != trial.placement || row.trial.scenario != trial.scenario { continue }
+        if position > 0 { position += 1 }
+        if row.trial.pair != trial.pair { continue }
+        if position == 0 { position = 1 }
+        if row.trial.order != position { include(mut pair.reasons, "invalid_order") }
+        if row.trial.enabled { on.push(i) } else { off.push(i) }
+        for reason in row.reasons { include(mut pair.reasons, reason) }
+    }
+    if off.is_empty() { pair.reasons.push("missing_baseline") }
+    if on.is_empty() { pair.reasons.push("missing_monitored") }
+    if off.len() > 1 || on.len() > 1 { pair.reasons.push("duplicate_half") }
+    if off.len() == 1 { pair.baseline = .Some(off[0]) }
+    if on.len() == 1 { pair.monitored = .Some(on[0]) }
+    pair
+}
+
+priv fn check_conditions(a: Trial, b: Trial, mut reasons: Vec<str>) {
+    if a.hardware != b.hardware { include(mut reasons, "changed_hardware") }
+    if a.model != b.model { include(mut reasons, "changed_model") }
+    if a.workload != b.workload { include(mut reasons, "changed_workload") }
+    if a.prompt_mix != b.prompt_mix { include(mut reasons, "changed_prompt_mix") }
+    if a.warmup != b.warmup { include(mut reasons, "changed_warmup") }
+    if a.elapsed_s != b.elapsed_s { include(mut reasons, "changed_elapsed_s") }
+    if scopes(a, !a.enabled) != scopes(b, !a.enabled) { include(mut reasons, "changed_scopes") }
+}
+
+priv fn scopes(trial: Trial, hosts_only: bool) -> Vec<str> {
+    let names = Vec.new<str>()
+    for cost in trial.costs {
+        if !hosts_only || cost.kind == "host" { names.push("${cost.kind}/${cost.name}") }
+    }
+    names.sort()
+    names
+}
+
+priv fn include(mut reasons: Vec<str>, reason: str) {
+    if !reasons.contains(reason) { reasons.push(reason.clone()) }
+}
+
+priv fn has_empty_hub(readings: Vec<Reading>, placement: str, hardware: str) -> bool {
+    let found = false
+    for reading in readings {
+        if reading.trial.placement != placement || reading.trial.scenario != "empty_hub" { continue }
+        if !reading.reasons.is_empty() || reading.trial.hardware != hardware { return false }
+        found = true
+    }
+    found
+}
+
+priv fn spread(values: Vec<f64>) -> Option<Spread> {
+    if values.is_empty() { return .None }
+    let low = values[0]
+    let high = values[0]
+    let sum = 0.0
+    for value in values {
+        low = std.num.min(low, value)
+        high = std.num.max(high, value)
+        sum += value
+    }
+    .Some(Spread { min: low, max: high, mean: sum / values.len().to_f64() })
+}

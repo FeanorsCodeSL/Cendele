@@ -21,6 +21,7 @@ What Cendelë does, one capability per folder. A capability's `README.md` says w
 | [Inference](inference/README.md) | Read generation, queue, cache and latency |
 | [Membership](membership/README.md) | Confirm workers and resolve uncertain matches |
 | [Overview](overview/README.md) | Trace a slowdown on the shared timeline |
+| [Measurement](measurement/README.md) | Measurement of monitoring overhead |
 
 ## Maps
 

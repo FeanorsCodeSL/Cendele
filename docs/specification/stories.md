@@ -12,3 +12,4 @@ The product contracts of Cendelë, one per feature. Each contract says what a pe
 | [Inference](inference/stories/performance.md) | RATE-01 |
 | [Membership](membership/stories/review.md) | GROUP-01 |
 | [Overview](overview/stories/timeline.md) | VIEW-01 |
+| [Measurement](measurement/stories/comparison.md) | COST-01 |

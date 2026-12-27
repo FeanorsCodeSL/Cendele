@@ -3,6 +3,10 @@
 
 Read this for the trust and request boundaries of the [private Hub](../../adr/0001-local-hub-trust.md). The [operator guide](../../../README.md) owns the installation commands.
 
+The default target in the [Dockerfile](../../../deploy/hub/Dockerfile) runs only the Hub. The [comparison command](../measurement/README.md) is a separate build. It requires no Hub access, credentials or mounted Hub state.
+
+The Ubuntu Hub runtime sets `MALLOC_MMAP_THRESHOLD_=1048576`. With the image's allocator this keeps the large temporary allocation for password checking separate from normal heap reuse. Measure resident memory after repeated sign-ins as well as the peak during one. Password derivation still needs about 32 MiB of temporary space. The [comparison](../measurement/comparison.md) includes the peak.
+
 ## Identity
 
 1. `hub init` requires a private writable `/data` owned by the service user. It stores a salted OpenSSL scrypt verifier and host identity in `hub.db`. The private issuer uses `issuer.key` and `issuer.crt`. Only the latter is distributed.

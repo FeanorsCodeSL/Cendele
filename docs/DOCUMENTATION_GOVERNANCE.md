@@ -26,6 +26,7 @@ Update these documents in the same change as the code.
 | A user-facing behavior, when `user_facing` is true in `docs/knowledge-base.json` | The feature's product contract and its row in `docs/specification/stories.md` |
 | A verification command or live check | [docs/agents/verify.md](agents/verify.md) |
 | A change to packaging or private trust | [Setup](../README.md), [Hub behavior](specification/access/hub.md) and [verification](agents/verify.md) |
+| A benchmark definition, denominator, target or matching rule | [Comparison](specification/measurement/comparison.md), [trial protocol](../tests/hardware/protocol.md), [engineering](specification/engineering/README.md#your-change) and [verification](agents/verify.md) |
 | A kind of change this table does not name | A new row in this table |
 
 ## Ownership
