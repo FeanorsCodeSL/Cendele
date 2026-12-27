@@ -17,3 +17,8 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## History
 
 - [Keep one volatile window anchored to Hub receipt time](0003-receipt-time-window.md)
+
+## Discovery
+
+- [Discover serving endpoints from bounded local evidence](0005-bounded-local-discovery.md)
+- [Link the agent with an HTTP-only libcurl build](0010-agent-http-dependencies.md)

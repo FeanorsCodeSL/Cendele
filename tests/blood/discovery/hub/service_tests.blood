@@ -1,0 +1,21 @@
+namespace access
+
+test "missing metrics suppress names immediately and warn only from three seconds" {
+    let service = ServiceEvidence {
+        endpoint: "127.0.0.1:8000"
+        generation: "run"
+        names: ["A", "B"]
+        engines: []
+        available: true
+    }
+    assert service_label(service) == "A · B"
+    service.available = false
+    service.missing_seconds = .Some(2)
+    assert service_label(service) == "Waiting for metrics"
+    service.missing_seconds = .Some(3)
+    assert service_label(service) == "Service unavailable"
+    assert !service_card("<demo>", service).contains("<demo>")
+    service.available = true
+    service.names.clear()
+    assert service_label(service) == "Model name unavailable"
+}

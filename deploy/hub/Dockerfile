@@ -1,3 +1,4 @@
+ARG ROLE=hub
 FROM ubuntu:24.04 AS toolchain
 ARG TARGETARCH
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -13,7 +14,31 @@ RUN set -eu; case "$TARGETARCH" in \
     ln -s /opt/blood/blood /usr/local/bin/blood; blood --version
 WORKDIR /work
 
-FROM toolchain AS builder
+FROM toolchain AS curl-builder
+RUN sed 's/^Types: deb$/Types: deb-src/;s/^Components: .*$/Components: main/' \
+    /etc/apt/sources.list.d/ubuntu.sources > /etc/apt/sources.list.d/curl.sources \
+    && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    dpkg-dev make autoconf automake libtool pkg-config \
+    && install -d -o _apt /tmp/curl-src && cd /tmp/curl-src && apt-get source curl
+RUN --network=none set -eu; cd /tmp/curl-src/curl-*/; \
+    if [ ! -x ./configure ]; then autoreconf -fi; fi; \
+    CC=clang CFLAGS="-Os -ffunction-sections -fdata-sections -fPIC" ./configure \
+    --disable-shared --enable-static --with-openssl --disable-manual --enable-threaded-resolver \
+    --without-ca-bundle --without-ca-path --without-brotli --without-nghttp2 --without-zstd \
+    --without-libpsl --without-zlib --without-libidn2 --without-libssh2 --disable-ftp --disable-file \
+    --disable-ldap --disable-ldaps --disable-rtsp --disable-dict --disable-telnet --disable-tftp \
+    --disable-pop3 --disable-imap --disable-smtp --disable-gopher --disable-mqtt --disable-smb \
+    --disable-alt-svc --disable-hsts --disable-websockets; \
+    make -s -j8 -C lib; \
+    mkdir /transport; cp lib/.libs/libcurl.a /transport/libcendele_http.a; \
+    cp COPYING /transport/curl-COPYING; dpkg-parsechangelog --show-field Version > /transport/curl-version
+
+FROM toolchain AS hub-sdk
+FROM toolchain AS measure-sdk
+FROM toolchain AS agent-sdk
+COPY --from=curl-builder /transport /transport
+
+FROM ${ROLE}-sdk AS builder
 COPY workspace.blood ./
 COPY scripts/build.py scripts/
 COPY src/ src/
@@ -23,11 +48,11 @@ ARG TESTING=0
 RUN --network=none if [ "$TESTING" = 1 ]; then python3 scripts/build.py "$ROLE" --testing; else python3 scripts/build.py "$ROLE"; fi
 
 FROM scratch AS binary
-COPY --from=builder /out/cendele /cendele
+COPY --from=builder /out/ /
 
 FROM ubuntu:24.04 AS agent-check
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    libcurl4t64 libssl3t64 libjson-c5 && rm -rf /var/lib/apt/lists/* \
+    libssl3t64 libjson-c5 && rm -rf /var/lib/apt/lists/* \
     && install -d -o 10501 -g 10501 -m 0700 /var/lib/cendele
 COPY --from=builder /out/cendele /usr/local/bin/cendele
 USER 10501:10501

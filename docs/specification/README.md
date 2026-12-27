@@ -15,6 +15,7 @@ This repository has no journeys.
 | [Registration](registration/README.md) | Register a Spark and see its first reading |
 | [Hardware](hardware/README.md) | Read Spark hardware and link traffic |
 | [History](history/README.md) | Inspect history and identify missing readings |
+| [Discovery](discovery/README.md) | Discover local vLLM services and model changes |
 
 ## Maps
 

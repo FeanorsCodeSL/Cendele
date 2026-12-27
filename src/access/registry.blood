@@ -13,3 +13,4 @@ pub fn derive_history(_id: str, _sample: Observation, _receipt_ms: u64, mut _fie
 pub fn project_history(_roster: Snapshot, _now_ms: u64, mut _fields: str) needs { Hub } {}
 pub fn initial_reading(_id: str, _value: str) -> str needs { Hub } { _value.clone() }
 pub fn history_eligible(_now_ms: u64, mut _ids: Vec<str>) needs { Hub } {}
+pub fn contact_lapsed(_id: str) -> bool needs { Hub } { false }

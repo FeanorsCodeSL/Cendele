@@ -35,7 +35,7 @@ Build the native ARM64 agent from the repository root on a computer with Docker 
 docker buildx build --platform linux/arm64 --target binary --build-arg ROLE=agent --output type=local,dest=.build/linux-arm64 -f deploy/hub/Dockerfile .
 ```
 
-On each Spark, put the `cendele` binary in `.build/linux-arm64/` beside the checkout’s `deploy/agent/` files. The service uses Linux with systemd, OpenSSL 3 and the OpenSSL build of libcurl. On Ubuntu 24.04 the runtime packages are `libssl3t64` and `libcurl4t64`.
+On each Spark, put the `cendele` binary in `.build/linux-arm64/` beside the checkout’s `deploy/agent/` files. The service uses Linux with systemd and OpenSSL 3. On Ubuntu 24.04 the runtime package is `libssl3t64`. Keep `curl-COPYING` and `curl-version` beside the exported binary. The agent includes a small HTTP-only build of libcurl. Rebuild with `--pull --no-cache` and reinstall for libcurl security updates.
 
 1. In the dashboard choose **Add Spark**, enter a unique name and choose **Create pairing code**. Compare the fingerprint with the one from the Hub console.
 2. Run these commands from the checkout on the Spark. Replace the example address and `HEX` with the Hub’s address and fingerprint. Enter the one-use code at the prompt.
@@ -49,6 +49,16 @@ sudo systemctl enable --now cendele-agent
 3. Open the Spark’s card and check its memory reading. Repeat with a different code for each Spark, including the machine running the Hub if you chose that location. Use the same trusted address on all three.
 
 Codes expire after ten minutes. Use **Cancel code** to withdraw an unused code. If pairing succeeded but the Spark lost its credential, stop the service with `sudo systemctl stop cendele-agent`. Choose **Replace credential** beside that name, repeat the pairing command and restart the service. The same card stays in place. Successful replacement disables the lost credential.
+
+## Find a model
+
+Each agent looks for vLLM on its own loopback port 8000. If a service uses a different local address, add it to `/etc/cendele/agent.json` on that Spark and restart the agent. For example, this also checks port 8100 locally.
+
+```json
+{"bindings":[{"ip":"127.0.0.1","port":8100}],"coordination_port":29501}
+```
+
+The agent can read permitted model names and counters. It never needs an inference password. If access is restricted, the dashboard keeps showing the Spark’s hardware.
 
 ## Map
 

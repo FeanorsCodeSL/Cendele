@@ -22,6 +22,8 @@ Use `Cendelë` in text for people and `cendele` for command names.
 
 Keep compiler tests in `tests/blood/<area>/<role>/*_tests.blood`. They use the namespace of the staged role. Use `python scripts/check.py ID` and `python scripts/live.py ID` with a story ID or `all`. [The harness](../../../scripts/harness.py) reads fourth-level story headings from product contracts. Put `STORY:ID` strings in the matching `tests/cases/ID.py` and `tests/live/ID.py`. The [playbook](../../agents/verify.md) lists prerequisites and artifacts.
 
+Release and test images use the role-specific SDKs in the [Dockerfile](../../../deploy/hub/Dockerfile). The agent SDK supplies the [HTTP archive](../discovery/models.md#select-local-sources). A direct invocation of `scripts/build.py` in the base toolchain uses the system libcurl for development. Measure exported builds.
+
 ## Architectural decisions
 
 No decision record governs this capability.

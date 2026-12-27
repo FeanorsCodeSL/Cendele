@@ -1,0 +1,125 @@
+namespace registration
+
+@derive(std.Json)
+priv struct ModelCard { id: str }
+
+@derive(std.Json)
+priv struct ModelInventory { data: Vec<ModelCard> }
+
+@derive(std.Json)
+priv struct CounterRecord {
+    scope: str
+    tokens: Option<u64>
+    first_count: Option<u64>
+}
+
+@derive(std.Json)
+priv struct ServiceState {
+    last_seen: u64 = 0
+    refresh_at: u64 = 0
+    backoff: u64 = 1
+    generation: str = ""
+    start: str = ""
+    model: str = ""
+    canonical: str = ""
+    names: Vec<str> = Vec.new()
+    counters: Vec<CounterRecord> = Vec.new()
+}
+
+priv fn display_name(text: str) -> bool {
+    if !safe_label(text, "._-/:", 160) || text.contains("..") || text.contains(":/") { return false }
+    let parts = text.split("/")
+    if parts.len() > 2 { return false }
+    for part in parts {
+        if part.is_empty() || part.starts_with(".") || part.starts_with("-") ||
+           part.starts_with(":") || part.starts_with("_") { return false }
+        let lower = std.text.ascii_lower_str(part)
+        if lower.starts_with("sk-") || lower.starts_with("hf_") || lower.starts_with("ghp_") ||
+           lower.starts_with("github_pat_") || lower.starts_with("eyj") || lower.starts_with("bearer") ||
+           lower.contains("secret") || lower.contains("password") || lower.contains("token") ||
+           lower.contains("api_key") || lower.contains("api-key") || lower.contains("apikey") ||
+           lower.ends_with(".pem") || lower.ends_with(".key") { return false }
+        let run: u64 = 0
+        for c in lower.chars() {
+            if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { run += 1 }
+            else { run = 0 }
+            if run >= 32 { return false }
+        }
+    }
+    true
+}
+
+priv fn model_names(model: str, body: str) -> Vec<str> {
+    let names = Vec.new<str>()
+    if !model.is_empty() { names.push(model.clone()) }
+    let inventory = std.json.decode<ModelInventory>(body) catch { _ => return names }
+    if !model.is_empty() {
+        let agrees = false
+        for card in inventory.data {
+            if card.id == model { agrees = true }
+        }
+        if !agrees { return names }
+    }
+    for card in inventory.data {
+        if names.len() == 16 { break }
+        if display_name(card.id) && !names.contains(card.id) { names.push(card.id.clone()) }
+    }
+    names
+}
+
+priv fn counters_reset(previous: Vec<CounterRecord>, current: Vec<Engine>) -> bool {
+    for old in previous {
+        for engine in current {
+            if engine.scope != old.scope { continue }
+            if engine.tokens is .Some(tokens) && old.tokens is .Some(last) && tokens < last { return true }
+            if engine.first_count is .Some(count) && old.first_count is .Some(last) && count < last { return true }
+        }
+    }
+    false
+}
+
+priv fn changed_run(state: ServiceState, metrics: ServiceMetrics, tick: u64) -> bool {
+    state.generation.is_empty() || state.last_seen + 1 != tick ||
+    state.start != metrics.start ||
+    (!metrics.model.is_empty() && !state.canonical.is_empty() && metrics.model != state.canonical) ||
+    counters_reset(state.counters, metrics.engines)
+}
+
+priv fn due_inventory(state: ServiceState, metrics: ServiceMetrics, tick: u64) -> bool {
+    !metrics.engines.is_empty() && (state.refresh_at <= tick || metrics.model != state.model ||
+        changed_run(state, metrics, tick))
+}
+
+priv fn update_inventory(mut state: ServiceState, metrics: ServiceMetrics, tick: u64,
+                         inventory: Option<str>, run_id: str) {
+    let changed = changed_run(state, metrics, tick)
+    if inventory is .Some(body) {
+        state.names = model_names(metrics.model, body)
+        state.refresh_at = tick + 15
+    }
+    let canonical = state.names.get(0) ?? ""
+    if !canonical.is_empty() && !state.canonical.is_empty() && canonical != state.canonical {
+        changed = true
+    }
+    if changed {
+        if !metrics.start.is_empty() && metrics.start != state.start {
+            state.generation = "start-${metrics.start}"
+        } else {
+            state.generation = run_id.clone()
+        }
+        state.canonical = ""
+    }
+    if !canonical.is_empty() { state.canonical = canonical }
+    state.start = metrics.start.clone()
+    state.model = metrics.model.clone()
+    state.last_seen = tick
+    state.backoff = 1
+    state.counters.clear()
+    for engine in metrics.engines {
+        state.counters.push(CounterRecord {
+            scope: engine.scope.clone()
+            tokens: engine.tokens
+            first_count: engine.first_count
+        })
+    }
+}

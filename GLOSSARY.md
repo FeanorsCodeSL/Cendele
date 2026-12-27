@@ -61,3 +61,14 @@ One second on the Hub timeline. A Spark can have one current point or a gap at t
 
 **Awaiting data**
 A registered Spark has yet to send a valid report to this Hub process.
+
+### Discovery
+
+**Serving endpoint**
+A local address and port at which an inference service answers requests.
+
+**Alias**
+Another visible name for the same served model.
+
+**Service generation**
+One observed run of a service at an endpoint. Its counters share a continuous identity.
