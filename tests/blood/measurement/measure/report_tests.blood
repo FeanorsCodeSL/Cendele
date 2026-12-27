@@ -1,0 +1,119 @@
+namespace measurement
+
+priv fn recorded(kind: str, name: str) -> Cost {
+    Cost {
+        kind: kind.clone()
+        name: name.clone()
+        peak_mib: .Some(8.0)
+        steady_mib: .Some(7.0)
+        cpu_s: .Some(0.5)
+        rx_bytes: .Some(0)
+        tx_bytes: .Some(0)
+        written_bytes: .Some(0)
+    }
+}
+
+priv fn inference_trial(pair: str, order: u64, enabled: bool) -> Trial {
+    let trial = Trial {
+        pair: pair.clone()
+        order
+        placement: "spark"
+        scenario: "steady-0"
+        hardware: "three"
+        model: "model"
+        workload: "work"
+        prompt_mix: "fixed"
+        warmup: "warm"
+        enabled
+        elapsed_s: .Some(100.0)
+        samples: .Some(100)
+        missed: .Some(0)
+        requests: .Some(20)
+        generation_tps: .Some(100.0)
+        first_token_ms: .Some(40.0)
+        costs: [recorded("host", "a"), recorded("host", "b"), recorded("host", "c")]
+    }
+    if enabled {
+        trial.costs.push(recorded("agent", "a"))
+        trial.costs.push(recorded("agent", "b"))
+        trial.costs.push(recorded("agent", "c"))
+        trial.costs.push(recorded("container", "monitor"))
+        trial.costs.push(recorded("hub", "hub"))
+        trial.generation_tps = .Some(98.0)
+        trial.first_token_ms = .Some(40.5)
+    }
+    trial
+}
+
+priv fn repeated_trials() -> Vec<Trial> {
+    let empty = inference_trial("empty", 1, true)
+    empty.scenario = "empty_hub"
+    empty.requests = .Some(0)
+    empty.generation_tps = .None
+    empty.first_token_ms = .None
+    empty.costs = [recorded("empty_hub", "hub"), recorded("container", "monitor")]
+    [
+        inference_trial("a", 1, false), inference_trial("a", 2, true),
+        inference_trial("b", 1, true), inference_trial("b", 2, false),
+        inference_trial("c", 1, false), inference_trial("c", 2, true),
+        empty
+    ]
+}
+
+test "equal target values miss while a missing direction prevents a traffic verdict" {
+    let trial = inference_trial("a", 1, true)
+    trial.costs[3].peak_mib = .Some(10.0)
+    trial.costs[3].rx_bytes = .Some(100000)
+    trial.costs[3].tx_bytes = .Some(412000)
+    trial.costs[4].tx_bytes = .None
+    let reading = assess(trial)
+    assert reading.resources[3].misses.contains("rss")
+    assert reading.resources[3].misses.contains("cpu")
+    assert reading.resources[3].misses.contains("wire")
+    assert reading.resources[4].wire_kib_s == .None
+    assert reading.resources[4].unknown.contains("wire")
+    assert reading.resources[5].wire_kib_s == .Some(0.0)
+    assert reading.resources[5].unknown.is_empty()
+}
+
+test "run order leaves the sign of the measured change intact" {
+    let trials = repeated_trials()
+    trials[1].generation_tps = .Some(100.0)
+    trials[5].generation_tps = .Some(96.0)
+    let report = compare(trials)
+    let group = report.groups[0]
+    assert group.status == "matched"
+    assert group.matched == 3
+    assert group.pairs[1].baseline == .Some(3)
+    assert group.pairs[1].generation_delta_tps == .Some(-2.0)
+    assert group.pairs[1].first_token_delta_ms == .Some(0.5)
+    let .Some(spread) = group.generation_delta_tps else {
+        assert false
+        return
+    }
+    assert spread.min == -4.0
+    assert spread.max == 0.0
+    assert spread.mean == -2.0
+}
+
+test "a repeated pair with different hosts cannot contribute to the range" {
+    let trials = repeated_trials()
+    trials[2].costs[0].name = "replacement"
+    trials[3].costs[0].name = "replacement"
+    trials[2].generation_tps = .Some(1.0)
+    let report = compare(trials)
+    let group = report.groups[0]
+    assert group.status == "inconclusive"
+    assert group.reasons.contains("changed_scopes")
+    assert group.matched == 2
+    assert group.pairs[1].generation_delta_tps == .None
+}
+
+test "an extra baseline cannot inflate the matched count" {
+    let trials = repeated_trials()
+    trials.push(inference_trial("c", 1, false))
+    let report = compare(trials)
+    assert report.groups[0].reasons.contains("duplicate_half")
+    assert report.groups[0].matched == 2
+    assert report.groups[0].status == "inconclusive"
+}

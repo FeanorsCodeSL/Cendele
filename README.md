@@ -74,6 +74,17 @@ A gap means the reading is missing. A measured zero stays visible. A sensor goes
 
 The Hub holds the latest 15 minutes in memory and clears the graphs on restart. Your sign-in settings, paired Sparks and saved decisions survive. A saved match needs fresh evidence before it applies.
 
+## Compare the two locations
+
+Use the [trial guide](tests/hardware/protocol.md) to compare the same inference workload with monitoring off and on. Run at least three pairs for each location and scenario. You can build the comparison tool separately on Linux from the repository root.
+
+```sh
+docker buildx build --target binary --build-arg ROLE=measure --output type=local,dest=.build/measure -f deploy/hub/Dockerfile .
+.build/measure/cendele measure compare --input trials.json --output report.json
+```
+
+The [input and report guide](docs/specification/measurement/comparison.md) explains the fields. Look for a repeated drop in tokens per second or a longer wait for the first token. Investigate either change even if memory, CPU and network use stay below target. An inconclusive result means the comparison needs more evidence. The tool reads your local file and never starts a workload or connects to a machine.
+
 ## Map
 
 - [How the Hub works](docs/specification/README.md)

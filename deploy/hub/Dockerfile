@@ -50,6 +50,11 @@ RUN --network=none if [ "$TESTING" = 1 ]; then python3 scripts/build.py "$ROLE" 
 FROM scratch AS binary
 COPY --from=builder /out/ /
 
+FROM ubuntu:24.04 AS measure-check
+COPY --from=builder /out/cendele /usr/local/bin/cendele
+USER 10502:10502
+ENTRYPOINT ["cendele"]
+
 FROM ubuntu:24.04 AS agent-check
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     libssl3t64 libjson-c5 && rm -rf /var/lib/apt/lists/* \
@@ -65,6 +70,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/* && install -d -o 10500 -g 10500 -m 0700 /data
 COPY --from=builder /out/cendele /usr/local/bin/cendele
 COPY --from=builder /out/assets /app/assets
+ENV MALLOC_MMAP_THRESHOLD_=1048576
 USER 10500:10500
 EXPOSE 8443
 ENTRYPOINT ["cendele"]

@@ -1,0 +1,106 @@
+namespace measurement
+
+@derive(std.Json)
+pub struct Reading {
+    trial: Trial
+    resources: Vec<Resource> = Vec.new()
+    reasons: Vec<str> = Vec.new()
+}
+
+@derive(std.Json)
+pub struct Resource {
+    kind: str
+    name: str
+    cpu_percent: Option<f64> = .None
+    rx_bps: Option<f64> = .None
+    tx_bps: Option<f64> = .None
+    wire_kib_s: Option<f64> = .None
+    misses: Vec<str> = Vec.new()
+    unknown: Vec<str> = Vec.new()
+}
+
+pub fn assess(trial: Trial) -> Reading {
+    let reading = Reading { trial: trial.clone() }
+    let elapsed = trial.elapsed_s ?? 0.0
+    if elapsed < 0.000001 { reading.reasons.push("invalid_elapsed_s") }
+    if (trial.samples ?? 0) == 0 { reading.reasons.push("missing_samples") }
+    if trial.missed.is_none() || (!trial.enabled && trial.missed != .Some(0)) {
+        reading.reasons.push("invalid_missed")
+    }
+    let empty = trial.scenario == "empty_hub"
+    if empty && (!trial.enabled || trial.order != 1) { reading.reasons.push("invalid_empty_hub") }
+    if trial.scenario.starts_with("idle-") || empty {
+        if trial.requests != .Some(0) || (trial.generation_tps ?? 0.0) != 0.0 || trial.first_token_ms.is_some() {
+            reading.reasons.push("unexpected_inference")
+        }
+    } else {
+        if (trial.requests ?? 0) < 20 { reading.reasons.push("insufficient_requests") }
+        if trial.generation_tps.is_none() || trial.first_token_ms.is_none() { reading.reasons.push("missing_inference") }
+    }
+    let incomplete = !complete_scopes(trial)
+    for cost in trial.costs {
+        if cost.peak_mib.is_none() || cost.steady_mib.is_none() || cost.cpu_s.is_none() ||
+           cost.rx_bytes.is_none() || cost.tx_bytes.is_none() || cost.written_bytes.is_none() ||
+           (cost.steady_mib ?? 0.0) > (cost.peak_mib ?? 0.0) { incomplete = true }
+        reading.resources.push(resource(cost, elapsed))
+    }
+    if incomplete { reading.reasons.push("incomplete_costs") }
+    reading
+}
+
+priv fn complete_scopes(trial: Trial) -> bool {
+    let seen = Set.new<str>()
+    let hosts: u64 = 0
+    let agents: u64 = 0
+    let hubs: u64 = 0
+    let empty: u64 = 0
+    let containers: u64 = 0
+    let browsers: u64 = 0
+    for cost in trial.costs {
+        if !seen.insert("${cost.kind}/${cost.name}") { return false }
+        match cost.kind {
+            "host" => hosts += 1,
+            "agent" => agents += 1,
+            "hub" => hubs += 1,
+            "empty_hub" => empty += 1,
+            "container" => containers += 1,
+            "browser" => browsers += 1,
+            _ => return false
+        }
+    }
+    if trial.scenario == "empty_hub" {
+        return empty == 1 && containers > 0 && agents == 0 && hubs == 0 && browsers == 0
+    }
+    if hosts < 3 || (trial.placement == "truenas" && hosts < 4) || empty != 0 { return false }
+    if !trial.enabled { return hosts == trial.costs.len() }
+    agents == 3 && hubs == 1 && containers > 0 && (browsers > 0) == trial.scenario.ends_with("-2")
+}
+
+priv fn resource(cost: Cost, elapsed: f64) -> Resource {
+    let result = Resource { kind: cost.kind.clone(), name: cost.name.clone() }
+    if elapsed >= 0.000001 {
+        if cost.cpu_s is .Some(cpu) { result.cpu_percent = .Some(100.0 * cpu / elapsed) }
+        if cost.rx_bytes is .Some(rx) { result.rx_bps = .Some(rx.to_f64() / elapsed) }
+        if cost.tx_bytes is .Some(tx) { result.tx_bps = .Some(tx.to_f64() / elapsed) }
+        if cost.rx_bytes is .Some(rx) && cost.tx_bytes is .Some(tx) {
+            result.wire_kib_s = .Some((rx.to_f64() + tx.to_f64()) / 1024.0 / elapsed)
+        }
+    }
+    if cost.kind == "agent" {
+        target(mut result, "rss", cost.peak_mib, 10.0)
+        let cpu = result.cpu_percent
+        let wire = result.wire_kib_s
+        target(mut result, "cpu", cpu, 0.5)
+        target(mut result, "wire", wire, 5.0)
+    }
+    if cost.kind == "empty_hub" { target(mut result, "rss", cost.peak_mib, 30.0) }
+    result
+}
+
+priv fn target(mut result: Resource, key: str, value: Option<f64>, limit: f64) {
+    let .Some(measurement) = value else {
+        result.unknown.push(key.clone())
+        return
+    }
+    if measurement >= limit { result.misses.push(key.clone()) }
+}
