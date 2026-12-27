@@ -1,6 +1,12 @@
 # T1 — Open a trusted private dashboard
 
-Status: Next
+Status: Doing
+
+Branch: t1-access
+
+Worktree: .worktrees/t1-access
+
+Session: spark-monitoring
 
 Deliver an administrator from local setup to an authenticated empty dashboard, renewal and sign-out. Initialize the trust volume before serving, protect the key and support renewal without changing issuer. Set the Hub name from the installation command. Reject unknown origins and unauthenticated data requests. Supply the two-architecture image definition, reproducible test build, local console and browser harness.
 
