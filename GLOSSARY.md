@@ -91,3 +91,8 @@ A group of Sparks that supplied consistent evidence of running a model together.
 
 **Confirmed match**
 A proposed group that the administrator accepted for a specific deployment and worker set.
+
+### Overview
+
+**Selected second**
+The moment shared by the overview and Spark details until the operator returns to live readings or the moment expires.

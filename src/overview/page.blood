@@ -1,0 +1,83 @@
+namespace access
+
+priv fn cluster_indicator(field: str, label: str) -> str {
+    "<div><dt>$label</dt><dd data-cluster=\"$field\"><strong>—</strong> <span></span></dd></div>"
+}
+
+priv fn timeline_controls(legend: str, traces: str) -> str {
+    let html = r#"<div class="plot">
+        <div class="plot-head">
+            <h2>Last 15 minutes</h2>
+            <div class="time-controls">
+                <button type="button" class="quiet" id="earlier" aria-label="One second earlier" disabled>
+                    <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m10 3-5 5 5 5"/></svg>
+                </button>
+                <span id="view-time">Connecting…</span>
+                <button type="button" class="quiet" id="later" aria-label="One second later" disabled>
+                    <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></svg>
+                </button>
+                <button type="button" id="back-live" hidden>Back to live</button>
+            </div>
+            <div class="legend">"#
+    html.push(legend)
+    html.push(r#"</div>
+        </div>
+        <div class="plot-body">
+            <div class="scale" aria-hidden="true"><span></span><span></span><span>0</span></div>
+            <div class="plot-window">
+                <svg viewBox="0 0 899 160" preserveAspectRatio="none" aria-hidden="true">
+                    <path class="grid-lines" d="M0 0H899 M0 80H899 M0 160H899"/>"#)
+    html.push(traces)
+    html.push(r#"<path class="marker"/>
+                </svg>
+                <input id="timeline" type="range" min="0" max="899" step="1" disabled aria-label="Select a second" aria-describedby="plot-hint">
+                <span id="plot-state"></span>
+                <div class="ticks" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+            </div>
+            <div class="scale" aria-hidden="true"><span></span><span></span><span>0</span></div>
+        </div>
+        <div class="plot-footer">
+            <p id="coverage"></p>
+            <p id="plot-hint">Select a second on the chart or use the arrow keys.</p>
+        </div>
+    </div>"#)
+    html
+}
+
+priv fn timeline_header() -> str {
+    r#"<link rel="stylesheet" href="/assets/overview.css">
+        <script defer src="/assets/timeline.js"></script>
+        <section id="monitor" hidden>
+            <div class="cluster-head">
+                <div class="cluster-title"><p id="source-name"></p></div>
+                <p id="reporting"></p>
+            </div>
+            <p role="status" id="selection-notice"></p>
+            <div class="timeline-panel">"#
+}
+
+priv fn cluster_overview() -> str {
+    let html = timeline_header()
+    html.push(r#"<dl class="indicators">"#)
+    html.push(cluster_indicator("tokens_per_second", "Generation"))
+    html.push(cluster_indicator("p95_ms", "First token · p95"))
+    html.push(cluster_indicator("waiting", "Request queue"))
+    html.push(cluster_indicator("cache_pct", "KV cache used"))
+    html.push(r#"</dl><p id="engine-source"></p>"#)
+    let legend = "<span>Generation · tokens/s</span><span>First token · p95 ms</span>"
+    let traces = r#"<path data-trace="tokens_per_second"/><path data-trace="p95_ms"/>"#
+    html.push(timeline_controls(legend, traces))
+    html.push(r#"</div>
+        <div class="sparks-title"><h2>Sparks</h2><p>GPU activity · 15 min</p></div>
+    </section>
+    <template id="spark-summary">
+        <div class="spark-heading"></div>
+        <svg class="gpu-trend" role="img" aria-label="GPU activity over the last 15 minutes, from 0 to 100 percent" viewBox="0 0 899 160" preserveAspectRatio="none">
+            <path data-trace="gpu_pct"/><path class="marker"/>
+        </svg>
+        <div class="available"></div>
+        <div class="port-summary"><span></span><strong></strong></div>
+        <details class="hardware"><summary>Memory history &amp; network</summary></details>
+    </template>"#)
+    html
+}

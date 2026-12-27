@@ -43,8 +43,9 @@
         warning.textContent = "Hub disconnected. Retrying." + last
         warning.hidden = false
         document.documentElement.dataset.connection = "disconnected"
-        if (state.connected) document.dispatchEvent(new CustomEvent("cendele:disconnected"))
+        const wasConnected = state.connected
         state.connected = false
+        if (wasConnected) document.dispatchEvent(new CustomEvent("cendele:disconnected"))
     }
 
     async function refresh() {

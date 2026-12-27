@@ -1,6 +1,6 @@
 # Cendelë
 
-A private dashboard for your DGX Sparks. You can run the Hub in Docker on TrueNAS or on a Spark. Your browser connects to one address on your own network.
+Watch three DGX Sparks from one private dashboard. See when a model slows down and compare the readings from each Spark at that second. Run the Hub in Docker on TrueNAS or on one of the Sparks. A native agent on each Spark sends one reading per second, however many browser tabs you open.
 
 ## Start the Hub
 
@@ -59,6 +59,20 @@ Each agent looks for vLLM on its own loopback port 8000. If a service uses a dif
 ```
 
 The agent can read permitted model names and counters. It never needs an inference password. If access is restricted, the dashboard keeps showing the Spark’s hardware.
+
+## Follow a slowdown
+
+Start with the model’s generation rate and request queue. If tokens slow down as the queue grows, tap that moment on the 15-minute chart or focus the chart and use the arrow keys to move one second at a time. Open a Spark by name to compare its GPU activity, available memory, memory stalls, power, temperatures and network traffic. The overview keeps your place when you return. Choose **Back to live** to see the newest readings.
+
+- **First token** estimates how long 95% of requests waited for the first output token. It needs a full minute of uninterrupted readings with at least 20 first tokens. A slow start can happen even when generation speed looks normal.
+- **KV cache** shows how full an inference engine’s cache is. Read it alongside available memory. The CPU and GPU share one memory pool on each Spark.
+- **Review match** shows uncertain workers. Confirm a group only if the listed machines serve that model together. The dashboard leaves uncertain contributions out of totals. Giving a model two names never doubles its speed.
+
+Each card shows the busiest network port. Expand **Memory history & network** to see every port. Ethernet and RDMA can share a physical link, so compare them separately.
+
+A gap means the reading is missing. A measured zero stays visible. A sensor goes stale after three seconds without a valid reading. A Spark goes offline after ten seconds of silence. A disconnected browser shows when it last reached the Hub.
+
+The Hub holds the latest 15 minutes in memory and clears the graphs on restart. Your sign-in settings, paired Sparks and saved decisions survive. A saved match needs fresh evidence before it applies.
 
 ## Map
 

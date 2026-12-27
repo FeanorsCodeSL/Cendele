@@ -1,0 +1,13 @@
+namespace access
+
+priv fn spark_timeline() -> str {
+    let html = timeline_header()
+    let legend = "<span>GPU activity · %</span><span>Memory stalls · 10 s · %</span>"
+    let traces = r#"<path data-trace="gpu_pct"/><path data-trace="memory_stall_pct"/>"#
+    html.push(timeline_controls(legend, traces))
+    html.push(r#"</div></section>
+        <template id="spark-readings">
+            <div class="reading-head"><h2>Available memory</h2></div>
+        </template>"#)
+    html
+}

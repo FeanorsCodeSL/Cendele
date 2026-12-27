@@ -1,0 +1,10 @@
+{
+    "hub": {
+        "requires": ["history", "discovery", "hardware", "inference", "membership"],
+        "files": ["page.blood", "details.blood"],
+        "hooks": {
+            "overview_panels": "panels.push(cluster_overview())",
+            "detail_panels": "panels.push(spark_timeline())"
+        }
+    }
+}

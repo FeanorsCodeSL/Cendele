@@ -50,8 +50,14 @@ def main() -> None:
                 if code in codes:
                     raise AssertionError("Two agents were assigned the same code")
                 codes.append(code)
+                browser.visit()
+                wait_until(lambda: browser.script("return window.cendele?.connected === true"),
+                           "Opening the roster before pairing")
+                if browser.visible(name):
+                    raise AssertionError("A pending code already appears as a paired Spark")
                 agent.pair(code, hub.issuer_digest())
                 agent.start()
+                wait_until(lambda: browser.visible(name), "Showing the newly paired Spark without manual refresh")
             with native_agent(hub.network) as replay:
                 output = replay.pair(codes[0], hub.issuer_digest(), reject=True)
                 if "already used" not in output:

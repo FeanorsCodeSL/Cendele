@@ -1,0 +1,215 @@
+#monitor, .spark-card { font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+#monitor [hidden], .spark-card [hidden] { display: none }
+.mast .add-spark {
+    margin: 0 .45rem 0 auto;
+    font-size: .9rem;
+    color: var(--accent);
+    background: transparent;
+    padding: .5rem .85rem;
+    border: 1px solid var(--border);
+}
+.mast .add-spark:hover { background: var(--panel) }
+.cluster-head, .plot-head, .plot-footer, .sparks-title, .spark-heading, .available, .port-summary, .reading-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: .35rem .75rem;
+}
+.cluster-head { margin-bottom: 1.15rem }
+.cluster-title { min-width: 0; flex: 1 1 16rem }
+.cluster-head p, .sparks-title p { font-size: .9rem }
+#source-name:not(:empty) { margin-top: .25rem }
+#reporting:not(:empty)::before, .history-status:not(:empty)::before {
+    content: "";
+    display: inline-block;
+    width: .47rem;
+    height: .47rem;
+    border-radius: 50%;
+    margin-right: .5rem;
+    vertical-align: .1em;
+    background: var(--accent);
+}
+#reporting.warning::before, .history-status[data-warning="true"]::before { background: var(--warn) }
+#selection-notice:not(:empty) { margin: 0 0 1rem; color: var(--warn) }
+#monitor .warning { color: var(--warn) }
+.timeline-panel {
+    --inset: clamp(.85rem, 2vw, 1.65rem);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+}
+.indicators {
+    margin: 0;
+    padding: 1.15rem 0 .95rem;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.indicators > div { padding-inline: var(--inset); min-width: 0 }
+.indicators > div + div { border-left: 1px solid var(--border) }
+.indicators dt { font-size: .9rem; color: var(--muted) }
+.indicators dd { margin: .28rem 0 0; font-size: .97rem; color: var(--muted) }
+.indicators strong { font-size: clamp(1.5rem, 3vw, 2.15rem); font-weight: 580; letter-spacing: -.04em; line-height: 1.25; color: var(--text) }
+[data-cluster="tokens_per_second"] strong { color: var(--accent) }
+.indicators dd span { margin-left: .16em }
+.indicators [data-cluster="cache_pct"] span { margin-left: -.2em }
+.indicators .missing strong { font-size: 1.04rem; color: var(--muted); font-weight: 500; letter-spacing: normal }
+#engine-source:not(:empty) { padding: 0 var(--inset) .82rem; font-size: .82rem; line-height: 1.45 }
+.indicators ~ .plot { border-top: 1px solid var(--border) }
+.plot { padding: .95rem var(--inset) 1rem }
+.plot h2, .sparks-title h2, .reading-head h2, main section > h2 { font-size: 1.08rem; letter-spacing: -.025em }
+.plot-head { gap: .45rem 1.4rem; margin-bottom: 1rem }
+.time-controls, .legend { display: flex; align-items: center; flex-wrap: wrap }
+.time-controls { gap: .35rem; font-size: .88rem }
+.time-controls button {
+    border: 1px solid var(--border);
+    color: var(--accent);
+    padding: .5rem;
+    min-width: 2.15rem;
+    min-height: 2.15rem;
+}
+.time-controls button:hover { background: var(--bg) }
+.time-controls button:disabled { color: var(--muted); opacity: .5; cursor: default }
+.time-controls svg { width: .95rem; stroke: currentColor; fill: none; stroke-width: 1.65 }
+#back-live { background: transparent; padding: .25rem .6rem; margin-left: .3rem; font-size: .84rem; font-weight: 560 }
+#back-live:hover { background: var(--bg) }
+#view-time { padding-inline: .33rem }
+#view-time[data-live="true"] { color: var(--accent) }
+.legend { gap: .3rem 1.25rem; font-size: .88rem; color: var(--muted); margin-left: auto }
+.legend span::before { content: ""; display: inline-block; vertical-align: .25em; background: var(--accent); height: 3px; width: 1.15rem; margin-right: .47rem }
+.legend span + span::before { background: var(--latency) }
+.plot-body {
+    display: grid;
+    grid-template-columns: 2.45em 1fr 3.2em;
+    font-size: .8rem;
+    color: var(--muted);
+    margin-block: .5rem 2.25rem;
+}
+.scale { display: flex; flex-direction: column; justify-content: space-between; line-height: 1; align-items: start; margin-block: -.35em }
+.scale:last-child { align-items: end }
+.plot-window { position: relative; height: clamp(8rem, 11vw, 10.5rem); min-width: 0 }
+.plot-window svg { width: 100%; height: 100%; overflow: visible }
+.ticks { position: absolute; inset: calc(100% + .4rem) 0 auto; display: flex; justify-content: space-between }
+.ticks span { width: 0; display: flex; align-items: center; justify-content: center; white-space: nowrap }
+.ticks span:first-child { justify-content: start }
+.ticks span:last-child { justify-content: end }
+#timeline {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+    appearance: none;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    touch-action: pan-y;
+}
+#timeline:disabled { cursor: default }
+#timeline::-webkit-slider-thumb { appearance: none; width: 1px; background: transparent }
+#timeline::-moz-range-thumb { width: 1px; border: 0; background: transparent }
+#plot-state:not(:empty) {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    display: grid;
+    place-items: center;
+    text-align: center;
+    color: var(--muted);
+    font-size: .9rem;
+}
+.grid-lines, [data-trace], .marker { fill: none; vector-effect: non-scaling-stroke }
+.grid-lines { stroke: #303949 }
+[data-trace] { stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+[data-trace="memory_stall_pct"], [data-trace="p95_ms"] { stroke: var(--latency) }
+.marker { stroke: var(--text); stroke-width: 1.5 }
+.plot-footer { font-size: .84rem }
+.sparks-title { margin-top: 1.55rem }
+.spark-grid { gap: 1rem; margin-top: .75rem; align-items: start }
+.spark-card { padding: clamp(1rem, 1.65vw, 1.35rem); border-radius: 14px }
+.spark-card p { margin: 0 }
+.spark-card .history-status, .cluster-head .history-status { margin-top: 0; font-size: .85rem; color: var(--muted) }
+.spark-card .history-status[data-warning="true"], .cluster-head .history-status[data-warning="true"] { color: var(--warn) }
+.spark-heading h2 { font-size: 1.13rem; min-width: 0 }
+.spark-heading h2 a { text-decoration: none }
+.spark-heading h2 a::after { content: " ›"; font-size: 1em; color: var(--accent) }
+.spark-heading h2 a:hover { text-decoration: underline }
+.gpu-trend { width: 100%; height: 2.6rem; margin-block: .85rem .55rem; overflow: visible }
+.spark-grid .spark-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.65fr);
+    column-gap: .3rem;
+    font-size: .89rem;
+}
+.spark-grid .spark-card > *, .spark-grid .sensors > div { grid-column: 1 / -1 }
+.spark-grid .spark-card > section.hardware, .spark-grid .sensors { display: contents }
+.spark-grid .sensors > div, .available, .port-summary { line-height: 1.4; padding-block: .16rem }
+.spark-grid .sensors > div { order: 4 }
+.spark-card :is(.available, .port-summary) strong { font-size: inherit; letter-spacing: normal }
+.spark-grid .sensors { font-size: .89rem }
+.spark-grid .sensors > div:has([data-hardware-field^="gpu_"]) {
+    order: 2;
+    grid-column: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: start;
+    line-height: 1.35;
+    min-width: 0;
+}
+.spark-grid .sensors > div:has([data-hardware-field^="gpu_"]) dt { font-size: .79rem }
+.spark-grid .sensors > div:has([data-hardware-field="gpu_celsius"]) { text-align: center; align-items: center }
+.spark-grid .sensors > div:has([data-hardware-field="gpu_watts"]) {
+    order: 3;
+    text-align: right;
+    align-items: end;
+}
+.spark-grid [data-hardware-field^="gpu_"] { font-size: 1.04rem; letter-spacing: -.025em }
+.spark-grid [data-hardware-field="gpu_pct"] { color: var(--accent) }
+.spark-grid [data-hardware-field^="gpu_"].missing { font-size: .81rem; color: var(--muted) }
+.spark-grid [data-hardware-field^="gpu_"][data-stale], .spark-grid .gap .missing { color: var(--warn) }
+.available { order: 4; border-top: 1px solid var(--border); padding-top: .65rem; margin-top: .6rem }
+.port-summary { order: 5; gap: .2rem .5rem }
+.port-summary span { color: var(--muted) }
+.spark-card details { order: 6; margin-top: .65rem; border-top: 1px solid var(--border) }
+.spark-card summary { color: var(--accent); cursor: pointer; font-size: .87rem; padding-top: .75rem }
+.spark-card summary:hover { color: var(--text) }
+.spark-card .memory-history { margin-top: 1rem }
+.spark-detail > a { display: inline-block; margin-bottom: 1.05rem; font-size: .9rem }
+.spark-detail .hardware p { margin: .6rem 0 1rem }
+.spark-detail .spark-card { margin-top: 1rem }
+.spark-detail .reading-head strong { font-size: 1.5rem }
+.spark-detail .memory-history svg { height: 5rem }
+[data-connection="disconnected"] :is([data-trace], .inference-trend) { stroke: var(--muted); opacity: .5 }
+[data-connection="disconnected"] :is(#plot-state, #view-time) { color: var(--warn) }
+[data-connection="disconnected"] :is(.indicators strong, [data-hardware-field]) { color: var(--muted) }
+[data-connection="disconnected"] #plot-hint { display: none }
+@media (max-width: 960px) {
+    .plot-head { gap: .6rem 1rem }
+    .legend { width: 100%; margin: 0; justify-content: space-between }
+}
+@media (max-width: 760px) {
+    .indicators { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 1rem; padding-block: 1rem }
+    .indicators > div:nth-child(odd) { border-left: none }
+    .indicators strong { font-size: 1.6rem }
+    .cluster-head { margin-bottom: .85rem }
+    .plot-body { grid-template-columns: 2.3em 1fr 2.85em; font-size: .75rem }
+    .ticks span:nth-child(2), .ticks span:nth-child(5) { display: none }
+}
+@media (max-width: 520px) {
+    .wrap { width: calc(100% - 2rem) }
+    .mast .add-spark, .mast .quiet { font-size: .8rem; padding: .42rem .52rem; margin-right: 0 }
+    .mast .quiet svg { display: none }
+    .cluster-head p, .indicators dt, .indicators dd, .sparks-title p { font-size: .82rem }
+    .time-controls, .legend { font-size: .8rem; gap: .3rem .55rem }
+    .time-controls { gap: .24rem; width: 100% }
+    #back-live { margin-left: auto }
+    #view-time { padding-inline: .2rem }
+    .plot-footer, #engine-source:not(:empty) { font-size: .8rem }
+    .legend span::before { width: .9rem; margin-right: .38rem }
+    .plot { padding-block: .85rem }
+    .plot-head { margin-bottom: 1rem }
+    .plot-footer { gap: .23rem }
+    .spark-grid { margin-top: .7rem }
+}

@@ -1,0 +1,201 @@
+import json
+import re
+import unittest
+
+from agents import report
+from history import HistoryCase, connection
+from hub import native_arch, wait_until
+from overview import END, LEFT, Reporter, disconnected, press, screen, selected, service, viewport
+from web import Client
+
+STORY = "STORY:VIEW-01"
+LONG_NAME = "Spark 2 " + "W" * 88
+WORKER = {"local_ip": "10.1.1.2", "local_port": 51000, "remote_ip": "10.1.1.1",
+          "remote_port": 29501, "worker": True}
+
+
+class SharedTimeline(HistoryCase):
+    with_browser = True
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.nodes = [Reporter.register(cls.admin, name) for name in ("Spark 1", LONG_NAME, "Spark 3")]
+        cls.browser.sign_in(cls.hub)
+
+    def setUp(self) -> None:
+        self.sender = self.channel(Client(self.hub))
+        self.viewer = self.channel(self.admin)
+        self.start = self.viewer.snapshot(0)["now"] + 1000
+        self.first, self.second, self.third = [node.credential.id for node in self.nodes]
+
+    def send(self, tick: int, *, group: str = "", omit: int = 0) -> None:
+        for index, node in enumerate(self.nodes, 1):
+            if index == omit:
+                continue
+            services = []
+            if index == 1:
+                tokens = tick * 42 if group or tick < 5 else tick * 42 - 33
+                services = [service(tokens, 3, generation=group or "solo")]
+            if index == 3 and group:
+                services = [service(tick * 26, 1, generation="other")]
+            pressure = index == 2 and tick == 5
+            sample = report(node.generation, self.start + tick, services=services,
+                            peers=[WORKER] if group and index == 2 else [],
+                            measurements={"memory_total": 128 << 30, "memory_available": (6 if pressure else 42) << 30,
+                                          "memory_stall_pct": 18.75 if pressure else 0, "gpu_pct": 88 - tick})
+            sample["addresses"] = [f"10.1.1.{index}"]
+            self.sender.send((self.start + tick) * 1000, node.credential, sample)
+
+    def at(self, tick: int) -> dict:
+        return self.viewer.snapshot((self.start + tick) * 1000)
+
+    def slowdown(self) -> str:
+        for tick in range(1, 9):
+            self.send(tick, omit=3 if tick == 5 else 0)
+        return f'{self.at(8)["boot"]}.{self.start + 5}'
+
+    def open_live(self, width: int, tick: int) -> None:
+        viewport(self.browser, width)
+        self.browser.visit()
+        wait_until(lambda: screen(self.browser)["latest"] == self.start + tick, "Waiting for the live timeline")
+        state = screen(self.browser)
+        self.assertIn("Live", state["time"])
+        self.assertEqual(state["width"], width)
+        self.assertLessEqual(state["content"], width)
+
+    def point(self, kind: str) -> None:
+        x, y = self.browser.script("""
+            const dial = document.querySelector("#timeline")
+            dial.scrollIntoView({block: "center"})
+            const bounds = dial.getBoundingClientRect()
+            return [Math.round(bounds.x + bounds.width/2), Math.round(bounds.y + bounds.height/2)]
+        """)
+        self.browser.command("/actions", {"actions": [{
+            "type": "pointer", "id": kind, "parameters": {"pointerType": kind},
+            "actions": [{"type": "pointerMove", "origin": "viewport", "x": x, "y": y},
+                        {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}],
+        }]})
+        state = screen(self.browser)
+        self.assertIn("Selected", state["time"])
+        self.assertAlmostEqual(state["slot"], (state["oldest"] + state["latest"]) / 2, delta=4)
+
+    def test_select_open_details_and_return_with_a_real_gap_at_every_width(self) -> None:
+        key = self.slowdown()
+        for width in (320, 390, 768, 1376):
+            with self.subTest(width=width):
+                self.open_live(width, 8)
+                self.point("touch" if width <= 390 else "mouse")
+                press(self.browser, END + LEFT * 3)
+                view = selected(self.browser, key, width)
+                self.assertIn(LONG_NAME, view["cards"][self.second]["text"])
+                self.assertEqual(view["cards"][self.first]["memory"], "42 GiB")
+                self.assertRegex(view["metrics"]["tokens_per_second"], r"^9\b")
+                self.assertEqual(view["cards"][self.second]["memory"], "6 GiB")
+                self.assertEqual(view["cards"][self.second]["stalls"], "18.75 %")
+                self.assertIn("Gap", view["cards"][self.third]["text"])
+                self.assertNotIn("42 GiB", view["cards"][self.third]["text"])
+                paths = self.browser.script("""
+                    const card = document.querySelector('article[data-agent="' + arguments[0] + '"]')
+                    return [...card.querySelectorAll('[data-trace="gpu_pct"]')].map(path => path.getAttribute("d"))
+                """, self.third)
+                self.assertGreaterEqual(sum(len(re.findall("[Mm]", d)) for d in paths), 2,
+                                        "The GPU line must break at the omitted slot")
+                for agent in (self.second, self.third):
+                    self.browser.click(f'article[data-agent="{agent}"] a[href*="/sparks/"]')
+                    detail = selected(self.browser, key, width, agent)
+                    self.assertEqual(detail["time"], view["time"])
+                    card = detail["cards"][agent]
+                    if agent == self.second:
+                        self.assertEqual((card["memory"], card["stalls"]), ("6 GiB", "18.75 %"))
+                    else:
+                        self.assertIn("Gap", card["text"])
+                        self.assertNotIn("42 GiB", card["text"])
+                    self.browser.click('a[href*="/?at="]:not([aria-label])')
+                    returned = selected(self.browser, key, width)
+                    self.assertEqual(returned["time"], view["time"])
+                    self.assertEqual(returned["cards"][self.second]["memory"], "6 GiB")
+                self.browser.click("#back-live")
+                latest = screen(self.browser)
+                self.assertEqual(latest["path"], "/")
+                self.assertIn("Live", latest["time"])
+                self.assertEqual(latest["cards"][self.second]["memory"], "42 GiB")
+
+    def test_disconnected_recovery_contact_loss_and_selection_expiry(self) -> None:
+        key = self.slowdown()
+        self.open_live(390, 8)
+        press(self.browser, LEFT * 3)
+        selected(self.browser, key, 390)
+        try:
+            disconnected(self.browser)
+        finally:
+            connection(self.browser, False)
+        selected(self.browser, key, 390)
+        self.send(18, omit=2)
+        wait_until(lambda: "Offline" in screen(self.browser)["cards"][self.second]["text"],
+                   "Waiting for the current offline warning while viewing history")
+        view = selected(self.browser, key, 390)
+        self.assertIn("Online", view["cards"][self.first]["text"])
+        self.assertEqual(view["cards"][self.second]["memory"], "6 GiB")
+        self.at(904)
+        wait_until(lambda: screen(self.browser)["oldest"] == self.start + 5, "Waiting for last retained second")
+        selected(self.browser, key, 390)
+        self.at(905)
+        wait_until(lambda: self.browser.script("""
+            return document.querySelector('#selection-notice[role="status"]')?.innerText.includes("expired")
+        """), "Waiting for accessible expiry notice")
+        live = screen(self.browser)
+        self.assertIn("Live", live["time"])
+        self.assertEqual(live["path"], "/")
+        self.assertNotIn("6 GiB", live["cards"][self.second]["text"])
+
+    def test_another_hub_boot_cannot_select_the_same_slot(self) -> None:
+        key = self.slowdown()
+        viewport(self.browser, 768)
+        other = ("0" if key[0] != "0" else "1") + key[1:]
+        self.browser.visit("/?at=" + other)
+        wait_until(lambda: self.browser.visible("expired"), "Waiting for a previous Hub selection to expire")
+        state = screen(self.browser)
+        self.assertIn("Live", state["time"])
+        self.assertEqual(state["path"], "/")
+        self.assertEqual(state["cards"][self.second]["memory"], "42 GiB")
+
+    def test_confirmation_and_replacement_do_not_rewrite_historical_totals(self) -> None:
+        for tick in range(1, 4):
+            self.send(tick, group="alpha")
+        snapshot = self.at(3)
+        candidate, = [group for group in snapshot["membership"] if group["head"] == self.first]
+        self.assertEqual(candidate["status"], "unresolved")
+        self.assertEqual(candidate["workers"], [self.second])
+        reply = self.admin.request(f'/api/v1/matches/{candidate["id"]}/confirm', {
+            "csrf": self.admin.request("/matches").expect(200).csrf(), "revision": candidate["revision"],
+        }).expect(200)
+        self.assertEqual(json.loads(reply.text)["status"], "confirmed")
+        for tick in (4, 5):
+            self.send(tick, group="alpha")
+        self.open_live(1376, 5)
+        self.assert_totals(5, 68, 4, False)
+        for tick in (6, 7):
+            self.send(tick, group="beta")
+        wait_until(lambda: screen(self.browser)["latest"] == self.start + 7, "Waiting for the replacement")
+        self.assert_totals(7, 26, 1, True)
+        for tick, rate, queue, partial in ((5, 68, 4, False), (2, 26, 1, True)):
+            press(self.browser, END + LEFT * (7 - tick))
+            view = selected(self.browser, f'{snapshot["boot"]}.{self.start + tick}', 1376)
+            self.assert_metrics(view, rate, queue, partial)
+
+    def assert_totals(self, tick: int, rate: int, queue: int, partial: bool) -> None:
+        self.assertEqual(self.at(tick)["inference"]["totals"],
+                         {"tokens_per_second": rate, "waiting": queue, "partial": partial})
+        self.assert_metrics(screen(self.browser), rate, queue, partial)
+
+    def assert_metrics(self, view: dict, rate: int, queue: int, partial: bool) -> None:
+        self.assertRegex(view["metrics"]["tokens_per_second"], rf"^{rate}\b")
+        self.assertRegex(view["metrics"]["waiting"], rf"^{queue}\b")
+        self.assertIn("1 of 2" if partial else "2 of 2", view["coverage"])
+        self.assertEqual("excluded" in view["coverage"], partial)
+
+
+if __name__ == "__main__":
+    print(f"{STORY} on linux/{native_arch()}")
+    unittest.main(verbosity=2)

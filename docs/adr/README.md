@@ -30,3 +30,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## Membership
 
 - [Require corroboration before grouping workers](0006-membership-evidence.md)
+
+## Overview
+
+- [Keep one selected second across the dashboard](0008-shared-selection.md)

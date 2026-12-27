@@ -80,6 +80,8 @@ PANEL = """
 const card = document.querySelector('article[data-agent="' + arguments[0] + '"]')
 const agent = window.cendele.snapshot?.agents.find(row => row.id === arguments[0])
 if (!agent?.latest || !card?.querySelector("[data-network]")) return null
+const network = card.querySelector("[data-network]")
+if (!network.getClientRects().length) return null
 const text = element => element.innerText.trim()
 const values = element => Object.fromEntries([...element.querySelectorAll("dt")]
     .map(label => [text(label), text(label.nextElementSibling)]))
@@ -158,6 +160,9 @@ def panel(browser: Browser, identity: str, minimum_tick: int = 1) -> dict:
     state = {}
 
     def visible() -> bool:
+        disclosure = f'.spark-card[data-agent="{identity}"] details:not([open]) > summary'
+        if browser.script("return !!document.querySelector(arguments[0])", disclosure):
+            browser.click(disclosure)
         displayed = browser.script(PANEL, identity)
         if not displayed or displayed["tick"] < minimum_tick or not displayed["ports"]:
             return False

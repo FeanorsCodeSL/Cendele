@@ -7,7 +7,10 @@
     for (const card of document.querySelectorAll("article[data-agent]")) {
         const panel = template.content.firstElementChild.cloneNode(true)
         card.append(panel)
-        panels.set(card.dataset.agent, panel)
+        panels.set(card.dataset.agent, {
+            sensors: panel.querySelectorAll("[data-hardware-field]"),
+            network: panel.querySelector("[data-network]")
+        })
     }
 
     function reading(field, value, age, unavailable) {
@@ -71,15 +74,17 @@
             const measurements = offline || gap ? null : latest?.measurements
             const freshness = live && !offline ? agent.freshness ?? {} : {}
             const missing = offline ? "Offline" : gap ? "Gap" : !latest ? "Awaiting data" : "Unavailable"
-            for (const element of panel.querySelectorAll("[data-hardware-field]")) {
+            for (const element of panel.sensors) {
                 const field = element.dataset.hardwareField
                 update(element, reading(field, measurements?.[field], freshness[field], missing))
             }
-            showPorts(panel.querySelector("[data-network]"), measurements?.network, freshness, missing)
+            showPorts(panel.network, measurements?.network, freshness, missing)
         }
     }
 
-    document.addEventListener("cendele:snapshot", render)
+    document.addEventListener("cendele:snapshot", () => {
+        if (!window.cendele.history) render()
+    })
     document.addEventListener("cendele:history", render)
     document.addEventListener("cendele:selection", render)
     render()

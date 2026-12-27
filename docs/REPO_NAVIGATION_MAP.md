@@ -14,3 +14,4 @@ Task → the guide to read, the source to change and the tests that prove it.
 | Discover local vLLM services and model changes | [Discovery](specification/discovery/README.md) | `src/discovery/**` | `tests/cases/FIND-01.py`, `tests/live/FIND-01.py` |
 | Read generation, queue, cache and latency | [Inference](specification/inference/README.md) | `src/inference/**` | `tests/cases/RATE-01.py`, `tests/live/RATE-01.py` |
 | Confirm workers and resolve uncertain matches | [Membership](specification/membership/README.md) | `src/membership/**` | `tests/cases/GROUP-01.py`, `tests/live/GROUP-01.py` |
+| Trace a slowdown on the shared timeline | [Overview](specification/overview/README.md) | `src/overview/**` | `tests/cases/VIEW-01.py`, `tests/live/VIEW-01.py` |

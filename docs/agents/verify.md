@@ -18,6 +18,7 @@ Use Git, Python 3.11+, Docker with Linux containers, the Compose plugin and buil
 - `python scripts/live.py FIND-01` changes and withdraws a controlled local service. Inspect `.artifacts/FIND-01/`. Confirm actual process and socket visibility and model identity on an authorized vLLM installation separately.
 - `python scripts/live.py RATE-01` checks a known stream and slowdown against browser readings in `.artifacts/RATE-01/`. Cross-check with an independently observed vLLM workload on authorized hardware.
 - `python scripts/live.py GROUP-01` exercises automatic grouping, an uncertain association, confirmation and a model change in a browser. Inspect `.artifacts/GROUP-01/`. Compare the group with actual participants on an authorized deployment separately.
+- `python scripts/live.py VIEW-01` follows a slowdown from overview to Spark details and back. Inspect phone and desktop captures, a missing reading and a disconnected view under `.artifacts/VIEW-01/`.
 
 ## Human-gated full sweeps
 
@@ -36,3 +37,4 @@ Changes to live machines and full Tengwar cluster sweeps require direct user aut
 - `python scripts/check.py FIND-01` covers local bindings, aliases, inventory changes, input limits and service failures.
 - `python scripts/check.py RATE-01` checks engine scopes, disjoint totals, counter resets and first-token windows.
 - `python scripts/check.py GROUP-01` checks corroboration, eligibility, stale decisions, persistence and history.
+- `python scripts/check.py VIEW-01` verifies the synchronized selection at 320, 390, 768 and 1,376 CSS pixels, gaps, expiry, accessible controls and combined group eligibility.
