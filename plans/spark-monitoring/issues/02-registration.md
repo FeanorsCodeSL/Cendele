@@ -1,6 +1,12 @@
 # T2 — Pair one real host and see its first reading
 
-Status: Next
+Status: Doing
+
+Branch: t2-registration
+
+Worktree: .worktrees/t2-registration
+
+Session: spark-monitoring
 
 Implement Add Spark, the native service and its outbound registration. Show one current available-memory observation per paired host. Keep a single latest snapshot at this stage. Bind authenticated generations and sequence numbers to stable machine identities. Persist names and credentials across restarts. Handle lost replies and credential replacement.
 
