@@ -9,3 +9,4 @@ Task → the guide to read, the source to change and the tests that prove it.
 | Change Hub access and trust | [Access](specification/access/README.md) | `src/access/**`, `deploy/hub/**` | `tests/cases/HUB-*.py`, `tests/live/HUB-*.py` |
 | Build and test a release | [Engineering](specification/engineering/README.md) | `workspace.blood`, `.dockerignore`, `scripts/*.py`, `tests/support/**` | `python scripts/check.py all` |
 | Register a Spark and see its first reading | [Registration](specification/registration/README.md) | `src/registration/**`, `deploy/agent/**` | `tests/cases/PAIR-01.py`, `tests/live/PAIR-01.py` |
+| Read Spark hardware and link traffic | [Hardware](specification/hardware/README.md) | `src/hardware/**` | `tests/cases/HOST-01.py`, `tests/live/HOST-01.py` |

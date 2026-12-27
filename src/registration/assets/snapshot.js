@@ -25,7 +25,9 @@
     function seriesValue(key, value) {
         if (!Object.hasOwn(fields, key) || !Number.isFinite(value)) return "Unavailable"
         const [unit, scale] = fields[key]
-        return display.format(value / scale) + " " + unit
+        const scaled = value / scale
+        if (scaled > 0 && scaled < 0.005) return "<" + display.format(0.01) + " " + unit
+        return display.format(scaled) + " " + unit
     }
 
     const state = window.cendele = {

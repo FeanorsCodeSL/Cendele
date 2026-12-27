@@ -45,3 +45,11 @@ A one-use secret that authorizes one Spark to receive its own credential.
 
 **Agent identity**
 The Hub’s permanent identifier for a Spark. Replacing a lost credential keeps this identifier.
+
+### Hardware
+
+**Unified memory**
+The shared physical memory used by the Spark’s CPU and GPU.
+
+**Memory pressure**
+The percentage of time that work stalled while waiting for memory over the observed interval.

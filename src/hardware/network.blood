@@ -1,0 +1,59 @@
+namespace registration
+
+priv struct PortCounters {
+    time_ns: u64
+    rx: Option<u64>
+    tx: Option<u64>
+}
+
+priv fn byte_rate(before: Option<u64>, after: Option<u64>, elapsed_ns: u64, scale: f64) -> Option<f64> {
+    let .Some(first) = before else { return .None }
+    let .Some(last) = after else { return .None }
+    if last < first || elapsed_ns == 0 { return .None }
+    let rate = (last - first).to_f64() * scale * 1000000000.0 / elapsed_ns.to_f64()
+    if rate > 1.0e15 { return .None }
+    .Some(rate)
+}
+
+priv fn rdma_link(text: str) -> Option<str> {
+    let pair = text.split_once(":") catch { _ => return .None }
+    let state = pair.after.trim()
+    if !safe_label(state, "-_ ", 32) { return .None }
+    .Some(state)
+}
+
+priv fn counters(fields: Vec<str>) -> PortCounters {
+    PortCounters {
+        time_ns: std.num.parse_u64(fields[2]) ?? 0
+        rx: (try std.num.parse_u64(fields[3])).ok()
+        tx: (try std.num.parse_u64(fields[4])).ok()
+    }
+}
+
+priv fn append_paths(mut paths: Vec<NetworkPath>, transport: str, previous: str, current: str) {
+    let before = Map.new<str, PortCounters>()
+    for line in previous.lines() {
+        let fields = line.split("\t")
+        if fields.len() != 6 { continue }
+        before.insert("${fields[0]}/${fields[1]}", counters(fields))
+    }
+    for line in current.lines() {
+        if paths.len() >= 32 { break }
+        let fields = line.split("\t")
+        if fields.len() != 6 || !safe_label(fields[0], "-_.:", 64) { continue }
+        let path = NetworkPath { transport: transport.clone(), port: fields[0].clone() }
+        let scale: f64 = 1.0
+        if transport == "rdma" {
+            path.link = rdma_link(fields[5])
+            scale = 4.0
+        }
+        let after = counters(fields)
+        if before.lookup("${fields[0]}/${fields[1]}") is .Some(prior) &&
+           prior.time_ns > 0 && after.time_ns > prior.time_ns {
+            let elapsed = after.time_ns - prior.time_ns
+            path.rx_bps = byte_rate(prior.rx, after.rx, elapsed, scale)
+            path.tx_bps = byte_rate(prior.tx, after.tx, elapsed, scale)
+        }
+        paths.push(path)
+    }
+}
