@@ -44,7 +44,7 @@ priv fn history_snapshot(latest: str, query: str) -> str needs { Hub } {
     let .Ok(roster) = try std.json.decode<Snapshot>(latest) else { return "{}" }
     let now = ms / 1000
     let oldest = oldest_slot(now)
-    let wall = Hub.now()
+    let wall = Hub.history_wall(now)
     let boot = history_read("boot", "", 0, 0)
     let newest = std.num.parse_u64(history_read("revision", "", 0, 0)) ?? 0
     let cursor = history_cursor(query, boot, now, newest)

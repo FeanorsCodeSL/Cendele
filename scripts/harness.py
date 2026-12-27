@@ -29,17 +29,15 @@ def select_stories(selector: str) -> list[str]:
     return chosen
 
 
-def build_image(arch: str, testing: bool) -> tuple[str, str]:
+def build_image(scope: str, arch: str, testing: bool) -> tuple[str, str]:
     channel = "check" if testing else "live"
-    scope = re.sub("[^a-z0-9]+", "-", ROOT.name.lower()).strip("-")[:48] or "local"
     name = f"cendele/hub:{scope}-{channel}-{arch}"
     invoke("docker", "build", "--platform", f"linux/{arch}", "--build-arg",
            f"TESTING={int(testing)}", "-t", name, "-f", "deploy/hub/Dockerfile", ".")
     return f"CENDELE_HUB_{arch.upper()}", name
 
 
-def build_command(role: str, arch: str, testing: bool) -> str:
-    scope = re.sub("[^a-z0-9]+", "-", ROOT.name.lower()).strip("-")[:48] or "local"
+def build_command(scope: str, role: str, arch: str, testing: bool) -> str:
     name = f"cendele/{role}:{scope}-{'check' if testing else 'live'}-{arch}"
     invoke("docker", "build", "--platform", f"linux/{arch}", "--build-arg", f"ROLE={role}",
            "--build-arg", f"TESTING={int(testing)}", "--target", f"{role}-check",
@@ -50,7 +48,11 @@ def build_command(role: str, arch: str, testing: bool) -> str:
 def run(live: bool) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("story")
-    stories = select_stories(parser.parse_args().story)
+    selector = parser.parse_args().story
+    stories = select_stories(selector)
+    scope = re.sub("[^a-z0-9]+", "-", ROOT.name.lower()).strip("-")[:48] or "local"
+    if live:
+        scope += "-" + selector.lower()
     invoke(sys.executable, "scripts/docs/check_knowledge_base.py")
     env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
     env["PYTHONPATH"] = os.pathsep.join(map(str, (ROOT, TESTS / "support")))
@@ -62,11 +64,11 @@ def run(live: bool) -> None:
         raise SystemExit(f"Unsupported Docker platform {native}")
     platforms = ("amd64", "arm64") if "HUB-01" in stories and not live else [native]
     with ThreadPoolExecutor(max_workers=2) as workers:
-        env.update(workers.map(lambda arch: build_image(arch, not live), platforms))
+        env.update(workers.map(lambda arch: build_image(scope, arch, not live), platforms))
     if any(not story.startswith(("HUB-", "COST-")) for story in stories):
-        env["CENDELE_AGENT"] = build_command("agent", native, not live)
+        env["CENDELE_AGENT"] = build_command(scope, "agent", native, not live)
     if "COST-01" in stories:
-        env["CENDELE_MEASURE"] = build_command("measure", native, not live)
+        env["CENDELE_MEASURE"] = build_command(scope, "measure", native, not live)
     for story in stories:
         suite = "live" if live else "cases"
         print(f"Running {story} ({suite})", flush=True)

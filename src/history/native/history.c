@@ -7,6 +7,7 @@
 
 static sqlite3 *window;
 static char boot[33];
+static int64_t wall_epoch;
 
 uint64_t hub_history_clock(const char *query, size_t length) {
 #ifdef CENDELE_TESTING
@@ -43,8 +44,13 @@ uint64_t hub_history_clock(const char *query, size_t length) {
     return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
+int64_t hub_history_wall(uint64_t slot) {
+    return wall_epoch + (int64_t)slot;
+}
+
 bool hub_history_start(const char *identity, size_t size) {
     if (size != sizeof boot - 1 || sqlite3_open(":memory:", &window)) return false;
+    wall_epoch = hub_now() - (int64_t)(hub_history_clock(NULL, 0) / 1000);
     memcpy(boot, identity, size);
     return sqlite3_exec(window,
         "PRAGMA temp_store=MEMORY;"

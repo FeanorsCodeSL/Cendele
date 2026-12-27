@@ -9,6 +9,16 @@ STORY = "STORY:LIVE-01"
 
 
 class RollingWindow(HistoryCase):
+    def test_selected_slot_has_one_time_label_across_ticks_cursors_and_viewers(self) -> None:
+        first = self.viewer.snapshot(self.start + 990)
+        next_second = self.viewer.snapshot(self.start + 1010, first["cursor"])
+        reopened = self.channel(self.admin).snapshot(self.start + 7215)
+        for view in (next_second, reopened):
+            self.assertEqual(view["boot"], first["boot"])
+            self.assertGreater(view["now"], first["now"])
+            label = view["wall"] - (view["now"] - first["now"])
+            self.assertEqual(label, first["wall"])
+
     def test_jitter_future_reports_replacement_and_stale_generation(self) -> None:
         self.observe(1, 750)
         first = self.viewer.snapshot(self.start + 750)

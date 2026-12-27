@@ -2,6 +2,8 @@
 
 Use these commands at the repository root for deterministic checks and independent live proof.
 
+The live harness scopes Docker image tags by checkout and selected story. Run each selector only once at a time in the same checkout so parallel captures resolve the image used for that journey.
+
 ## Prerequisites and environment setup/teardown
 
 Use Git, Python 3.11+, Docker with Linux containers, the Compose plugin and buildx. Enable emulation for the other Linux architecture. The initial build downloads Ubuntu packages and a checksum-verified Blood archive. Browser journeys and the pairing receiver check use the Chromium image pinned in `tests/support/chromium.py`. Test containers use random loopback ports and disposable volumes. The runners remove their containers and volumes, retaining Docker build cache and local evidence under `.artifacts/<ID>/`. Use a checkout on local storage.

@@ -7,7 +7,7 @@ The live 900-second window, assignment to Hub time, point selection, contact and
 
 ## How it behaves
 
-Each accepted report updates one slot. Browser requests read that same window, including any gaps. Changes in sensor availability and loss of machine contact have distinct warning thresholds.
+Each accepted report updates one slot. Browser requests read that same window, including any gaps. Every slot has one display time for the lifetime of the Hub process. Changes in sensor availability and loss of machine contact have distinct warning thresholds.
 
 ## Where to change it
 
@@ -19,7 +19,7 @@ Use `window.blood` for admission and retention, `freshness.blood` for status and
 
 ## Outcomes to preserve
 
-Additional viewers never trigger collection. An outage leaves gaps. An observed zero remains a value. Clock changes cannot evict or reorder readings. Restart invalidates old cursors and preserves only durable settings and identities.
+Additional viewers never trigger collection. An outage leaves gaps. An observed zero remains a value. Clock changes cannot relabel, evict or reorder readings. Restart invalidates old cursors and preserves only durable settings and identities.
 
 ## Surface
 
