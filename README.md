@@ -35,7 +35,9 @@ Build the native ARM64 agent from the repository root on a computer with Docker 
 docker buildx build --platform linux/arm64 --target binary --build-arg ROLE=agent --output type=local,dest=.build/linux-arm64 -f deploy/hub/Dockerfile .
 ```
 
-On each Spark, put the `cendele` binary in `.build/linux-arm64/` beside the checkout’s `deploy/agent/` files. The service uses Linux with systemd and OpenSSL 3. On Ubuntu 24.04 the runtime package is `libssl3t64`. Keep `curl-COPYING` and `curl-version` beside the exported binary. The agent includes a small HTTP-only build of libcurl. Rebuild with `--pull --no-cache` and reinstall for libcurl security updates.
+On each Spark, put the `cendele` binary in `.build/linux-arm64/` beside the checkout’s `deploy/agent/` files. The service uses Linux with systemd and OpenSSL 3. On Ubuntu 24.04 the runtime package is `libssl3t64`. Keep `curl-COPYING`, `curl-version` and `nvidia-COPYING` beside the exported binary. The agent includes a small HTTP-only build of libcurl. Rebuild with `--pull --no-cache` and reinstall for libcurl security updates.
+
+On DGX Spark with NVIDIA driver 580.196.07, the agent can read GPU counters directly from the driver. When the driver changes or shared readings are unavailable at startup, the agent tries NVIDIA’s management library. Memory and CPU use can then rise above the targets. [Check overhead](tests/hardware/protocol.md) again after upgrading drivers.
 
 1. In the dashboard choose **Add Spark**, enter a unique name and choose **Create pairing code**. Compare the fingerprint with the one from the Hub console.
 2. Run these commands from the checkout on the Spark. Replace the example address and `HEX` with the Hub’s address and fingerprint. Enter the one-use code at the prompt.

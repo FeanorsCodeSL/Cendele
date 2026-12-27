@@ -1,0 +1,5 @@
+# Read shared telemetry on a matching DGX Spark driver
+
+Initializing NVML alone adds more resident memory on the measured GB10 driver than the entire agent budget. For a DGX Spark matching the pinned open driver headers, request just the performance, power and temperature groups on NVIDIA’s [read-only shared data page](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.196.07/src/common/sdk/nvidia/inc/class/cl00de.h). The kernel [permits unprivileged clients](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.196.07/src/nvidia/src/kernel/rmapi/resource_list.h#L842-L851) and combines their polling requests. The layout is version-specific. Keep dynamic NVML for unmatched systems or failed mapping. A separate polling helper would still consume memory on the same Spark.
+
+Governs [Hardware](../specification/hardware/README.md), [GPU source selection](../specification/hardware/readings.md#read-the-gpu), [shared counter reads](../../src/hardware/native/gb10.c) and the [agent build](../../deploy/hub/Dockerfile).

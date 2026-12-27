@@ -138,6 +138,13 @@ def stage(role: str, folder: Path, testing: bool) -> Path:
         registry.write_text(extend_registry(registry.read_text(), hooks))
     if "linux: Link {" in package:
         flags = ["-Wall", "-Wextra", "-Werror"]
+        if role == "agent" and Path("/driver/driver_version.h").is_file():
+            flags.append("-DCENDELE_GB10")
+            shutil.copytree("/driver", target / "driver")
+            package = add_link_fields(package, {"include_dirs": [
+                "driver", "driver/src/common/sdk/nvidia/inc", "driver/src/common/inc",
+                "driver/src/nvidia/arch/nvalloc/unix/include",
+            ]})
         if testing:
             flags.append("-DCENDELE_TESTING")
         package = add_link_fields(package, {"c_flags": flags})
@@ -167,6 +174,7 @@ def build(role: str, output: Path, testing: bool) -> None:
         if role == "agent" and Path("/transport").exists():
             for name in ("curl-COPYING", "curl-version"):
                 shutil.copyfile(Path("/transport") / name, output / name)
+            shutil.copyfile("/driver/COPYING", output / "nvidia-COPYING")
 
 
 if __name__ == "__main__":

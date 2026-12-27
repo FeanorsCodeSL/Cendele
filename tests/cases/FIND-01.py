@@ -90,12 +90,21 @@ def main() -> None:
             stopped = reading(admin, lambda s: s.get("missing_seconds", 0) >= 3, "Flagging a withdrawn service")
             if stopped["tick"] <= missing["tick"] or "Service unavailable" not in admin.request("/").expect(200).text:
                 raise AssertionError("Withdrawal did not leave a warning alongside fresh hardware")
-            with worker_connection(hub, agent) as expected:
-                def linked() -> bool:
+            with worker_connection(hub, agent) as connection:
+                def linked(worker: bool = True, after: int = 0) -> bool:
                     row = snapshot(admin)["agents"][0]["latest"]
-                    return row["peers"] == [expected] and expected["local_ip"] in row["addresses"]
+                    expected = dict(connection.peer, worker=worker)
+                    return (row["tick"] > after and row["peers"] == [expected]
+                            and expected["local_ip"] in row["addresses"])
 
                 wait_until(linked, "Observing the worker signal and established coordination socket")
+                start = snapshot(admin)["agents"][0]["latest"]["tick"]
+                scans = connection.unrelated_reads()
+                wait_until(lambda: linked(after=start + 2), "Checking a stable worker on consecutive reports")
+                if connection.unrelated_reads() > scans:
+                    raise AssertionError("Stable worker detection repeatedly read unrelated process names")
+                connection.withdraw_worker()
+                wait_until(lambda: linked(False), "Withdrawing worker evidence while the socket remains open")
             wait_until(lambda: not snapshot(admin)["agents"][0]["latest"]["peers"],
                        "Dropping withdrawn worker evidence")
             if "private" in agent.logs() or "private" in hub.logs():

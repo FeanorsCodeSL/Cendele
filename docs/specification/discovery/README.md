@@ -7,7 +7,7 @@ Local vLLM inventory, metrics parsing, service generations, observed coordinatio
 
 ## How it behaves
 
-An agent reads only locally allowed vLLM endpoints. One metrics response provides both discovery labels and typed counters. Missing services never suppress hardware data.
+An agent reads only locally allowed vLLM endpoints. One metrics response provides both discovery labels and typed counters. Each tick checks known workers and connections directly. Periodic inventories discover additional participants. Missing services never suppress hardware data.
 
 ## Where to change it
 
@@ -19,7 +19,7 @@ Use `local.blood` for local binding and peer selection, `inventory.blood` for in
 
 ## Outcomes to preserve
 
-The agent never follows redirects, probes a peer or requires credentials for inference. Aliases do not create extra services. Inventory failures cannot erase valid information from an independently permitted metrics response.
+The agent never follows redirects, probes a peer or requires credentials for inference. Previous connection and worker identities are lookup hints. Only live evidence is reported. Aliases do not create extra services. Inventory failures cannot erase valid information from an independently permitted metrics response.
 
 ## Surface
 

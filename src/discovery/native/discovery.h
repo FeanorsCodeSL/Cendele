@@ -17,4 +17,4 @@ struct binding {
 };
 
 uint64_t discovery_now(void);
-void inspect_links(struct binding *bindings, size_t count, uint64_t deadline, bool checking);
+void inspect_links(struct binding *bindings, size_t count, uint64_t deadline, uint64_t tick);

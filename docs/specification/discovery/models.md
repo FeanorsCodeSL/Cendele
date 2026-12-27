@@ -6,10 +6,16 @@ The [discovery decision](../../adr/0005-bounded-local-discovery.md) governs the 
 ## Select local sources
 
 1. Start with `127.0.0.1:8000`. At agent startup, read optional `/etc/cendele/agent.json`. A configuration such as `{"bindings":[{"ip":"127.0.0.1","port":8100}],"coordination_port":29501}` adds an endpoint on that host. Allow up to seven additional local IP and port pairs. Deduplicate equivalent local endpoints.
-2. Use Linux socket diagnostics in the local network namespace to identify wildcard listeners and inspect established coordination sockets for the configured port, default 29501. Send local interface addresses, tuples and a worker process signal only. Never fetch a remote endpoint from a peer observation. Missing or incomplete kernel evidence leaves peer membership unresolved.
+2. Use [local socket and process evidence](#check-participants) for the configured coordination port, default 29501. Send local interface addresses, tuples and a worker process signal only. Never fetch a remote endpoint from a peer observation. Missing or incomplete kernel evidence leaves peer membership unresolved.
 3. Use bounded reads without redirects or inference credentials. Keep discovery work within the collection budget and preserve hardware reporting on failure.
 
 The release agent uses [the HTTP-only transport](../../adr/0010-agent-http-dependencies.md). Requests use the explicit local address and port. The agent links the Ubuntu libcurl archive and loads the system OpenSSL runtime.
+
+## Check participants
+
+[Local diagnostics](../../../src/discovery/native/peers.c) refresh interface addresses on every tick. Enumerate established TCP sockets at startup, every four ticks without a match and every 15 ticks with a match. Check known connections on intervening ticks by address family, socket tuple, interface and kernel cookie. A failed or incomplete lookup withdraws the evidence immediately and schedules enumeration on the next tick. Check wildcard listeners each tick when multiple bindings can refer to the same server.
+
+Recheck the last worker’s process name on every tick with established peers. If it disappears or changes, search up to 4,096 local process names within the shared 40 ms deadline. Retry after four ticks when no worker is visible. The agent never sends process IDs or kernel cookies to the Hub.
 
 ## Track a service
 

@@ -155,9 +155,7 @@ static void acquire(bool inventory, uint64_t until) {
 
 static void *read_metrics(void *unused) {
     (void)unused;
-    bool checking = false;
-    for (size_t i = 0; i < count; ++i) checking |= tick >= sources[i].due;
-    inspect_links(bindings, count, deadline, checking);
+    inspect_links(bindings, count, deadline, tick);
     acquire(false, deadline);
     return NULL;
 }

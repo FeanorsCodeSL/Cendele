@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <linux/inet_diag.h>
 #include <linux/netlink.h>
@@ -13,18 +14,39 @@
 #include <stdio.h>
 #include <string.h>
 
+struct connection {
+    uint8_t family;
+    struct inet_diag_sockid id;
+};
+
 static uint16_t coordination = 29501;
 static char addresses[32][INET6_ADDRSTRLEN];
 static size_t address_count;
 static char peers[32][128];
+static struct connection links[32];
 static size_t peer_count;
 static bool worker;
+static uint64_t next_inventory;
 
 void agent_coordination(uint64_t port) {
     if (port > 0 && port <= 65535) coordination = port;
 }
 
-static bool worker_present(uint64_t deadline) {
+static bool worker_name(const char *path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char name[16];
+    ssize_t n = read(fd, name, sizeof name);
+    close(fd);
+    return (n >= 12 && !strncasecmp(name, "vllm::worker", 12)) ||
+           (n >= 11 && !strncasecmp(name, "vllm-worker", 11));
+}
+
+static bool worker_present(uint64_t deadline, uint64_t tick) {
+    static char path[40];
+    static uint64_t retry;
+    if (discovery_now() >= deadline || tick < retry) return false;
+    if (*path && worker_name(path)) return true;
     DIR *proc = opendir("/proc");
     if (!proc) return false;
     bool found = false;
@@ -34,18 +56,15 @@ static bool worker_present(uint64_t deadline) {
         const char *pid = entry->d_name;
         if (!isdigit((unsigned char)pid[0]) || strlen(pid) > 10) continue;
         ++visited;
-        char path[40], name[17];
         snprintf(path, sizeof path, "/proc/%.10s/comm", pid);
-        FILE *file = fopen(path, "re");
-        if (!file) continue;
-        if (fgets(name, sizeof name, file)) {
-            found = strncasecmp(name, "vllm::worker", 12) == 0 ||
-                    strncasecmp(name, "vllm-worker", 11) == 0;
-        }
-        fclose(file);
+        found = worker_name(path);
         if (found) break;
     }
     closedir(proc);
+    if (!found) {
+        *path = 0;
+        retry = tick + 4;
+    }
     return found;
 }
 
@@ -119,10 +138,18 @@ static void observe_socket(const struct inet_diag_msg *row, struct binding *bind
         peer_count == 32 || !ip_address(row->id.idiag_src, family, local) ||
         !registered_address(local) || !ip_address(row->id.idiag_dst, family, remote) ||
         registered_address(remote) || !strncmp(remote, "127.", 4) || !strcmp(remote, "::1")) return;
+    links[peer_count] = (struct connection){family, row->id};
     snprintf(peers[peer_count++], sizeof peers[0], "%s %u %s %u", local, a, remote, b);
 }
 
-static bool sockets(int fd, int family, struct binding *bindings, size_t count, uint64_t deadline) {
+struct inspection {
+    int fd;
+    struct binding *bindings;
+    size_t count;
+    uint64_t deadline;
+};
+
+static bool sockets(const struct inspection *scan, int family, uint32_t states, const struct connection *known) {
     struct {
         struct nlmsghdr header;
         struct inet_diag_req_v2 filter;
@@ -130,23 +157,24 @@ static bool sockets(int fd, int family, struct binding *bindings, size_t count, 
         .header = {
             .nlmsg_len = NLMSG_LENGTH(sizeof(struct inet_diag_req_v2)),
             .nlmsg_type = SOCK_DIAG_BY_FAMILY,
-            .nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP,
+            .nlmsg_flags = known ? NLM_F_REQUEST : NLM_F_REQUEST | NLM_F_DUMP,
             .nlmsg_seq = family
         },
         .filter = {
             .sdiag_family = family,
             .sdiag_protocol = IPPROTO_TCP,
-            .idiag_states = (1U << TCP_ESTABLISHED) | (1U << TCP_LISTEN)
+            .idiag_states = states
         }
     };
-    if (send(fd, &request, sizeof request, MSG_DONTWAIT) != sizeof request) return false;
-    struct pollfd read_fd = {.fd = fd, .events = POLLIN};
+    if (known) request.filter.id = known->id;
+    if (send(scan->fd, &request, sizeof request, MSG_DONTWAIT) != sizeof request) return false;
+    struct pollfd read_fd = {.fd = scan->fd, .events = POLLIN};
     _Alignas(struct nlmsghdr) unsigned char page[32768];
     size_t seen = 0;
     for (;;) {
         uint64_t now = discovery_now();
-        if (now >= deadline || poll(&read_fd, 1, (int)((deadline - now) / 1000000)) <= 0) return false;
-        int bytes = recv(fd, page, sizeof page, MSG_DONTWAIT | MSG_TRUNC);
+        if (now >= scan->deadline || poll(&read_fd, 1, (int)((scan->deadline - now) / 1000000)) <= 0) return false;
+        int bytes = recv(scan->fd, page, sizeof page, MSG_DONTWAIT | MSG_TRUNC);
         if (bytes <= 0 || bytes > (int)sizeof page) return false;
         unsigned remaining = (unsigned)bytes;
         for (struct nlmsghdr *msg = (struct nlmsghdr *)page; NLMSG_OK(msg, remaining);
@@ -155,29 +183,52 @@ static bool sockets(int fd, int family, struct binding *bindings, size_t count, 
             if (msg->nlmsg_type == NLMSG_DONE) {
                 int status = 0;
                 if (msg->nlmsg_len >= NLMSG_LENGTH(sizeof status)) memcpy(&status, NLMSG_DATA(msg), sizeof status);
-                return status == 0;
+                return !known && status == 0;
             }
             if (msg->nlmsg_type != SOCK_DIAG_BY_FAMILY ||
                 msg->nlmsg_len < NLMSG_LENGTH(sizeof(struct inet_diag_msg)) || ++seen > 8192) return false;
-            observe_socket(NLMSG_DATA(msg), bindings, count);
+            const struct inet_diag_msg *row = NLMSG_DATA(msg);
+            if (known && (row->idiag_family != family || row->idiag_state != TCP_ESTABLISHED ||
+                          memcmp(&row->id, &request.filter.id, sizeof row->id))) return false;
+            size_t before = peer_count;
+            observe_socket(row, scan->bindings, scan->count);
+            if (known) return peer_count == before + 1;
         }
         if (remaining) return false;
     }
 }
 
-void inspect_links(struct binding *bindings, size_t count, uint64_t deadline, bool checking) {
+static bool check_links(const struct inspection *scan, size_t previous, bool refresh) {
+    uint32_t states = refresh ? 1U << TCP_ESTABLISHED : 0;
+    if (scan->count > 1) states |= 1U << TCP_LISTEN;
+    if (states && (!sockets(scan, AF_INET, states, NULL) || !sockets(scan, AF_INET6, states, NULL))) return false;
+    if (!refresh) {
+        for (size_t i = 0; i < previous; ++i) {
+            if (!sockets(scan, links[i].family, 1U << TCP_ESTABLISHED, &links[i])) return false;
+        }
+    }
+    return true;
+}
+
+void inspect_links(struct binding *bindings, size_t count, uint64_t deadline, uint64_t tick) {
     uint64_t until = discovery_now() + 40000000;
     if (until > deadline) until = deadline;
     interface_addresses(bindings, count);
-    if (!checking && !peer_count) return;
+    bool refresh = tick >= next_inventory;
+    if (!refresh && !peer_count && count <= 1) return;
+    size_t previous = peer_count;
     peer_count = 0;
     int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
-    if (fd < 0) return;
-    bool complete = sockets(fd, AF_INET, bindings, count, until) &&
-                    sockets(fd, AF_INET6, bindings, count, until);
-    close(fd);
-    if (!complete) peer_count = 0;
-    worker = peer_count && worker_present(until);
+    struct inspection scan = {fd, bindings, count, until};
+    bool complete = fd >= 0 && check_links(&scan, previous, refresh);
+    if (fd >= 0) close(fd);
+    if (!complete) {
+        peer_count = 0;
+        next_inventory = tick + 1;
+    } else if (refresh) {
+        next_inventory = tick + (peer_count ? 15 : 4);
+    }
+    worker = peer_count && worker_present(until, tick);
 }
 
 uint64_t agent_peer_data(char *out, size_t capacity) {

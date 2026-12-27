@@ -108,6 +108,22 @@ class Sensors:
         docker("run", "--rm", "--network", "none", "-v", f"{self.volume}:/fixture",
                "-w", "/fixture", self.builder, "sh", "-ec", script)
 
+    def gpu_sample(self, timestamp: int, busy: int, milliwatts: int, celsius: float) -> None:
+        writer = """
+import os
+import struct
+import sys
+stamp, busy, watts, temperature = map(int, sys.argv[1:])
+with open("gb10", "a+b") as output:
+    output.truncate(2608)
+with open("gb10", "r+b", buffering=0) as output:
+    for offset, value in ((1976, busy), (2296, temperature), (2424, watts)):
+        os.pwrite(output.fileno(), struct.pack("<QI", stamp, value), offset)
+"""
+        docker("run", "--rm", "--network", "none", "-v", f"{self.volume}:/fixture",
+               "-w", "/fixture", self.builder, "python3", "-c", writer, str(timestamp), str(busy),
+               str(milliwatts), str(int(celsius * 256)))
+
 
 @contextmanager
 def sensor_tree() -> Iterator[Sensors]:

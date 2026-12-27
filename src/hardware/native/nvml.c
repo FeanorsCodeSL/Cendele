@@ -8,12 +8,15 @@ typedef struct nvmlDevice_st *device;
 typedef struct { unsigned gpu, memory; } utilization;
 
 static pthread_once_t setup = PTHREAD_ONCE_INIT;
+static bool shared;
 static device gpu;
 static int (*activity)(device, utilization *);
 static int (*power)(device, unsigned *);
 static int (*temperature)(device, unsigned, unsigned *);
 
-static void open_nvml(void) {
+static void open_gpu(void) {
+    shared = hardware_open_shared_gpu();
+    if (shared) return;
     void *library = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);
     if (!library) return;
     int (*init)(void) = dlsym(library, "nvmlInit_v2");
@@ -25,7 +28,11 @@ static void open_nvml(void) {
 }
 
 void hardware_nvml(const char *source, char *out, size_t capacity) {
-    pthread_once(&setup, open_nvml);
+    pthread_once(&setup, open_gpu);
+    if (shared) {
+        hardware_shared_gpu(source, out, capacity);
+        return;
+    }
     if (!gpu) return;
     unsigned value;
     if (strcmp(source, "gpu_pct") == 0) {

@@ -71,7 +71,23 @@ Fresh verifiers ran the following commands against Docker Desktop Linux amd64 wi
 
 Rounds run 0/5. Proven findings fixed 0. Review regression tests and dropped claims none. Verdict **blocked** before Round 1. The physical checks in Gate 2 remain open. No early review was requested. The prepared read-only packet is `.build/gate3-review-prompt.md` for Antigravity `gemini-4-neon-xhigh`, effort `xhigh`. No implementation revision has been reviewed. The earlier spec review covered the design.
 
+## Native agent follow-up on DGX Spark
+
+The operator authorized the Windows Docker Hub and the three native agent installations, then a rolling agent-only update. The Hub and inference service stayed running. All three dedicated service accounts use the same ARM64 executable, SHA-256 `ab56740ef7ab9a2d67438e4a134e526c440702999aa54767c14f002b6a412ace`. All three machines reported driver 580.196.07. Each agent kept its registered identity, rejoined the same inferred group and opened no listening socket.
+
+The baseline and final observations used a 90-second passive wait between process counter collections. Measured elapsed time was 90.65–93.79 seconds per process including collection time. Peak resident memory includes mapped pages. CPU uses the change in user and system ticks divided by measured elapsed seconds on one core. The Hub snapshots bracket the process observations.
+
+| Spark | Prior peak MiB | Updated peak MiB | Prior CPU | Updated CPU |
+|---|---:|---:|---:|---:|
+| 1, model endpoint | 26.633 | 8.199 | 2.0827% | 0.4699% |
+| 2 | 26.113 | 7.789 | 1.4053% | 0.4263% |
+| 3 | 26.250 | 7.781 | 2.0078% | 0.3945% |
+
+All three met both targets in the final window. An earlier updated run on the head measured 0.5036%, just above the CPU target. The operator accepted the variation. The final window had 94 complete one-second slots per Spark without a missing slot, required hardware field, worker signal or endpoint reading. Each native process wrote zero bytes. Encrypted TCP payload measured 2.265–3.576 KiB/s per agent, excluding headers. No full-wire claim. Each agent had a read-only NVIDIA shared mapping without loaded CUDA or NVML. Spot checks agreed with `nvidia-smi` within 0.4 °C and 0.05 W at zero utilization. Measurements remain on the workstation in `%LOCALAPPDATA%/Cendele/agent-lean-{before-01,head-02,rollout-02}.json`.
+
+The stable-worker regression reproduced repeated unrelated process reads before the fix. The shared GPU regression initially returned the fallback value. `python scripts/check.py FIND-01` and `python scripts/check.py HOST-01` passed after their respective changes. The ARM64 build passed 14 native tests. A repeat export matched the installed binary. The full suite results above predate this change. The agent update does not establish a paired inference comparison.
+
 ## Remaining acceptance
 
-- Separate operator authorization, named hosts, workload and time window are needed for physical installation and matched trials. Exercise both Hub placements, the native agents, actual GPU and RDMA permissions, live service discovery, assigned workers, independent counters and reconnection. Run the [measurement protocol](../../tests/hardware/protocol.md). No remote changes or cluster acceptance sweeps have run.
+- The Windows deployment does not cover the planned Hub placements. Separate operator authorization, named hosts, workload and time window are needed for TrueNAS and Spark Hub trials, including steady inference, independent link counters and controlled loss of connectivity. Follow the [measurement protocol](../../tests/hardware/protocol.md). No full cluster acceptance sweep has run.
 - Keep the plan and all nine integrated tickets open for those results and the implementation review. No Git remote is configured, so the tracker stays local. No pull request, push or Project update was made.

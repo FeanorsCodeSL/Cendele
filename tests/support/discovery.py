@@ -83,8 +83,24 @@ def configured_agent(network: str) -> Iterator["NativeAgent"]:
         yield agent
 
 
+class WorkerConnection:
+    def __init__(self, process: str, peer: dict):
+        self.process = process
+        self.peer = peer
+
+    def unrelated_reads(self) -> int:
+        from hub import docker
+
+        return docker("logs", self.process).splitlines().count("scan")
+
+    def withdraw_worker(self) -> None:
+        from hub import docker
+
+        docker("kill", "--signal=USR1", self.process)
+
+
 @contextmanager
-def worker_connection(hub: "Hub", agent: "NativeAgent") -> Iterator[dict]:
+def worker_connection(hub: "Hub", agent: "NativeAgent") -> Iterator[WorkerConnection]:
     import secrets
 
     from chromium import IMAGE
@@ -101,14 +117,23 @@ connection, _ = sock.accept()
 threading.Event().wait()
 """
     worker = """
+import ctypes
+import os
+import signal
 import socket
 import sys
-import threading
 from pathlib import Path
-Path("/proc/self/comm").write_text("VLLM::Worker_TP")
+name = Path("/proc/self/comm")
+name.write_text("VLLM::Worker_TP")
+signal.signal(signal.SIGUSR1, lambda *_: name.write_text("idle"))
+libc = ctypes.CDLL(None)
+events = libc.inotify_init()
+if events < 0 or libc.inotify_add_watch(events, b"/proc/1/root/proc/1/comm", 0x20) < 0:
+    raise RuntimeError("Cannot watch the unrelated process name")
 sock = socket.create_connection((sys.argv[1], 8102), 3)
 print(*sock.getsockname())
-threading.Event().wait()
+while os.read(events, 4096):
+    print("scan")
 """
     with ExitStack() as stack:
         network = docker("network", "create", "--internal", "cendele-peer-" + secrets.token_hex(8))
@@ -119,13 +144,13 @@ threading.Event().wait()
         stack.callback(docker, "rm", "-fv", head)
         wait_until(lambda: docker("logs", head).strip() == "ready", "Preparing the local coordination fixture")
         remote = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", head)
-        process = docker("run", "-d", "--network", "container:" + hub.network, "--pid",
+        process = docker("run", "-d", "--user", "10501:10501", "--network", "container:" + hub.network, "--pid",
                          "container:" + agent.container, "--entrypoint", "python3", IMAGE, "-u", "-c", worker, remote)
         stack.callback(docker, "rm", "-fv", process)
-        wait_until(lambda: len(docker("logs", process).split()) == 2, "Opening the isolated test connection")
-        local, port = docker("logs", process).split()
-        yield {"local_ip": local, "local_port": int(port), "remote_ip": remote,
-               "remote_port": 8102, "worker": True}
+        wait_until(lambda: bool(docker("logs", process)), "Opening the isolated test connection")
+        local, port = docker("logs", process).splitlines()[0].split()
+        yield WorkerConnection(process, {"local_ip": local, "local_port": int(port), "remote_ip": remote,
+                                         "remote_port": 8102, "worker": True})
 
 
 def primary(reading: dict) -> dict:

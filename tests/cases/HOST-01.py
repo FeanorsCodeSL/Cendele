@@ -24,6 +24,32 @@ class Hardware(unittest.TestCase):
         cls.admin.sign_in()
         cls.browser.sign_in(cls.hub)
 
+    def test_shared_gpu_counters_require_fresh_valid_data_and_recover(self) -> None:
+        self.addCleanup(self.sensors.change, "rm -f gb10")
+        self.sensors.gpu_sample(10, 90, 90000, 50)
+        name = "Shared GPU readings"
+        with monitor(self.admin, name, self.sensors, gpu=True):
+            first = observe(self.admin, name)["latest"]
+            self.assertNotIn("gpu_pct", first["measurements"])
+            self.assertNotIn("gpu_watts", first["measurements"])
+            self.sensors.gpu_sample(20, 0, 12345, 54.5)
+            current = observe(self.admin, name, first["sequence"],
+                              lambda m: m.get("gpu_pct") == 0)["latest"]
+            self.assertEqual(current["measurements"]["gpu_watts"], 12.345)
+            self.assertEqual(current["measurements"]["gpu_celsius"], 54.5)
+            self.sensors.gpu_sample(30, 101, 19300, 62)
+            partial = observe(self.admin, name, current["sequence"],
+                              lambda m: m.get("gpu_watts") == 19.3)["latest"]
+            self.assertNotIn("gpu_pct", partial["measurements"])
+            stale = observe(self.admin, name, partial["sequence"],
+                            lambda m: "gpu_watts" not in m)["latest"]
+            self.assertEqual(stale["measurements"]["gpu_celsius"], 59.25)
+            self.assertIn("memory_available", stale["measurements"])
+            self.sensors.gpu_sample(40, 84, 44250, 66)
+            restored = observe(self.admin, name, stale["sequence"],
+                               lambda m: m.get("gpu_pct") == 84)["latest"]
+            self.assertEqual(restored["measurements"]["gpu_watts"], 44.25)
+
     def test_native_driver_first_sample_transfer_and_independent_reset(self) -> None:
         name = "Compute"
         with monitor(self.admin, name, self.sensors, gpu=True):

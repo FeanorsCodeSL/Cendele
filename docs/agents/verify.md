@@ -34,10 +34,10 @@ Changes to live machines and full Tengwar cluster sweeps require direct user aut
 - `python scripts/check.py all` selects all contracted cases. Each run checks documentation, validates Compose, stages sources, runs Blood check and native tests, builds the executable and runs the selected cases. Docker may reuse an identical build layer.
 - `python scripts/docs/check_knowledge_base.py` runs the documentation check alone.
 - `python scripts/check.py PAIR-01` builds the Hub and native agent for the Docker host. It checks pairing, identity, replay and report admission.
-- `python scripts/check.py HOST-01` checks counters, units, gaps, resets and independent sensor failures.
+- `python scripts/check.py HOST-01` checks counters, units, gaps, resets, independent sensor failures and changing or frozen shared GPU readings. On a matching Spark check that the running service maps `/dev/nvidiactl` read-only without loading NVML or CUDA. Compare fresh readings with independent NVIDIA samples and remeasure process cost after driver updates.
 - `python scripts/check.py LIVE-01` checks retention, jitter, replay, cursor reset and fan-out. `python scripts/check.py LIVE-02` checks contact and sensor boundaries.
 - Build the [native agent](../../README.md#add-each-spark) and inspect `curl-version`, `curl-COPYING` and `ldd .build/linux-arm64/cendele` on matching Linux. The release needs system OpenSSL and has no shared libcurl dependency.
-- `python scripts/check.py FIND-01` covers local bindings, aliases, inventory changes, input limits and service failures.
+- `python scripts/check.py FIND-01` covers local bindings, aliases, inventory changes, input limits, service failures, repeated process scans and worker withdrawal while connected.
 - `python scripts/check.py RATE-01` checks engine scopes, disjoint totals, counter resets and first-token windows.
 - `python scripts/check.py GROUP-01` checks corroboration, eligibility, stale decisions, persistence and history.
 - `python scripts/check.py VIEW-01` verifies the synchronized selection at 320, 390, 768 and 1,376 CSS pixels, gaps, expiry, accessible controls and combined group eligibility.

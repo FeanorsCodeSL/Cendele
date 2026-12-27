@@ -33,10 +33,20 @@ RUN --network=none set -eu; cd /tmp/curl-src/curl-*/; \
     mkdir /transport; cp lib/.libs/libcurl.a /transport/libcendele_http.a; \
     cp COPYING /transport/curl-COPYING; dpkg-parsechangelog --show-field Version > /transport/curl-version
 
+FROM toolchain AS driver-headers
+RUN set -eu; version=580.196.07; archive="open-gpu-kernel-modules-$version"; \
+    curl -fsSL --retry 3 "https://codeload.github.com/NVIDIA/open-gpu-kernel-modules/tar.gz/refs/tags/$version" -o /tmp/nvidia.tgz; \
+    echo "3342cfc0e91c7e9c63c1ba24bcb850881068f5cfaf4c7ec45ad954b49c5a14f2  /tmp/nvidia.tgz" | sha256sum --check; \
+    mkdir /driver; tar -xzf /tmp/nvidia.tgz -C /driver --strip-components=1 \
+        "$archive/src/common/sdk/nvidia/inc" "$archive/src/common/inc" \
+        "$archive/src/nvidia/arch/nvalloc/unix/include" "$archive/COPYING"; \
+    printf '#define CENDELE_DRIVER_VERSION "%s"\n' "$version" > /driver/driver_version.h
+
 FROM toolchain AS hub-sdk
 FROM toolchain AS measure-sdk
 FROM toolchain AS agent-sdk
 COPY --from=curl-builder /transport /transport
+COPY --from=driver-headers /driver /driver
 
 FROM ${ROLE}-sdk AS builder
 COPY workspace.blood ./
