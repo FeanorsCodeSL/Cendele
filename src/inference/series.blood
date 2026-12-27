@@ -1,0 +1,233 @@
+namespace access
+
+@derive(std.Json)
+pub struct InferenceEngine {
+    scope: str
+    tokens_per_second: Option<u64> = .None
+    waiting: Option<u64> = .None
+    cache_pct: Option<f64> = .None
+    first_count: Option<u64> = .None
+    p95_ms: Option<f64> = .None
+}
+
+@derive(std.Json)
+pub struct InferenceService {
+    id: str
+    endpoint: str
+    generation: str
+    tokens_per_second: Option<u64> = .None
+    waiting: Option<u64> = .None
+    partial: bool = false
+    engines: Vec<InferenceEngine> = Vec.new()
+}
+
+@derive(std.Json)
+pub struct InferenceTotals {
+    tokens_per_second: Option<u64> = .None
+    waiting: Option<u64> = .None
+    partial: bool = false
+}
+
+@derive(std.Json)
+priv struct InferencePoint {
+    inference: Vec<InferenceService>
+}
+
+@derive(std.Json)
+priv struct InferenceSnapshot {
+    services: Vec<InferenceService> = Vec.new()
+    totals: Option<InferenceTotals> = .None
+}
+
+priv struct InferenceSum {
+    value: Option<u64> = .None
+    invalid: bool = false
+}
+
+pub fn inference_totals(services: Vec<InferenceService>, eligible: Vec<str>) -> InferenceTotals {
+    let included = Set.new<str>()
+    let rates = InferenceSum {}
+    let queues = InferenceSum {}
+    let partial = false
+    for service in services {
+        let key = "${service.id}|${service.endpoint}|${service.generation}"
+        if !eligible.contains(key) {
+            partial = true
+            continue
+        }
+        if !included.insert(key) { continue }
+        if inference_conflict(services, service) {
+            partial = true
+            continue
+        }
+        inference_add(mut rates, service.tokens_per_second)
+        inference_add(mut queues, service.waiting)
+        if service.partial || service.tokens_per_second.is_none() || service.waiting.is_none() { partial = true }
+    }
+    for key in eligible {
+        if !included.contains(key) { partial = true }
+    }
+    InferenceTotals {
+        tokens_per_second: rates.value
+        waiting: queues.value
+        partial: partial || rates.invalid || queues.invalid || included.is_empty()
+    }
+}
+
+pub fn inference_services(id: str, sample: Observation, history: Vec<Observation>) -> Vec<InferenceService> {
+    let results = Vec.new<InferenceService>()
+    let seen = Set.new<str>()
+    for service in sample.services {
+        if !seen.insert("${service.endpoint}|${service.generation}") { continue }
+        let row = InferenceService {
+            id: id.clone()
+            endpoint: service.endpoint.clone()
+            generation: service.generation.clone()
+        }
+        let scopes = Set.new<str>()
+        for source in sample.services {
+            if source.endpoint != service.endpoint || source.generation != service.generation { continue }
+            for engine in source.engines {
+                if !scopes.insert(engine.scope.clone()) { continue }
+                row.engines.push(inference_reading(history, sample, service, engine.scope))
+            }
+        }
+        inference_service_sum(mut row)
+        results.push(row)
+    }
+    results
+}
+
+priv fn inference_count(value: Option<u64>) -> Option<u64> {
+    if value is .Some(v) && v <= 9007199254740991 { return .Some(v) }
+    .None
+}
+
+priv fn inference_add(mut sum: InferenceSum, value: Option<u64>) {
+    if sum.invalid { return }
+    let .Some(count) = value else { return }
+    let current = sum.value ?? 0
+    if count > 9007199254740991 - current {
+        sum.invalid = true
+        sum.value = .None
+        return
+    }
+    sum.value = .Some(current + count)
+}
+
+priv fn inference_conflict(rows: Vec<InferenceService>, service: InferenceService) -> bool {
+    for other in rows {
+        if other.id != service.id || other.endpoint != service.endpoint { continue }
+        if other.generation != service.generation || other.tokens_per_second != service.tokens_per_second ||
+           other.waiting != service.waiting || other.partial != service.partial { return true }
+    }
+    false
+}
+
+priv fn inference_service_sum(mut row: InferenceService) {
+    let rates = InferenceSum {}
+    let queues = InferenceSum {}
+    let whole_rate = false
+    let whole_queue = false
+    let engine_rate = false
+    let engine_queue = false
+    for engine in row.engines {
+        if engine.scope == "service" {
+            whole_rate = engine.tokens_per_second.is_some()
+            whole_queue = engine.waiting.is_some()
+        } else {
+            engine_rate = engine_rate || engine.tokens_per_second.is_some()
+            engine_queue = engine_queue || engine.waiting.is_some()
+        }
+        inference_add(mut rates, engine.tokens_per_second)
+        inference_add(mut queues, engine.waiting)
+        if engine.tokens_per_second.is_none() || engine.waiting.is_none() { row.partial = true }
+    }
+    if !whole_rate || !engine_rate { row.tokens_per_second = rates.value }
+    if !whole_queue || !engine_queue { row.waiting = queues.value }
+    if row.tokens_per_second.is_none() || row.waiting.is_none() { row.partial = true }
+}
+
+priv fn inference_contiguous(earlier: Observation, later: Observation, offset: u64) -> bool {
+    earlier.generation == later.generation && earlier.tick + offset == later.tick &&
+        earlier.sequence + offset == later.sequence
+}
+
+priv fn inference_source(sample: Observation, service: ServiceEvidence, scope: str) -> Option<Engine> {
+    let found = false
+    let reading = Engine { scope: scope.clone() }
+    for source in sample.services {
+        if source.endpoint != service.endpoint { continue }
+        if !source.available || source.generation != service.generation { return .None }
+        for engine in source.engines {
+            if engine.scope != scope { continue }
+            if !found {
+                reading = engine.clone()
+                found = true
+                continue
+            }
+            if engine.tokens != reading.tokens { reading.tokens = .None }
+            if engine.waiting != reading.waiting { reading.waiting = .None }
+            if engine.cache != reading.cache { reading.cache = .None }
+            if engine.first_count != reading.first_count { reading.first_count = .None }
+            if !same_inference_buckets(engine, reading) { reading.buckets.clear() }
+        }
+    }
+    if !found { return .None }
+    .Some(reading)
+}
+
+priv fn inference_rate(history: Vec<Observation>, sample: Observation, service: ServiceEvidence,
+                       engine: Engine) -> Option<u64> {
+    if history.is_empty() { return .None }
+    let .Some(current) = inference_count(engine.tokens) else { return .None }
+    let previous = history[history.len() - 1]
+    if !inference_contiguous(previous, sample, 1) { return .None }
+    let .Some(old) = inference_source(previous, service, engine.scope) else { return .None }
+    let .Some(before) = inference_count(old.tokens) else { return .None }
+    if current < before { return .None }
+    .Some(current - before)
+}
+
+priv fn inference_reading(history: Vec<Observation>, sample: Observation, service: ServiceEvidence,
+                          scope: str) -> InferenceEngine {
+    let reading = InferenceEngine { scope: scope.clone() }
+    let .Some(engine) = inference_source(sample, service, scope) else { return reading }
+    reading.tokens_per_second = inference_rate(history, sample, service, engine)
+    reading.waiting = inference_count(engine.waiting)
+    if engine.cache is .Some(fraction) && fraction >= 0.0 && fraction <= 1.0 {
+        reading.cache_pct = .Some(fraction * 100.0)
+    }
+    inference_latency(history, sample, service, engine, mut reading)
+    reading
+}
+
+priv fn record_inference(id: str, sample: Observation, mut fields: str) needs { Hub } {
+    fields.push(",\"inference\":")
+    if sample.services.is_empty() {
+        fields.push("[]")
+        return
+    }
+    let services = inference_services(id, sample, history_source(id))
+    fields.push(std.json.encode(services))
+}
+
+priv fn project_inference(roster: Snapshot, now_ms: u64, mut fields: str) needs { Hub } {
+    let view = InferenceSnapshot {}
+    for agent in roster.agents {
+        let .Some(latest) = agent.latest else { continue }
+        if latest.services.is_empty() { continue }
+        let timeline = contact(agent.id)
+        if (contact_age(timeline, now_ms) ?? 1000) >= 1000 { continue }
+        let slot = std.num.min(timeline.anchor_ms, now_ms) / 1000
+        let point = std.json.decode<InferencePoint>(history_point(agent.id, slot)) catch { _ => continue }
+        for service in move point.inference { view.services.push(service) }
+    }
+    let ids = Vec.new<str>()
+    history_eligible(now_ms, mut ids)
+    if !ids.is_empty() && ids[0] == "@membership" {
+        view.totals = .Some(inference_totals(view.services, ids.slice(1, ids.len())))
+    }
+    fields.push(",\"inference\":")
+    fields.push(std.json.encode(view))
+}

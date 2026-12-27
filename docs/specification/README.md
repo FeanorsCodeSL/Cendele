@@ -16,6 +16,7 @@ This repository has no journeys.
 | [Hardware](hardware/README.md) | Read Spark hardware and link traffic |
 | [History](history/README.md) | Inspect history and identify missing readings |
 | [Discovery](discovery/README.md) | Discover local vLLM services and model changes |
+| [Inference](inference/README.md) | Read generation, queue, cache and latency |
 | [Membership](membership/README.md) | Confirm workers and resolve uncertain matches |
 
 ## Maps

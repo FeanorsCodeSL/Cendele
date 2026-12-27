@@ -9,4 +9,5 @@ The product contracts of Cendelë, one per feature. Each contract says what a pe
 | [Hardware](hardware/stories/readings.md) | HOST-01 |
 | [History](history/stories/window.md) | LIVE-01, LIVE-02 |
 | [Discovery](discovery/stories/models.md) | FIND-01 |
+| [Inference](inference/stories/performance.md) | RATE-01 |
 | [Membership](membership/stories/review.md) | GROUP-01 |
