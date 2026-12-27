@@ -10,6 +10,14 @@ One record per decision that explains today's behavior, grouped by capability. A
 
 - [Bind each Spark to a permanent identity and a short-lived pairing code](0002-agent-identity.md)
 
+## Hardware
+
+- [Isolate optional hardware probes and report shared memory once](0004-optional-hardware-probes.md)
+
+## History
+
+- [Keep one volatile window anchored to Hub receipt time](0003-receipt-time-window.md)
+
 ## Discovery
 
 - [Discover serving endpoints from bounded local evidence](0005-bounded-local-discovery.md)

@@ -128,7 +128,7 @@ priv fn memory_reading(bytes: u64) -> str {
     "$whole.$fraction GiB"
 }
 
-priv fn spark_card(spark: AgentView, detail: bool) -> str {
+priv fn spark_card(spark: AgentView, detail: bool) -> str needs { Hub } {
     let name = escape_text(spark.name)
     let id = spark.id
     let html = "<article class=\"spark-card\" data-agent=\"$id\">"
@@ -139,6 +139,7 @@ priv fn spark_card(spark: AgentView, detail: bool) -> str {
         reading = "Unavailable"
         if sample.measurements.memory_available is .Some(bytes) { reading = memory_reading(bytes) }
     }
+    reading = initial_reading(id, reading)
     html.push("<p>Available memory</p><strong data-memory>$reading</strong></article>")
     html
 }

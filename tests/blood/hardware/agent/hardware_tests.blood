@@ -1,0 +1,74 @@
+namespace registration
+
+test "HOST-01 tracks some avg10 only and keeps zero distinct from invalid pressure" {
+    let psi = "full avg10=6.00 avg60=4.21 total=71\nsome avg60=8.12 avg10=11.25 total=99\n"
+    assert memory_stall(psi) == .Some(11.25)
+    assert memory_stall("some avg10=0.00 total=4") == .Some(0.0)
+    assert memory_stall("full avg10=91.23") == .None
+    assert memory_stall("some avg100=13.0") == .None
+    assert memory_stall("some avg10=nan") == .None
+    assert memory_stall("some avg10=100.1") == .None
+    assert memory_stall("some avg10=-0.1") == .None
+}
+
+test "HOST-01 adds GPU readings without changing Linux memory or confusing watts with milliwatts" {
+    let values = read_memory("MemTotal: 1048576 kB\nMemAvailable: 524288 kB")
+    read_gpu(mut values, "70", "32125", "56", "58125")
+    assert values.memory_total == .Some(1073741824)
+    assert values.memory_available == .Some(536870912)
+    assert values.gpu_pct == .Some(70.0)
+    assert values.gpu_watts == .Some(32.125)
+    assert values.gpu_celsius == .Some(56.0)
+    read_gpu(mut values, "0", "", "", "58125")
+    assert values.gpu_pct == .Some(0.0)
+    assert values.gpu_watts == .None
+    assert values.gpu_celsius == .Some(58.125)
+    read_gpu(mut values, "101", "0", "99999", "broken")
+    assert values.gpu_pct == .None
+    assert values.gpu_watts == .Some(0.0)
+    assert values.gpu_celsius == .None
+}
+
+test "HOST-01 divides deltas by monotonic elapsed and counts four bytes per RDMA unit only" {
+    let paths = Vec.new<NetworkPath>()
+    let ethernet = "en1\t7\t2000000000\t9\t8\t\n"
+    let rdma = "mlx5_0:1\t-\t2000000000\t9\t8\t4: ACTIVE\n"
+    append_paths(mut paths, "ethernet", ethernet, "en1\t7\t2500000000\t19\t38\t\n")
+    append_paths(mut paths, "rdma", rdma, "mlx5_0:1\t-\t2500000000\t19\t38\t4: ACTIVE\n")
+    assert paths.len() == 2
+    assert paths[0].rx_bps == .Some(20.0)
+    assert paths[0].tx_bps == .Some(60.0)
+    assert paths[0].link == .None
+    assert paths[1].rx_bps == .Some(80.0)
+    assert paths[1].tx_bps == .Some(240.0)
+    assert paths[1].link == .Some("ACTIVE")
+}
+
+test "HOST-01 gaps a first sample, counter reset, missing direction, replacement and invalid clock" {
+    let paths = Vec.new<NetworkPath>()
+    let start = "en1\t7\t2000000000\t9007199254740993\t8\t\n"
+    append_paths(mut paths, "ethernet", "", start)
+    assert paths.len() == 1
+    assert paths[0].rx_bps == .None && paths[0].tx_bps == .None
+    append_paths(mut paths, "ethernet", start, "en1\t7\t3000000000\t9007199254740995\t3\t\n")
+    assert paths[1].rx_bps == .Some(2.0) && paths[1].tx_bps == .None
+    append_paths(mut paths, "ethernet", start, "en1\t7\t3000000000\t\t8\t\n")
+    assert paths[2].rx_bps == .None && paths[2].tx_bps == .Some(0.0)
+    append_paths(mut paths, "ethernet", start, "en1\t8\t3000000000\t20\t20\t\n")
+    assert paths[3].rx_bps == .None && paths[3].tx_bps == .None
+    append_paths(mut paths, "ethernet", start, start)
+    append_paths(mut paths, "ethernet", start, "en1\t7\t1000000000\t10\t10\t\n")
+    assert paths[4].tx_bps == .None && paths[5].tx_bps == .None
+}
+
+test "HOST-01 isolates an unsafe link label or interface and never exceeds admission limits" {
+    let paths = Vec.new<NetworkPath>()
+    append_paths(mut paths, "rdma", "", "mlx5_0:1\t-\t2\t3\t4\t4: <bad>\n")
+    append_paths(mut paths, "ethernet", "", "bad@label\t1\t3\t2\t4\t\n")
+    assert paths.len() == 1 && paths[0].link == .None
+    let interfaces = ""
+    for i in 0..50 { interfaces.push("en$i\t$i\t10000\t50\t10\t\n") }
+    append_paths(mut paths, "ethernet", "", interfaces)
+    assert paths.len() == 32
+    assert valid_network(paths)
+}

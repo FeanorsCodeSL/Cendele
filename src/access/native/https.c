@@ -7,9 +7,12 @@
 #include <event2/keyvalq_struct.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+static const size_t snapshot_budget = 16 * 1024 * 1024;
+static size_t queued_snapshots;
 static struct event_base *loop;
 static struct evhttp_request *request;
 static struct evkeyvalq form;
@@ -215,10 +218,39 @@ static void send_response(int32_t status, const char *type, struct evbuffer *bod
     request = NULL;
 }
 
+static void release_snapshot(const void *data, size_t length, void *owner) {
+    (void)data;
+    queued_snapshots -= length;
+    free(owner);
+}
+
+static bool enqueue_snapshot(struct evbuffer *body, const char *data, size_t length) {
+    void *copy = malloc(length);
+    if (!copy) return false;
+    memcpy(copy, data, length);
+    if (evbuffer_add_reference(body, copy, length, release_snapshot, copy) != 0) {
+        free(copy);
+        return false;
+    }
+    queued_snapshots += length;
+    return true;
+}
+
 void hub_reply(int32_t status, const char *media, size_t media_size, const char *data, size_t length) {
     char type[128];
+    const char *path = evhttp_uri_get_path(evhttp_request_get_evhttp_uri(request));
+    bool snapshot = status == 200 && path && !strcmp(path, "/api/v1/snapshot");
+    if (snapshot && length > snapshot_budget - queued_snapshots) {
+        output("Retry-After", "1");
+        send_response(503, "text/plain", NULL);
+        return;
+    }
     struct evbuffer *body = evbuffer_new();
-    if (!body || !copy_text(type, sizeof type, media, media_size) || (length && evbuffer_add(body, data, length))) {
+    bool valid = body && copy_text(type, sizeof type, media, media_size);
+    if (valid && length) {
+        valid = snapshot ? enqueue_snapshot(body, data, length) : evbuffer_add(body, data, length) == 0;
+    }
+    if (!valid) {
         send_response(500, "text/plain", NULL);
     } else {
         send_response(status, type, body);

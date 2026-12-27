@@ -13,6 +13,8 @@ This repository has no journeys.
 | [Access](access/README.md) | Private Hub setup, trust, sign-in and the protected overview |
 | [Engineering](engineering/README.md) | The conventions and the rules to read for each kind of change |
 | [Registration](registration/README.md) | Register a Spark and see its first reading |
+| [Hardware](hardware/README.md) | Read Spark hardware and link traffic |
+| [History](history/README.md) | Inspect history and identify missing readings |
 | [Discovery](discovery/README.md) | Discover local vLLM services and model changes |
 
 ## Maps

@@ -64,6 +64,8 @@ def extend_registry(text: str, additions: dict[str, list[str]]) -> str:
         if hook in ("overview_panels", "detail_panels"):
             body = 'let panels = ""\n    ' + body + '\n    panels'
             tail = tail.replace(' "" }', '\n}', 1)
+        elif hook == "initial_reading":
+            tail = tail.replace(" _value.clone() }", " value.clone() }", 1)
         elif hook == "snapshot_view":
             tail = tail.replace(" _latest.clone() }", " latest.clone() }", 1)
         text = text[:match.start()] + header + "\n    " + body + "\n    " + tail

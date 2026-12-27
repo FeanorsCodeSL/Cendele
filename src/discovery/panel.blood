@@ -24,6 +24,7 @@ priv fn discovery_panel(id: str) -> str needs { Hub } {
     if (try std.json.decode<Snapshot>(agent_list(false))) is .Ok(roster) {
         for agent in roster.agents {
             if !id.is_empty() && agent.id != id { continue }
+            if contact_lapsed(agent.id) { continue }
             let .Some(sample) = agent.latest else { continue }
             hidden = ""
             for service in sample.services { rows.push(service_card(agent.name, service)) }
