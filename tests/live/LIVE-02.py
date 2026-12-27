@@ -27,9 +27,10 @@ class Sensor:
     def serve(self) -> None:
         started = time.monotonic()
         sequence = 0
+        tick = 0
         try:
             while not self.finished.is_set():
-                tick = int(time.monotonic() - started) + 1
+                tick = max(tick + 1, int(time.monotonic() - started) + 1)
                 if not self.paused.is_set():
                     measurements = {"memory_total": 8 << 30}
                     if not self.omit.is_set():

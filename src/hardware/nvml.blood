@@ -1,0 +1,10 @@
+namespace registration
+
+priv fn read_gpu(mut readings: Measurement, activity: str, milliwatts: str, celsius: str, thermal: str) {
+    readings.gpu_pct = sensor_number(activity, 1.0, 0.0, 100.0)
+    readings.gpu_watts = sensor_number(milliwatts, 1000.0, 0.0, 100000.0)
+    readings.gpu_celsius = sensor_number(celsius, 1.0, -273.15, 1000.0)
+    if readings.gpu_celsius is .None {
+        readings.gpu_celsius = sensor_number(thermal, 1000.0, -273.15, 1000.0)
+    }
+}

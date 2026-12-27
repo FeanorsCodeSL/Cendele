@@ -1,0 +1,45 @@
+namespace registration
+
+priv fn hardware_budget(deadline: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now < deadline { return deadline - now }
+    0
+}
+
+priv fn hardware_source(name: str, previous: bool = false) -> str needs { Agent } {
+    let data = Vec.filled<u8>(8192, 0)
+    let size = Agent.hardware_read(name, previous, mut data)
+    std.text.from_utf8_slice(data[0..size]) ?? ""
+}
+
+priv fn sensor_number(text: str, divisor: f64, low: f64, high: f64) -> Option<f64> {
+    let number = std.num.parse_f64(text) catch { _ => return .None }
+    let value = number / divisor
+    if !in_range(.Some(value), low, high) { return .None }
+    .Some(value)
+}
+
+priv fn memory_stall(pressure: str) -> Option<f64> {
+    for line in pressure.lines() {
+        let fields = line.split_whitespace()
+        if fields.is_empty() || fields[0] != "some" { continue }
+        for item in fields {
+            if item.starts_with("avg10=") {
+                return sensor_number(item[6..], 1.0, 0.0, 100.0)
+            }
+        }
+    }
+    .None
+}
+
+priv fn collect_hardware(mut readings: Measurement, deadline_ns: u64) needs { Agent, std.sys.Clock } {
+    Agent.hardware_finish(hardware_budget(deadline_ns))
+    readings.memory_stall_pct = memory_stall(hardware_source("pressure"))
+    readings.system_celsius = sensor_number(hardware_source("TSOC"), 1000.0, -273.15, 1000.0)
+    read_gpu(mut readings, hardware_source("gpu_pct"), hardware_source("gpu_milliwatts"),
+             hardware_source("gpu_celsius"), hardware_source("TGPU"))
+    for transport in ["rdma", "ethernet"] {
+        append_paths(mut readings.network, transport,
+                     hardware_source(transport, true), hardware_source(transport))
+    }
+}
