@@ -1,6 +1,12 @@
 # T6 — Review ambiguous workers and preserve valid membership
 
-Status: Next
+Status: Doing
+
+Branch: t6-membership
+
+Worktree: .worktrees/t6-membership
+
+Session: spark-monitoring
 
 Infer worker relationships between registered peers, render separate candidate cards and let the administrator confirm or dismiss a specific match. Restore a decision only against fresh matching evidence. Keep unrelated same-name deployments separate. Invalidate outdated choices when the model, head, service generation or participants change.
 

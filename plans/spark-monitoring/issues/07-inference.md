@@ -1,6 +1,12 @@
 # T7 — Show throughput, queue, cache and meaningful first-token latency
 
-Status: Next
+Status: Doing
+
+Branch: t7-inference
+
+Worktree: .worktrees/t7-inference
+
+Session: spark-monitoring
 
 Show each service’s derived measurements and trends. Compute current rates, queue, cache and the one-minute latency estimate from the T5 observations. Preserve engine scope. Count each generation series once and omit conflicting contributions. Show sample count and an explicit insufficient-data state.
 
