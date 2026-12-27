@@ -1,0 +1,28 @@
+{
+    "hub": {
+        "extern": "registration.ffi",
+        "shared": ["contracts.blood"],
+        "requires": [
+            "access"
+        ],
+        "files": [
+            "pairing.blood",
+            "ingest.blood",
+            "roster.blood",
+            "contracts.blood",
+            "native/hub_registration.c"
+        ],
+        "link": {
+            "c_sources": [
+                "native/hub_registration.c"
+            ]
+        },
+        "hooks": {
+            "start_features": "if !start_registration() { return false }",
+            "tick_features": "expire_pairings()",
+            "agent_request": "if agent_api(path) { return true }",
+            "admin_request": "if registration_page(path, csrf) { return true }",
+            "overview_panels": "panels.push(registration_overview(csrf))"
+        }
+    }
+}

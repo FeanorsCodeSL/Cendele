@@ -17,12 +17,22 @@ FROM toolchain AS builder
 COPY workspace.blood ./
 COPY scripts/build.py scripts/
 COPY src/ src/
+COPY tests/blood/ tests/blood/
 ARG ROLE=hub
 ARG TESTING=0
 RUN --network=none if [ "$TESTING" = 1 ]; then python3 scripts/build.py "$ROLE" --testing; else python3 scripts/build.py "$ROLE"; fi
 
 FROM scratch AS binary
 COPY --from=builder /out/cendele /cendele
+
+FROM ubuntu:24.04 AS agent-check
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libcurl4t64 libssl3t64 libjson-c5 && rm -rf /var/lib/apt/lists/* \
+    && install -d -o 10501 -g 10501 -m 0700 /var/lib/cendele
+COPY --from=builder /out/cendele /usr/local/bin/cendele
+USER 10501:10501
+ENTRYPOINT ["cendele"]
+CMD ["agent", "run"]
 
 FROM ubuntu:24.04 AS runtime
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

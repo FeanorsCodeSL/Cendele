@@ -37,3 +37,11 @@ The Hub’s private certificate authority. A browser trusts its public certifica
 
 **Session**
 The period after administrator sign-in during which the Hub accepts that browser’s protected requests.
+
+### Registration
+
+**Pairing code**
+A one-use secret that authorizes one Spark to receive its own credential.
+
+**Agent identity**
+The Hub’s permanent identifier for a Spark. Replacing a lost credential keeps this identifier.

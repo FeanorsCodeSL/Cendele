@@ -5,3 +5,4 @@ The product contracts of Cendelë, one per feature. Each contract says what a pe
 | Capability | Stories |
 |---|---|
 | [Access](access/stories/hub.md) | HUB-01, HUB-02 |
+| [Registration](registration/stories/pairing.md) | PAIR-01 |

@@ -38,6 +38,15 @@ def build_image(arch: str, testing: bool) -> tuple[str, str]:
     return f"CENDELE_HUB_{arch.upper()}", name
 
 
+def build_agent(arch: str, testing: bool) -> str:
+    scope = re.sub("[^a-z0-9]+", "-", ROOT.name.lower()).strip("-")[:48] or "local"
+    name = f"cendele/agent:{scope}-{'check' if testing else 'live'}-{arch}"
+    invoke("docker", "build", "--platform", f"linux/{arch}", "--build-arg", "ROLE=agent",
+           "--build-arg", f"TESTING={int(testing)}", "--target", "agent-check",
+           "-t", name, "-f", "deploy/hub/Dockerfile", ".")
+    return name
+
+
 def run(live: bool) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("story")
@@ -54,6 +63,8 @@ def run(live: bool) -> None:
     platforms = ("amd64", "arm64") if "HUB-01" in stories and not live else [native]
     with ThreadPoolExecutor(max_workers=2) as workers:
         env.update(workers.map(lambda arch: build_image(arch, not live), platforms))
+    if any(not story.startswith("HUB-") for story in stories):
+        env["CENDELE_AGENT"] = build_agent(native, not live)
     for story in stories:
         suite = "live" if live else "cases"
         print(f"Running {story} ({suite})", flush=True)

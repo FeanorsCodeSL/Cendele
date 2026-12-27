@@ -1,0 +1,11 @@
+Package {
+    name: "registration"
+    entry: "registration.main"
+    ffi: Ffi {
+        symbols: ["agent_*"]
+        linux: Link {
+            c_sources: ["native/agent_state.c", "native/agent_https.c"]
+            libs: ["curl", "ssl", "crypto"]
+        }
+    }
+}

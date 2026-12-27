@@ -1,0 +1,24 @@
+namespace access
+
+test "display names accept punctuation and accented letters and reject control characters" {
+    assert(valid_display_name("East <GPU> & \"A\" · Cendelë"))
+    assert(!valid_display_name("West\nNew"))
+    assert(!valid_display_name(""))
+    let maximum = ""
+    for _ in 0..96 { maximum.push("ë") }
+    assert(valid_display_name(maximum))
+    maximum.push("x")
+    assert(!valid_display_name(maximum))
+}
+
+test "text stays literal in both a heading and a hidden form field" {
+    assert(escape_text("East <GPU> & \"A\" 'B'") == "East &lt;GPU&gt; &amp; &quot;A&quot; &#39;B&#39;")
+}
+
+test "memory displayed in GiB rounds to hundredths including a carry and measured zero" {
+    assert(memory_reading(0) == "0 GiB")
+    assert(memory_reading(1073741823) == "1 GiB")
+    assert(memory_reading(1107296256) == "1.03 GiB")
+    assert(memory_reading(1610612736) == "1.5 GiB")
+    assert(memory_reading(2306867200) == "2.15 GiB")
+}

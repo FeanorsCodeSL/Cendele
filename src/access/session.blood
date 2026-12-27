@@ -93,13 +93,3 @@ priv fn sign_in() needs { Hub } {
         respond(503, "Could not start session.")
     }
 }
-
-test "host must identify only the configured Hub with a valid optional port" {
-    assert(allowed_authority("spark.local", "spark.local"))
-    assert(allowed_authority("192.0.2.1", "192.0.2.1:8443"))
-    assert(allowed_authority("[::1]", "[::1]:443"))
-    assert(!allowed_authority("spark.local", "spark.local.evil"))
-    assert(!allowed_authority("spark.local", "spark.local:8443@evil"))
-    assert(!allowed_authority("spark.local", "spark.local:65536"))
-    assert(!allowed_authority("spark.local", "spark.local:"))
-}

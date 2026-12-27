@@ -1,0 +1,65 @@
+.add-spark {
+    float: right;
+    padding: .5rem 1rem;
+    color: #0c2827;
+    background: var(--accent);
+    border-radius: 7px;
+    text-decoration: none;
+    font-weight: 630;
+}
+.add-spark:hover { background: #7ef6df }
+.spark-grid {
+    clear: both;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    gap: 1.25rem;
+    margin-top: 1.8rem;
+}
+.pairing.wrap { max-width: 39rem }
+.spark-card, .pairing section {
+    overflow-wrap: anywhere;
+    border-radius: 15px;
+    border: 1px solid var(--border);
+    background-color: var(--panel);
+    padding: clamp(1.25rem, 3vw, 2rem);
+}
+.spark-detail .spark-card, .pairing section { margin-top: 1.25rem }
+.spark-card h2 a { color: var(--text); text-decoration-color: var(--accent) }
+.spark-card h2 a:hover { color: var(--accent) }
+.spark-card p { margin-block: 1.5rem .3rem }
+.spark-card strong {
+    font-size: clamp(1.45rem, 3vw, 1.85rem);
+    line-height: 1.25;
+    letter-spacing: -.03em;
+    font-weight: 590;
+    font-variant-numeric: tabular-nums;
+}
+[data-connection="disconnected"] .spark-card strong { color: var(--muted) }
+.pairing p { margin-block: .6rem 1rem }
+.pairing code {
+    display: block;
+    margin-block: .4rem 1.7rem;
+    border-radius: 7px;
+    padding: .8rem 1rem;
+    background: var(--bg);
+    line-height: 1.55;
+    user-select: all;
+}
+#pair-code { font-size: 1.04rem; color: var(--accent) }
+.new-spark { display: grid; gap: .75rem; margin-top: 1.5rem }
+.new-spark button { margin-top: .5rem }
+.code-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem 1rem;
+    padding-top: .75rem;
+    flex-wrap: wrap;
+    border-top: 1px solid var(--border);
+}
+.code-row + .code-row { margin-top: .75rem }
+.code-row .quiet { color: var(--accent); border-color: var(--border) }
+.code-row .quiet:hover { background-color: var(--bg) }
+@media (max-width: 430px) {
+    .add-spark { float: none; display: inline-block; margin-bottom: 1.4rem }
+}

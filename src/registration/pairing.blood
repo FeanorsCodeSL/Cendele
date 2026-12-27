@@ -1,0 +1,93 @@
+namespace access
+
+priv fn start_registration() -> bool needs { Hub } {
+    Hub.registration_open() && Hub.clear_pairings("")
+}
+
+priv fn expire_pairings() needs { Hub } {
+    let _ = Hub.clear_pairings("")
+}
+
+priv fn random_hex(length: u64) -> str needs { Hub } {
+    let value = Vec.filled<u8>(length, 0)
+    if !Hub.random_hex(mut value) { return "" }
+    std.text.from_utf8_slice(value) ?? ""
+}
+
+priv fn is_hex(value: str, length: u64) -> bool {
+    if value.len() != length { return false }
+    for digit in value.chars() {
+        if (digit < 48 || digit > 57) && (digit < 97 || digit > 102) { return false }
+    }
+    true
+}
+
+priv fn valid_display_name(name: str) -> bool {
+    let length: u64 = 0
+    for ch in name.chars() {
+        if ch < 32 || (ch >= 127 && ch < 160) { return false }
+        length += 1
+    }
+    length > 0 && length <= 96
+}
+
+@derive(std.Json)
+priv struct PairRequest {
+    code: str
+}
+
+priv fn pair_agent() needs { Hub } {
+    if limited("pair") {
+        Hub.header("Retry-After", "60")
+        respond(429, "Too many attempts. Try again in one minute.")
+        return
+    }
+    let body = field("body", 65536)
+    let request = std.json.decode<PairRequest>(body) ?? PairRequest { code: "" }
+    let token = random_hex(64)
+    if token.is_empty() {
+        respond(503, "Pairing unavailable.")
+        return
+    }
+    let out = Vec.filled<u8>(64, 0)
+    let accepted = if is_hex(request.code, 32) { Hub.consume_pairing(request.code, token, mut out) } else { 0 }
+    if accepted < 0 || (accepted == 0 && !Hub.record("pair", false)) {
+        respond(503, "Pairing unavailable.")
+    } else if accepted == 0 {
+        respond(401, "Invalid pairing code.")
+    } else {
+        let id = std.text.from_utf8_slice(out) ?? ""
+        Hub.reply(201, "application/json", "{\"id\":\"$id\",\"token\":\"$token\"}")
+    }
+}
+
+priv fn issue_pairing_code(csrf: str) needs { Hub } {
+    let name = field("form.name", 1024).trim()
+    let replace = field("form.replace", 8192)
+    if !valid_display_name(name) || (!replace.is_empty() && !is_hex(replace, 64)) {
+        add_spark(csrf, 400, "Choose a display name between 1 and 96 characters.")
+        return
+    }
+    let code = random_hex(32)
+    let out = Vec.filled<u8>(64, 0)
+    if code.is_empty() {
+        respond(503, "Pairing unavailable.")
+        return
+    }
+    let result = Hub.reserve_pairing(name, replace, code, Hub.now() + 600, mut out)
+    if result < 0 {
+        respond(503, "Pairing unavailable.")
+    } else if result == 0 {
+        add_spark(csrf, 409, "Check the name and the list below. The Hub supports 32 Sparks, including pending pairings.")
+    } else {
+        let id = std.text.from_utf8_slice(out) ?? ""
+        show_pairing_code(csrf, id, name, code)
+    }
+}
+
+priv fn cancel_pairing() needs { Hub } {
+    let id = field("form.id", 64)
+    if !is_hex(id, 64) { respond(400, "Unknown Spark.") }
+    else if !Hub.clear_pairings(id) { respond(503, "Could not cancel this pairing code.") }
+    else { redirect("/sparks/new") }
+}

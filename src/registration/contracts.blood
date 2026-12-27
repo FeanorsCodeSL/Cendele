@@ -1,0 +1,153 @@
+namespace access
+
+@derive(std.Json)
+pub struct NetworkPath {
+    port: str
+    transport: str
+    @std.Json(omit_empty) rx_bps: Option<f64> = .None
+    @std.Json(omit_empty) tx_bps: Option<f64> = .None
+    @std.Json(omit_empty) link: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Measurement {
+    @std.Json(omit_empty) memory_total: Option<u64> = .None
+    @std.Json(omit_empty) memory_available: Option<u64> = .None
+    @std.Json(omit_empty) memory_stall_pct: Option<f64> = .None
+    @std.Json(omit_empty) gpu_pct: Option<f64> = .None
+    @std.Json(omit_empty) gpu_watts: Option<f64> = .None
+    @std.Json(omit_empty) gpu_celsius: Option<f64> = .None
+    @std.Json(omit_empty) system_celsius: Option<f64> = .None
+    @std.Json(omit_empty) network: Vec<NetworkPath> = Vec.new()
+}
+
+@derive(std.Json)
+pub struct Bucket {
+    upper_seconds: Option<f64>
+    count: u64
+}
+
+@derive(std.Json)
+pub struct Engine {
+    scope: str
+    @std.Json(omit_empty) tokens: Option<u64> = .None
+    @std.Json(omit_empty) waiting: Option<u64> = .None
+    @std.Json(omit_empty) cache: Option<f64> = .None
+    @std.Json(omit_empty) first_count: Option<u64> = .None
+    @std.Json(omit_empty) buckets: Vec<Bucket> = Vec.new()
+}
+
+@derive(std.Json)
+pub struct ServiceEvidence {
+    endpoint: str
+    generation: str
+    names: Vec<str>
+    engines: Vec<Engine>
+    available: bool
+}
+
+@derive(std.Json)
+pub struct PeerEvidence {
+    local_ip: str
+    local_port: u64
+    remote_ip: str
+    remote_port: u64
+    worker: bool
+}
+
+@derive(std.Json)
+pub struct Observation {
+    version: u64
+    generation: str
+    sequence: u64
+    tick: u64
+    timestamp: u64
+    measurements: Measurement
+    services: Vec<ServiceEvidence>
+    peers: Vec<PeerEvidence>
+    @std.Json(omit_empty) addresses: Vec<str> = Vec.new()
+}
+
+@derive(std.Json)
+pub struct AgentView {
+    id: str
+    name: str
+    latest: Option<Observation>
+}
+
+@derive(std.Json)
+pub struct Snapshot {
+    agents: Vec<AgentView>
+}
+
+priv fn in_range(value: Option<f64>, low: f64, high: f64) -> bool {
+    if value is .Some(v) { return std.f64.is_finite(v) && v >= low && v <= high }
+    true
+}
+
+priv fn safe_label(label: str, separators: str, size: u64) -> bool {
+    if label.is_empty() || label.len() > size { return false }
+    for c in label.chars() {
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { continue }
+        let allowed = false
+        for separator in separators.chars() {
+            if c == separator { allowed = true }
+        }
+        if !allowed { return false }
+    }
+    true
+}
+
+priv fn valid_network(paths: Vec<NetworkPath>) -> bool {
+    if paths.len() > 32 { return false }
+    for path in paths {
+        if !safe_label(path.port, "-_.:", 64) { return false }
+        if path.transport != "ethernet" && path.transport != "rdma" { return false }
+        if !in_range(path.rx_bps, 0.0, 1.0e15) || !in_range(path.tx_bps, 0.0, 1.0e15) { return false }
+        if path.link is .Some(state) && !safe_label(state, "-_ ", 32) { return false }
+    }
+    true
+}
+
+priv fn valid_service(service: ServiceEvidence) -> bool {
+    if !safe_label(service.endpoint, ".:-[]", 96) || !safe_label(service.generation, "-_.:", 96) { return false }
+    if service.names.len() > 16 || service.engines.len() > 16 { return false }
+    for name in service.names {
+        if !safe_label(name, "._-/:", 160) || name.starts_with("/") || name.starts_with(".") { return false }
+        let separators: u64 = 0
+        for c in name.chars() {
+            if c == 47 { separators += 1 }
+        }
+        if separators > 1 { return false }
+    }
+    for engine in service.engines {
+        if !safe_label(engine.scope, "-_.:", 64) || engine.buckets.len() > 128 { return false }
+    }
+    true
+}
+
+pub fn valid_observation(sample: Observation) -> bool {
+    if sample.tick > 9007199254740991 || sample.sequence > 9007199254740991 || sample.timestamp > 9007199254740991 { return false }
+    if !in_range(sample.measurements.memory_stall_pct, 0.0, 100.0) ||
+       !in_range(sample.measurements.gpu_pct, 0.0, 100.0) ||
+       !in_range(sample.measurements.gpu_watts, 0.0, 100000.0) ||
+       !in_range(sample.measurements.gpu_celsius, -273.15, 1000.0) ||
+       !in_range(sample.measurements.system_celsius, -273.15, 1000.0) ||
+       !valid_network(sample.measurements.network) { return false }
+    if sample.measurements.memory_total is .Some(total) {
+        if total == 0 { return false }
+        if sample.measurements.memory_available is .Some(available) && available > total { return false }
+    }
+    if sample.services.len() > 8 || sample.peers.len() > 32 || sample.addresses.len() > 32 { return false }
+    for service in sample.services {
+        if !valid_service(service) { return false }
+    }
+    for peer in sample.peers {
+        if peer.local_port == 0 || peer.local_port > 65535 || peer.remote_port == 0 || peer.remote_port > 65535 { return false }
+        if !safe_label(peer.local_ip, ".:", 45) || !safe_label(peer.remote_ip, ".:", 45) { return false }
+    }
+    for address in sample.addresses {
+        if !safe_label(address, ".:", 45) { return false }
+    }
+    true
+}

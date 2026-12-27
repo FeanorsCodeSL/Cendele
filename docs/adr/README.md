@@ -5,3 +5,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## Access
 
 - [Keep a local issuer and one administrator](0001-local-hub-trust.md)
+
+## Registration
+
+- [Bind each Spark to a permanent identity and a short-lived pairing code](0002-agent-identity.md)

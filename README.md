@@ -27,6 +27,29 @@ Choose a 12 to 256 byte administrator password at the prompt. Keep it in a passw
 
 The Hub renews its website certificate automatically. If it reports a renewal failure, check that the volume is writable and contains the original issuer. Run `docker compose exec hub cendele hub renew` after correcting the problem. A replacement issuer requires a fresh trust check on every device.
 
+## Add each Spark
+
+Build the native ARM64 agent from the repository root on a computer with Docker Buildx. For a build on x86-64, enable Linux ARM64 emulation in Docker first.
+
+```sh
+docker buildx build --platform linux/arm64 --target binary --build-arg ROLE=agent --output type=local,dest=.build/linux-arm64 -f deploy/hub/Dockerfile .
+```
+
+On each Spark, put the `cendele` binary in `.build/linux-arm64/` beside the checkout’s `deploy/agent/` files. The service uses Linux with systemd, OpenSSL 3 and the OpenSSL build of libcurl. On Ubuntu 24.04 the runtime packages are `libssl3t64` and `libcurl4t64`.
+
+1. In the dashboard choose **Add Spark**, enter a unique name and choose **Create pairing code**. Compare the fingerprint with the one from the Hub console.
+2. Run these commands from the checkout on the Spark. Replace the example address and `HEX` with the Hub’s address and fingerprint. Enter the one-use code at the prompt.
+
+```sh
+sudo sh deploy/agent/install.sh .build/linux-arm64/cendele
+sudo -u cendele /usr/local/bin/cendele agent pair --hub https://192.168.1.30:8443 --fingerprint HEX
+sudo systemctl enable --now cendele-agent
+```
+
+3. Open the Spark’s card and check its memory reading. Repeat with a different code for each Spark, including the machine running the Hub if you chose that location. Use the same trusted address on all three.
+
+Codes expire after ten minutes. Use **Cancel code** to withdraw an unused code. If pairing succeeded but the Spark lost its credential, stop the service with `sudo systemctl stop cendele-agent`. Choose **Replace credential** beside that name, repeat the pairing command and restart the service. The same card stays in place. Successful replacement disables the lost credential.
+
 ## Map
 
 - [How the Hub works](docs/specification/README.md)

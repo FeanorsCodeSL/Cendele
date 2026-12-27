@@ -58,12 +58,14 @@ def extend_registry(text: str, additions: dict[str, list[str]]) -> str:
         match = re.search(pattern, text)
         if not match:
             raise ValueError(f"Undefined extension point {hook}")
-        header = match[1].replace("(_", "(").replace(", _", ", ")
+        header = match[1].replace("(_", "(").replace(", _", ", ").replace("mut _", "mut ")
         body = "\n    ".join(snippets)
         tail = text[match.end():]
-        if hook == "overview_panels":
+        if hook in ("overview_panels", "detail_panels"):
             body = 'let panels = ""\n    ' + body + '\n    panels'
             tail = tail.replace(' "" }', '\n}', 1)
+        elif hook == "snapshot_view":
+            tail = tail.replace(" _latest.clone() }", " latest.clone() }", 1)
         text = text[:match.start()] + header + "\n    " + body + "\n    " + tail
     return text
 
@@ -74,12 +76,29 @@ def stage(role: str, folder: Path, testing: bool) -> Path:
     shutil.copy(ROOT / "workspace.blood", folder)
     target = folder / "src" / base
     shutil.copytree(source, target, ignore=shutil.ignore_patterns(".blood", ".build", "assets"))
+    manifest_path = source / "feature.json"
+    if manifest_path.exists():
+        roles = json.loads(manifest_path.read_text())
+        for other, data in roles.items():
+            if other == role:
+                continue
+            for name in data.get("files", []):
+                owned = target / name
+                if target not in owned.resolve().parents:
+                    raise ValueError(f"Invalid staged path {name}")
+                if name in data.get("shared", []):
+                    owned.write_text(owned.read_text().replace(f"namespace {ROLES[other]}",
+                                                               f"namespace {base}", 1))
+                else:
+                    owned.unlink(missing_ok=True)
     assets = target / "assets"
     assets.mkdir()
     manifest = target / "package.blood"
     package = manifest.read_text()
+    owners = [base]
     hooks = {}
     for directory, data in features(role):
+        owners.append(directory.name)
         for name in data.get("files", []):
             path = directory / name
             destination = target / name
@@ -87,9 +106,25 @@ def stage(role: str, folder: Path, testing: bool) -> Path:
                 raise ValueError(f"Invalid or duplicate feature file {name}")
             destination.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(path, destination)
+        if "extern" in data:
+            spec = directory / data["extern"]
+            if spec.suffix != ".ffi" or spec.resolve().parent != directory:
+                raise ValueError(f"Invalid native interface {spec}")
+            service = {"hub": "Hub", "agent": "Agent"}[role]
+            header = f"pub extern service {service} {{"
+            entry = target / "main.blood"
+            source_text = entry.read_text()
+            if source_text.count(header) != 1:
+                raise ValueError(f"Missing native service {service}")
+            declarations = "\n".join(f"    {line}" for line in spec.read_text().splitlines())
+            entry.write_text(source_text.replace(header, header + "\n" + declarations))
         package = add_link_fields(package, data.get("link", {}))
         for hook, code in data.get("hooks", {}).items():
             hooks.setdefault(hook, []).append(code)
+    for area in owners:
+        tests = ROOT / "tests" / "blood" / area / role
+        for path in sorted(tests.glob("*_tests.blood")):
+            shutil.copyfile(path, target / f"{area}_{path.name}")
     if hooks:
         registry = target / "registry.blood"
         registry.write_text(extend_registry(registry.read_text(), hooks))

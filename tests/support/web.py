@@ -49,14 +49,19 @@ class Client:
         self.hub = hub
         self.cookies = SimpleCookie()
 
-    def request(self, path: str, data: dict[str, str] | None = None, *,
-                origin: str | None = None, host: str | None = None) -> Reply:
+    def request(self, path: str, data: dict[str, str] | bytes | None = None, *,
+                origin: str | None = None, host: str | None = None, token: str = "") -> Reply:
         authority = host or f"{self.hub.name}:{self.hub.port}"
         headers = {"Host": authority}
         if self.cookies:
             headers["Cookie"] = self.cookies.output(attrs=[], header="", sep="; ").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         body = None
-        if data is not None:
+        if isinstance(data, bytes):
+            headers["Content-Type"] = "application/json"
+            body = data
+        elif data is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
             origin = f"https://{authority}" if origin is None else origin
             body = urlencode(data).encode()
