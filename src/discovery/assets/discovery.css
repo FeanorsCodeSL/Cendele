@@ -14,8 +14,8 @@
 [data-discovery] ul:not(:empty) + p { display: none }
 [data-service] {
     background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 15px;
+    border: var(--edge);
+    border-radius: 6px;
     padding: 1rem 1.25rem;
 }
 [data-service] p { font-size: .9rem; margin-bottom: .35rem }
