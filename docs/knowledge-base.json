@@ -1,0 +1,12 @@
+{
+  "checker_version": "1.0.0",
+  "user_facing": true,
+  "source_areas": ["src/*"],
+  "test_roots": ["tests"],
+  "story_citation_patterns": [],
+  "external_state": [],
+  "history_homes": ["docs/adr/**", "CHANGELOG.md", "plans/**"],
+  "excluded": [],
+  "generated": [],
+  "ticket_key_pattern": null
+}
