@@ -13,3 +13,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## Hardware
 
 - [Isolate optional hardware probes and report shared memory once](0004-optional-hardware-probes.md)
+
+## History
+
+- [Keep one volatile window anchored to Hub receipt time](0003-receipt-time-window.md)

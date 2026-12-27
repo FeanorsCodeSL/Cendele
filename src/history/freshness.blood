@@ -1,0 +1,74 @@
+namespace access
+
+priv fn measured_keys(sample: Observation) -> Vec<str> {
+    let keys = Vec.new<str>()
+    let sensors = sample.measurements
+    if sensors.memory_total.is_some() { keys.push("memory_total") }
+    if sensors.memory_available.is_some() { keys.push("memory_available") }
+    if sensors.gpu_pct.is_some() { keys.push("gpu_pct") }
+    if sensors.gpu_watts.is_some() { keys.push("gpu_watts") }
+    if sensors.gpu_celsius.is_some() { keys.push("gpu_celsius") }
+    if sensors.system_celsius.is_some() { keys.push("system_celsius") }
+    if sensors.memory_stall_pct.is_some() { keys.push("memory_stall_pct") }
+    for path in sensors.network {
+        let prefix = "network/${path.transport}/${path.port}"
+        if path.rx_bps.is_some() { keys.push("$prefix/rx_bps") }
+        if path.tx_bps.is_some() { keys.push("$prefix/tx_bps") }
+        if path.link.is_some() { keys.push("$prefix/link") }
+    }
+    for service in sample.services {
+        if !service.available { continue }
+        for engine in service.engines {
+            let prefix = "service/${service.endpoint}/${service.generation}/${engine.scope}"
+            if engine.tokens.is_some() { keys.push("$prefix/tokens") }
+            if engine.waiting.is_some() { keys.push("$prefix/waiting") }
+            if engine.cache.is_some() { keys.push("$prefix/cache") }
+            if engine.first_count.is_some() { keys.push("$prefix/first_count") }
+            if !engine.buckets.is_empty() { keys.push("$prefix/buckets") }
+        }
+    }
+    keys
+}
+
+priv fn contact_age(timeline: Timeline, ms: u64) -> Option<u64> {
+    if timeline.generation.is_empty() { return .None }
+    if ms < timeline.contact_ms { return .Some(0) }
+    .Some(ms - timeline.contact_ms)
+}
+
+priv fn contact_status(age: Option<u64>) -> str {
+    let .Some(ms) = age else { return "awaiting" }
+    if ms >= 10000 { return "offline" }
+    "online"
+}
+
+pub fn sensor_status(age: Option<u64>) -> str {
+    let .Some(ms) = age else { return "unavailable" }
+    if ms >= 3000 { return "stale" }
+    if ms >= 1000 { return "missing" }
+    "fresh"
+}
+
+priv fn memory_freshness(freshness: str, latest: Option<Observation>) -> str {
+    let ages = std.json.decode<Map<str, u64>>(freshness) ?? Map.new<str, u64>()
+    let status = sensor_status(ages.lookup("memory_available"))
+    if status == "fresh" && latest is .Some(sample) && sample.measurements.memory_available.is_none() {
+        return "missing"
+    }
+    status
+}
+
+priv fn history_reading(id: str) -> str needs { Hub } {
+    let ms = history_now_ms()
+    advance_history(ms)
+    let age = contact_age(contact(id), ms)
+    let status = contact_status(age)
+    if status == "offline" { return "Offline" }
+    if status == "awaiting" { return "Awaiting data" }
+    if age is .Some(elapsed) && elapsed >= 1000 { return "Unavailable" }
+    let latest = history_read("latest", id, 0, 0)
+    if (try std.json.decode<Observation>(latest)) is .Ok(sample) {
+        if sample.measurements.memory_available is .Some(bytes) { return memory_reading(bytes) }
+    }
+    "Unavailable"
+}

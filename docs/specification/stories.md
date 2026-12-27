@@ -7,3 +7,4 @@ The product contracts of Cendelë, one per feature. Each contract says what a pe
 | [Access](access/stories/hub.md) | HUB-01, HUB-02 |
 | [Registration](registration/stories/pairing.md) | PAIR-01 |
 | [Hardware](hardware/stories/readings.md) | HOST-01 |
+| [History](history/stories/window.md) | LIVE-01, LIVE-02 |
