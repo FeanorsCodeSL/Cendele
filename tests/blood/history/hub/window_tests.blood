@@ -1,0 +1,28 @@
+namespace access
+
+test "a zero is fresh before the missing interval and ages out of a stale warning" {
+    assert(sensor_status(.Some(0)) == "fresh")
+    assert(sensor_status(.Some(999)) == "fresh")
+    assert(sensor_status(.Some(1000)) == "missing")
+    assert(sensor_status(.Some(2999)) == "missing")
+    assert(sensor_status(.Some(3000)) == "stale")
+    assert(sensor_status(.None) == "unavailable")
+}
+
+test "receipt jitter keeps consecutive source ticks on the same axis" {
+    let source = Timeline { generation: "g", tick: 40, anchor_ms: 7750, contact_ms: 7800 }
+    assert(anchor_time(source, "g", 41, 7800) == 8750)
+    assert(anchor_time(source, "g", 41, 9750) == 8750)
+    assert(anchor_time(source, "g", 41, 9751) == 9751)
+    assert(anchor_time(source, "next", 41, 8900) == 8900)
+    assert(anchor_time(source, "g", 43, 9700) == 9700)
+}
+
+test "cursor accepts the oldest visible slot and rejects prior and impossible positions" {
+    assert(history_cursor("cursor=boot.101.50", "boot", 1000, 60) == .Some(50))
+    assert(history_cursor("cursor=boot.100.50", "boot", 1000, 60) == .None)
+    assert(history_cursor("cursor=boot.1001.50", "boot", 1000, 60) == .None)
+    assert(history_cursor("cursor=boot.900.61", "boot", 1000, 60) == .None)
+    assert(history_cursor("cursor=other.900.50", "boot", 1000, 60) == .None)
+    assert(history_cursor("cursor=boot.900.", "boot", 1000, 60) == .None)
+}

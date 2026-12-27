@@ -1,0 +1,28 @@
+{
+    "hub": {
+        "extern": "history.ffi",
+        "requires": [
+            "registration"
+        ],
+        "files": [
+            "window.blood",
+            "freshness.blood",
+            "snapshot.blood",
+            "native/history.c"
+        ],
+        "link": {
+            "c_sources": [
+                "native/history.c"
+            ]
+        },
+        "hooks": {
+            "start_features": "if !start_history() { return false }",
+            "tick_features": "advance_history(history_now_ms())",
+            "report_admitted": "record_history(id, observation)",
+            "snapshot_view": "if !latest.is_empty() { return history_snapshot(latest, query) }",
+            "initial_reading": "if !id.is_empty() { return history_reading(id) }",
+            "overview_panels": "panels.push(history_assets())",
+            "detail_panels": "panels.push(history_assets())"
+        }
+    }
+}

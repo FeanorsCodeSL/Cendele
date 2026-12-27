@@ -1,0 +1,76 @@
+namespace access
+
+priv fn history_assets() -> str {
+    r#"<link rel="stylesheet" href="/assets/history.css">
+    <template id="memory-history">
+        <div class="history-status" role="status"></div>
+        <figure class="memory-history">
+            <svg viewBox="0 0 900 96" preserveAspectRatio="none" role="img" aria-label="Available memory over the last 15 minutes">
+                <path class="history-grid" d="M0 24H900 M0 48H900 M0 72H900 M225 0V96 M450 0V96 M675 0V96"/>
+                <path class="history-line" vector-effect="non-scaling-stroke"/>
+            </svg>
+            <figcaption><span>15 min ago</span><span class="history-end"></span></figcaption>
+        </figure>
+    </template>
+    <script src="/assets/history.js" defer></script>"#
+}
+
+priv fn history_cursor(query: str, boot: str, now: u64, newest: u64) -> Option<u64> {
+    for parameter in query.split("&") {
+        if !parameter.starts_with("cursor=") { continue }
+        let parts = parameter.split(".")
+        if parts.len() != 3 || parts[0] != "cursor=$boot" { return .None }
+        let slot = std.num.parse_u64(parts[1]) catch { _ => return .None }
+        let revision = std.num.parse_u64(parts[2]) catch { _ => return .None }
+        if slot < oldest_slot(now) || slot > now || revision > newest { return .None }
+        return .Some(revision)
+    }
+    .None
+}
+
+priv fn visible_history(id: str, status: str, latest: Option<Observation>) -> Option<Observation> needs { Hub } {
+    if status != "online" { return .None }
+    let raw = history_read("latest", id, 0, 0)
+    let .Ok(sample) = try std.json.decode<Observation>(raw) else { return .None }
+    if latest is .Some(original) && original.generation == sample.generation && original.sequence == sample.sequence {
+        return .Some(original.clone())
+    }
+    .Some(sample)
+}
+
+priv fn history_snapshot(latest: str, query: str) -> str needs { Hub } {
+    let ms = Hub.history_clock(query)
+    advance_history(ms)
+    let .Ok(roster) = try std.json.decode<Snapshot>(latest) else { return "{}" }
+    let now = ms / 1000
+    let oldest = oldest_slot(now)
+    let wall = Hub.now()
+    let boot = history_read("boot", "", 0, 0)
+    let newest = std.num.parse_u64(history_read("revision", "", 0, 0)) ?? 0
+    let cursor = history_cursor(query, boot, now, newest)
+    let reset = cursor.is_none()
+    let first = cursor ?? 0
+    let last = Hub.history_page(first, 4194304)
+    let more = last < newest
+    let json = "{\"boot\":\"$boot\",\"now\":$now,\"wall\":$wall,\"oldest\":$oldest,"
+    json.push("\"cursor\":\"$boot.$now.$last\",\"reset\":$reset,\"more\":$more,\"agents\":[")
+    for agent in mut roster.agents {
+        if !json.ends_with("[") { json.push(",") }
+        let id = agent.id
+        let age = contact_age(contact(id), ms)
+        let status = contact_status(age)
+        agent.latest = visible_history(id, status, agent.latest)
+        let freshness = history_read("freshness", id, ms, 0)
+        let points = history_read("points", id, first, last)
+        let memory_status = memory_freshness(freshness, agent.latest)
+        let row = std.json.encode(agent)
+        json.push(row[0..row.len() - 1])
+        json.push(",\"status\":\"$status\",\"age_ms\":")
+        json.push(std.json.encode(age))
+        json.push(",\"freshness\":$freshness,\"memory_status\":\"$memory_status\",\"points\":$points}")
+    }
+    json.push("]")
+    project_history(roster, ms, mut json)
+    json.push("}")
+    json
+}

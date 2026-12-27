@@ -9,3 +9,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## Registration
 
 - [Bind each Spark to a permanent identity and a short-lived pairing code](0002-agent-identity.md)
+
+## History
+
+- [Keep one volatile window anchored to Hub receipt time](0003-receipt-time-window.md)
