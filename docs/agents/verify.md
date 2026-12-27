@@ -12,6 +12,7 @@ Use Git, Python 3.11+, Docker with Linux containers, the Compose plugin and buil
 - `python scripts/live.py HUB-02` exercises serving certificate renewal and a replacement issuer. Check the fingerprints and Chromium warning capture. Do not bypass an interstitial.
 - `python scripts/live.py all` runs every delivered browser journey. Repeat the deployment checks on authorized physical hosts before claiming compatibility on those machines.
 - `python scripts/live.py PAIR-01` uses three native Linux agent processes in disposable containers. Verify the roster, fresh reports after restart and certificate renewal, and rejected reuse. Inspect `.artifacts/PAIR-01/`. Physical co-location and installation remain separate operator checks.
+- `python scripts/live.py HOST-01` compares agent readings with local Linux counters and records substitutions in `.artifacts/HOST-01/`. Verify NVIDIA fields, permissions and RDMA separately on each authorized GB10 before claiming physical coverage.
 
 ## Human-gated full sweeps
 
@@ -24,3 +25,4 @@ Changes to live machines and full Tengwar cluster sweeps require direct user aut
 - `python scripts/check.py all` selects all contracted cases. Each run checks documentation, validates Compose, stages sources, runs Blood check and native tests, builds the executable and runs the selected cases. Docker may reuse an identical build layer.
 - `python scripts/docs/check_knowledge_base.py` runs the documentation check alone.
 - `python scripts/check.py PAIR-01` builds the Hub and native agent for the Docker host. It checks pairing, identity, replay and report admission.
+- `python scripts/check.py HOST-01` checks counters, units, gaps, resets and independent sensor failures.

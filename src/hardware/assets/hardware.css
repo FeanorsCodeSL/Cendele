@@ -1,0 +1,38 @@
+.hardware {
+    margin-top: 1.15rem;
+    color: var(--text);
+    font-size: .94rem;
+    font-variant-numeric: tabular-nums;
+}
+.hardware dl, .hardware dd { margin: 0 }
+.hardware dl > div, .hardware h4 {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: .15rem 1rem;
+    flex-wrap: wrap;
+}
+.hardware dl > div { padding: .3rem 0 }
+.hardware dt { color: var(--muted) }
+.hardware dd, .hardware h4 { font-weight: 580 }
+.hardware h3 {
+    margin: 1.3rem 0 .45rem;
+    font-size: 1.05rem;
+    font-weight: 630;
+}
+.hardware h4 {
+    color: var(--accent);
+    margin: 0 0 .35rem;
+}
+.hardware-port {
+    border-top: 1px solid var(--border);
+    padding: .8rem 0 .4rem;
+}
+.hardware [data-stale] { color: var(--warn) }
+.hardware p { margin: .55rem 0 1rem; max-width: 62ch }
+[data-connection="disconnected"] .hardware { color: var(--muted) }
+.spark-detail .hardware .sensors, .spark-detail [data-network] {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+    column-gap: 2rem;
+}

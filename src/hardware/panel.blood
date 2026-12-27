@@ -1,0 +1,40 @@
+namespace access
+
+priv fn hardware_metric(key: str, label: str) -> str {
+    "<div><dt>$label</dt><dd data-hardware-field=\"$key\">Unavailable</dd></div>"
+}
+
+priv fn hardware_panel(detail: bool) -> str {
+    let html = r#"<link rel="stylesheet" href="/assets/hardware.css">
+    <template id="hardware-card">
+        <section class="hardware" aria-label="Hardware">
+        <dl class="sensors">"#
+    html.push(hardware_metric("memory_total", "Unified memory total"))
+    html.push(hardware_metric("memory_stall_pct", "Memory stalls · 10 s"))
+    html.push(hardware_metric("gpu_pct", "GPU activity"))
+    html.push(hardware_metric("gpu_watts", "GPU-reported power"))
+    html.push(hardware_metric("gpu_celsius", "GPU temperature"))
+    html.push(hardware_metric("system_celsius", "System temperature"))
+    html.push("</dl>")
+    if detail {
+        html.push("<p>Available and total memory refer to the same pool shared by the CPU and GPU. Memory stalls show how often tasks waited for memory over the last ten seconds.</p>")
+    }
+    html.push(r#"<h3>Network</h3>"#)
+    if detail {
+        html.push("<p>Ethernet and RDMA can share a physical link. Compare them separately.</p>")
+    }
+    html.push(r#"<div data-network></div>
+        </section>
+    </template>
+    <template id="hardware-port">
+        <section class="hardware-port">
+            <h4><span data-network-name></span> <span data-network-field="link"></span></h4>
+            <dl>
+                <div><dt>Receive</dt><dd data-network-field="rx_bps"></dd></div>
+                <div><dt>Send</dt><dd data-network-field="tx_bps"></dd></div>
+            </dl>
+        </section>
+    </template>
+    <script src="/assets/hardware.js" defer></script>"#)
+    html
+}
