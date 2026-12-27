@@ -6,7 +6,7 @@ Read this for DGX Spark shared-driver GPU telemetry (`RM_USER_SHARED_DATA`), hos
 ## Build-time driver headers
 
 - Stage `driver-headers` in `deploy/hub/Dockerfile` downloads NVIDIA `open-gpu-kernel-modules` tag `580.196.07` (SHA-256 verified), extracts `src/common/sdk/nvidia/inc`, `src/common/inc`, `src/nvidia/arch/nvalloc/unix/include`, and `COPYING` to `/driver`, and generates `/driver/driver_version.h` defining `#define CENDELE_DRIVER_VERSION "580.196.07"`.
-- When staging the `agent` role with `/driver/driver_version.h` present, `scripts/build.py` adds `-DCENDELE_GB10`, appends the four `/driver` include directories, and exports `/driver/COPYING` to `/out/nvidia-COPYING`. Passing `--testing` also adds `-DCENDELE_TESTING`. Without `-DCENDELE_GB10`, `src/hardware/native/gb10.c` compiles stub `hardware_open_shared_gpu` (returning `false`) and no-op `hardware_shared_gpu`.
+- When staging the `agent` role with `/driver/driver_version.h` present, `scripts/build.py` adds `-DCENDELE_GB10` and appends the four `/driver` include directories; separately, whenever `/transport` exists during `agent` staging, `scripts/build.py` exports `/driver/COPYING` to `/out/nvidia-COPYING`. Passing `--testing` also adds `-DCENDELE_TESTING`. Without `-DCENDELE_GB10`, `src/hardware/native/gb10.c` compiles stub `hardware_open_shared_gpu` (returning `false`) and no-op `hardware_shared_gpu`.
 
 ## Source selection flow
 

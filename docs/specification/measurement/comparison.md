@@ -93,7 +93,7 @@ Per-trial assessment reasons appended to `Reading.reasons`:
 | `agent` | `wire` | `Resource.wire_kib_s` | `>= 5.0` KiB/s |
 | `empty_hub` | `rss` | `Cost.peak_mib` | `>= 30.0` MiB |
 
-`host`, `hub`, `container`, and `browser` entries undergo no target checks (`misses` and `unknown` remain empty). Target misses never add reasons to `Reading.reasons`, `Pair.reasons`, or `Group.reasons`, so they do not invalidate a trial or change a group's `"matched"` status or inference deltas. Unknown target inputs record both the target key in `Resource.unknown` and `"incomplete_costs"` on the trial.
+`host`, `hub`, `container`, and `browser` entries undergo no target checks (`misses` and `unknown` remain empty). Target misses never add reasons to `Reading.reasons`, `Pair.reasons`, or `Group.reasons`, so they do not invalidate a trial or change a group's `"matched"` status or inference deltas. Missing cost fields required by a target record both the target key in `Resource.unknown` and `"incomplete_costs"` on the trial; when all cost fields are present and valid but `elapsed_s` is `null` or `< 1e-6`, rate-derived targets (`cpu` and `wire`) record in `Resource.unknown` with `"invalid_elapsed_s"` alone (without `"incomplete_costs"`).
 
 ## Grouping and comparison
 

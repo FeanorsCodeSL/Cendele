@@ -47,9 +47,9 @@ Hand off every verified product code defect, build/packaging issue, and test-cov
 
 #### History
 
-7. **`src/history/native/history.c:61,92` — `pending` primary key overwrites held future slots**
+7. **`src/history/native/history.c:61,94,100` — `pending` primary key overwrites held future slots**
    - **Effect:** Because `pending` uses `id TEXT PRIMARY KEY` rather than `PRIMARY KEY(id, slot)`, a re-anchored report arriving before a jitter-held `slot == now + 1` point promotes overwrites and silently drops the future point, leaving a false gap.
-   - **Evidence:** `history.c:61` defines `CREATE TABLE pending(id TEXT PRIMARY KEY, ...)` and `history.c:92` executes `INSERT OR REPLACE INTO pending`.
+   - **Evidence:** `history.c:61` defines `CREATE TABLE pending(id TEXT PRIMARY KEY, ...)` and `history.c:94,100` prepare and execute `INSERT OR REPLACE INTO pending` (`history.c:92` binds the contact anchor).
 
 #### Discovery
 
@@ -78,7 +78,7 @@ Hand off every verified product code defect, build/packaging issue, and test-cov
 #### Overview
 
 13. **`src/overview/assets/timeline.js:28-30,201-205,333-335` (and lines `269,278-282`; `src/overview/page.blood:14`) — Misaligned memory-history marker, offline port summary, and first-load disconnect**
-    - **Effect:** (a) During the first 15 minutes (`now - oldest < 899`), `.memory-history svg .marker` uses `xPosition(selected)` across `[oldest, now]` while `history.js:62-68` plots on fixed 900 s (`899 + slot - now`), misaligning the marker (and `V160` exceeds `viewBox="0 0 900 96"`); (b) `.port-summary` shows `"Gap"` when offline (`status === "offline"`) while `hardware.js` shows `"Offline"`, and shows `"Unavailable"` instead of `"Awaiting data"` when `awaiting`; (c) if the first snapshot fetch fails before any success, `snapshot.js:46-48` does not fire `cendele:disconnected`, leaving `#view-time` stuck at `"Connecting…"`.
+    - **Effect:** (a) Whenever `now - oldest < 899` (when the Hub's monotonic clock is below 899 seconds, such as early host uptime or a test clock below 899), `.memory-history svg .marker` uses `xPosition(selected)` across `[oldest, now]` while `history.js:62-68` plots on fixed 900 s (`899 + slot - now`), misaligning the marker (and `V160` exceeds `viewBox="0 0 900 96"`); (b) `.port-summary` shows `"Gap"` when offline (`status === "offline"`) while `hardware.js` shows `"Offline"`, and shows `"Unavailable"` instead of `"Awaiting data"` when `awaiting`; (c) if the first snapshot fetch fails before any success, `snapshot.js:46-48` does not fire `cendele:disconnected`, leaving `#view-time` stuck at `"Connecting…"`.
     - **Evidence:** `timeline.js:28-30,201-205,269,278-282,333-335,343-348` and `page.blood:14`.
 
 #### Measurement
@@ -103,7 +103,7 @@ Hand off every verified product code defect, build/packaging issue, and test-cov
 6. **Inference (`src/inference/series.blood`, `assets/inference.js`, `tests/cases/RATE-01.py`, `tests/live/RATE-01.py`):** No distinct unavailability reason emitted or asserted for withheld latency; untested browser panel states (`Stale · N s`, `Unavailable` P95 with `>= 20` tokens, `Count unavailable`, multi-engine summary, `Service unavailable`, agent gap/no-readings notices, Spark detail filtering, historical selection, and `[data-inference-totals]`).
 7. **Membership (`tests/cases/GROUP-01.py`, `tests/live/GROUP-01.py`, `matcher_tests.blood`):** No assertions on rendered `basis` uncertainty explanations; no live Chromium dismissal click test; no restart-survival test for `dismissed` choices; no Chromium `409` conflict UI test; no tests for corrupt `/data/hub.db` `user_version`/choices fail-closed startup, `> 256` choices `503`, or overlapping-confirm `409`.
 8. **Overview (`tests/cases/VIEW-01.py`, `tests/live/VIEW-01.py`):** `#earlier`/`#later` step buttons, `#back-live` focus restoration, collapsed `.port-summary` busiest-port selection and `>= 1 GiB/s` formatting, `<details class="hardware">` expansion, `#source-name`, `#engine-source`, and `#reporting` warnings are not asserted.
-9. **Measurement (`tests/cases/COST-01.py`, `tests/live/COST-01.py`, `report_tests.blood`):** Multiple per-trial assessment reasons (`invalid_elapsed_s`, `missing_samples`, `invalid_missed`, `invalid_empty_hub`, `unexpected_inference`, `duplicate_empty_hub`, `steady_mib > peak_mib`, duplicate `(kind, name)`, forbidden `browser` on `*-0`, non-`host` on disabled), repetition/empty-Hub mismatches, CLI exit `1` vs `2`/bounds/`0600` mode, deterministic `idle-*` tests, and physical hardware trials remain untested.
+9. **Measurement (`tests/cases/COST-01.py`, `tests/live/COST-01.py`, `report_tests.blood`):** Multiple per-trial assessment reasons (`invalid_elapsed_s`, `missing_samples`, `invalid_missed`, `invalid_empty_hub`, `unexpected_inference`, `duplicate_empty_hub`, `steady_mib > peak_mib`, duplicate `(kind, name)`, forbidden `browser` on `*-0`, non-`host` on disabled, `empty_hub` with optional `host` entries), repetition/empty-Hub mismatches (`missing_monitored`, `changed_hardware`, `changed_prompt_mix`, `changed_warmup`, `changed_elapsed_s`, `empty_hub` hardware mismatch, failing `empty_hub` alongside a valid one), CLI exit `1` vs `2`/bounds/`0600` mode, deterministic `idle-*` tests, missing assertion in `tests/live/COST-01.py:45-48` that `group["generation_delta_tps"] is None` on idle scenarios, and physical hardware trials remain untested.
 10. **Engineering (`scripts/build.py`):** No direct Python unit tests for `scripts/build.py` staging and export error branches outside full Docker builds.
 
 ## Out of scope

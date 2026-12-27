@@ -43,13 +43,13 @@ Owns Hub-side candidate matching, socket corroboration, three-tick streaks, comp
 
 ## Eligibility and snapshot schema
 
-- **Eligibility (`eligible_membership`):** The `history_eligible` hook appends `"@membership"` as the first element of `ids`, followed by `"${row.head}|${row.endpoint}|${row.generation}"` for every candidate in `current_matches(ms)` where `row.eligible == true` (`independent`, `inferred`, `confirmed`, and `dismissed`). [Inference](../inference/performance.md) checks `ids[0] == "@membership"` so an active membership provider with zero eligible services produces zero or partial cluster totals rather than `totals: null`.
+- **Eligibility (`eligible_membership`):** The `history_eligible` hook appends `"@membership"` as the first element of `ids`, followed by `"${row.head}|${row.endpoint}|${row.generation}"` for every candidate in `current_matches(ms)` where `row.eligible == true` (`independent`, `inferred`, `confirmed`, and `dismissed`). [Inference](../inference/performance.md) checks `ids[0] == "@membership"` so an active membership provider with zero eligible services produces a totals object with `tokens_per_second: null`, `waiting: null`, and `partial: true` (unknown readings distinct from measured zero) rather than `totals: null`.
 - **Top-level vs per-point `membership`:** `project_membership` emits all rows from `current_matches(ms)` in the top-level `membership` array on `GET /api/v1/snapshot`. `membership_at` filters each plotted point's `membership` array to rows where `row.head == agent_id || row.workers.contains(agent_id)`.
 - **`Membership` JSON fields:**
 
 | Field | Type | Meaning |
 |---|---|---|
-| `id` | `str` | `sha256("${head}|${endpoint}")` (64 lowercase hex) |
+| `id` | `str` | `sha256("${head}\|${endpoint}")` (64 lowercase hex) |
 | `revision` | `str` | Opaque 64 lowercase hex hash of base revision, `identity`, `evidence`, `status`, and `reviewable` |
 | `head` | `str` | Serving Spark agent ID (64 lowercase hex) |
 | `endpoint` | `str` | Serving endpoint address and port |
@@ -68,7 +68,7 @@ Owns Hub-side candidate matching, socket corroboration, three-tick streaks, comp
 - Streak threshold and cap: `3` consecutive source ticks (`sequence + 1`, `tick + 1`, identical session `generation`, identical `evidence` digest, `< 3,000 ms` between receipts).
 - Volatile source retention: `900` seconds (`[now - 899, now]`); `state.pending` holds future-anchored sources (`slot > receipt_ms / 1000`) until `advance_membership` reaches their slot.
 - Unavailable services (`available == false`) produce no `MatchService` and no `Membership` row.
-- Per-observation admission caps (`src/registration/contracts.blood`): at most `8` services, `32` peers, and `32` addresses.
+- Per-observation admission caps are owned by [Observation reporting and admission](../registration/reporting.md#validate-and-admit-observations-on-the-hub).
 - Same-slot peer revision (`history_revise`) updates only `$.membership` for peers at the identical `slot` and never alters earlier slots.
 
 ## Decisions

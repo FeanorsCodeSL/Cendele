@@ -5,13 +5,13 @@ Read this for the shared JSON wire structs in `contracts.blood`, the agent and H
 
 ## Shared wire structs
 
-`src/registration/contracts.blood` declares the JSON wire contract in `namespace access` and is compiled into both Hub and agent binaries via `"shared": ["contracts.blood"]` in `src/registration/feature.json`. Fields marked `@std.Json(omit_empty)` are omitted when absent or empty; a measured zero is preserved as `0`. Per-series freshness keys are owned by [Contact and sensor freshness](../history/freshness.md).
+`src/registration/contracts.blood` declares the JSON wire contract in `namespace access` and is compiled into both Hub and agent binaries via `"shared": ["contracts.blood"]` in `src/registration/feature.json`. Fields marked `@std.Json(omit_empty)` are omitted when absent or empty; a measured zero is preserved as `0`. Collection and range limits are owned by [Observation reporting and admission](reporting.md#validate-and-admit-observations-on-the-hub), and per-series freshness keys are owned by [Contact and sensor freshness](../history/freshness.md).
 
-- `Observation`: `version: u64`, `generation: str`, `sequence: u64`, `tick: u64`, `timestamp: u64`, `measurements: Measurement`, `services: Vec<ServiceEvidence>`, `peers: Vec<PeerEvidence>`, and optional `addresses: Vec<str>` (up to 32 host interface IP addresses).
-- `Measurement`: all fields optional (`omit_empty`): `memory_total: Option<u64>` (bytes), `memory_available: Option<u64>` (bytes), `memory_stall_pct: Option<f64>` (%), `gpu_pct: Option<f64>` (%), `gpu_watts: Option<f64>` (W), `gpu_celsius: Option<f64>` (°C), `system_celsius: Option<f64>` (°C), and `network: Vec<NetworkPath>` (up to 32 entries).
+- `Observation`: `version: u64`, `generation: str`, `sequence: u64`, `tick: u64`, `timestamp: u64`, `measurements: Measurement`, `services: Vec<ServiceEvidence>`, `peers: Vec<PeerEvidence>`, and optional `addresses: Vec<str>` (host interface IP addresses).
+- `Measurement`: all fields optional (`omit_empty`): `memory_total: Option<u64>` (bytes), `memory_available: Option<u64>` (bytes), `memory_stall_pct: Option<f64>` (%), `gpu_pct: Option<f64>` (%), `gpu_watts: Option<f64>` (W), `gpu_celsius: Option<f64>` (°C), `system_celsius: Option<f64>` (°C), and `network: Vec<NetworkPath>`.
 - `NetworkPath`: `port: str`, `transport: str` (`"ethernet"` or `"rdma"`), optional `rx_bps: Option<f64>` (bytes/s), optional `tx_bps: Option<f64>` (bytes/s), and optional `link: Option<str>`.
-- `ServiceEvidence`: `endpoint: str`, `generation: str`, `names: Vec<str>` (up to 16 safe display names), `engines: Vec<Engine>` (up to 16 entries), `available: bool`, and optional `missing_seconds: Option<u64>`.
-- `Engine`: `scope: str`, optional cumulative counters `tokens: Option<u64>` and `first_count: Option<u64>`, optional point-in-time gauge `waiting: Option<u64>`, optional cache fraction `cache: Option<f64>`, and optional `buckets: Vec<Bucket>` (up to 128 entries).
+- `ServiceEvidence`: `endpoint: str`, `generation: str`, `names: Vec<str>` (safe display names), `engines: Vec<Engine>`, `available: bool`, and optional `missing_seconds: Option<u64>`.
+- `Engine`: `scope: str`, optional cumulative counters `tokens: Option<u64>` and `first_count: Option<u64>`, optional point-in-time gauge `waiting: Option<u64>`, optional cache fraction `cache: Option<f64>`, and optional `buckets: Vec<Bucket>`.
 - `Bucket`: `upper_seconds: Option<f64>` (`null` denotes `+Inf`) and cumulative `count: u64`.
 - `PeerEvidence`: `local_ip: str`, `local_port: u64`, `remote_ip: str`, `remote_port: u64`, and `worker: bool`.
 - `AgentView`: `id: str`, `name: str`, and `latest: Option<Observation>`.
@@ -45,7 +45,7 @@ Read this for the shared JSON wire structs in `contracts.blood`, the agent and H
 
 ## Browser snapshot reader and roster updater
 
-`roster_assets()` in `src/registration/roster.blood` loads `/assets/roster.css`, `/assets/snapshot.js`, and `/assets/roster.js` on `GET /` and `GET /sparks/{agentId}`.
+`roster_assets()` in `src/registration/roster.blood` loads `/assets/roster.css`, `/assets/snapshot.js`, and `/assets/roster.js` on `GET /` and `GET /sparks/{agentId}`; `src/membership/review.blood` also loads `/assets/snapshot.js` on `GET /matches`, making `window.cendele`, `cendele:snapshot`, and `cendele:disconnected` available on all three authenticated pages.
 
 `src/registration/assets/snapshot.js` prepends a hidden `<p id="connection-warning" role="alert">` inside `<main>` and exposes `window.cendele` with:
 
@@ -61,13 +61,13 @@ Read this for the shared JSON wire structs in `contracts.blood`, the agent and H
 2. If the response status is `401`, `refresh()` redirects via `location.replace("/login")` and stops polling.
 3. Any non-OK status, invalid JSON, non-array `snapshot.agents`, network failure, timeout, or browser `offline` event calls `disconnect()`: unhides `#connection-warning` with `"Hub disconnected. Retrying."` (appending `" Last update at <localeTime>."` when `lastUpdate` is set), sets `document.documentElement.dataset.connection = "disconnected"`, sets `connected = false`, and dispatches `CustomEvent("cendele:disconnected")` on `document` only when transitioning from `connected === true`.
 4. On a valid response, `refresh()` stores `snapshot`, sets `connected = true` and `lastUpdate = new Date()`, hides `#connection-warning`, sets `document.documentElement.dataset.connection = "connected"`, and dispatches `CustomEvent("cendele:snapshot", {detail: snapshot})` on `document`.
-5. In `finally`, `refresh()` schedules the next poll after `Math.max(100, 1000 - elapsed)` ms when connected, or `1000` ms when disconnected.
+5. In `finally`, `refresh()` clears the abort timer (`clearTimeout(deadline)`). After `try/catch/finally` (skipped when `401` returns early), it schedules the next poll after `Math.max(100, 1000 - elapsed)` ms when connected, or `1000` ms when disconnected.
 6. On a `pageshow` event with `event.persisted === true`, `snapshot.js` calls `location.reload()` to discard stale back-forward cache state.
 7. `src/registration/assets/roster.js` handles `cendele:snapshot` (and runs immediately if `window.cendele.snapshot` is already populated). When `#overview` is present and either the agent count differs from the server-rendered `[data-agent]` cards or any agent ID is missing from the rendered map, it calls `location.reload()` at the same URL so the Hub renders the updated cards. Otherwise, it updates each card's `[data-memory]` text using `window.cendele.seriesValue("memory_available", latest.measurements.memory_available)`, or `"Awaiting data"` when `latest` is `null`.
 
 ## Limits
 
-- `Observation` collection caps: `<= 32` `network` paths, `<= 8` `services`, `<= 16` `names` per service, `<= 16` `engines` per service, `<= 128` `buckets` per engine, `<= 32` `peers`, and `<= 32` `addresses`, within the `65536`-byte JSON body cap.
+- `Observation` body and collection caps are defined in [Observation reporting and admission](reporting.md#validate-and-admit-observations-on-the-hub).
 - `agent_list` FFI read buffer cap in `src/registration/roster.blood`: 8 MiB (`8388608` bytes).
 - `GET /api/v1/snapshot` query read cap in `src/registration/roster.blood`: 2,048 bytes.
 - Browser polling: 1 Hz target cadence (`Math.max(100, 1000 - elapsed)` ms connected, `1000` ms disconnected), at most 1 in-flight request, `3000` ms abort timeout.

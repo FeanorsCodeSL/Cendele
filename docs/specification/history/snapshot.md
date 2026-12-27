@@ -5,7 +5,7 @@ This topic owns `GET /api/v1/snapshot` payload projection, cursor syntax and bou
 
 ## Snapshot projection
 
-1. Registration handles `GET /api/v1/snapshot` (`src/registration/roster.blood`), reads `agent_list(false)` (returning `503` if empty), and passes the roster JSON and query string (up to 2,048 bytes) to the `snapshot_view(latest, query)` hook, which invokes `history_snapshot(latest, query)` in `src/history/snapshot.blood`.
+1. Registration handles `GET /api/v1/snapshot` (`src/registration/roster.blood`), reads `agent_list(false)` (returning `503` if empty), and passes the roster JSON and bounded query string ([Shared wire, hook, and browser contracts](../registration/contracts.md#limits)) to the `snapshot_view(latest, query)` hook, which invokes `history_snapshot(latest, query)` in `src/history/snapshot.blood`.
 2. `history_snapshot` reads `ms = Hub.history_clock(query)`, calls `advance_history(ms)` to promote due `pending` rows and evict expired slots, and decodes `Snapshot` from `latest` (returning `"{}"` on decode failure).
 3. `history_snapshot` computes `now = ms / 1000`, `oldest = oldest_slot(now)`, `wall = Hub.history_wall(now)`, `boot = history_read("boot", "", 0, 0)`, and `newest = parse_u64(history_read("revision", "", 0, 0)) ?? 0`.
 4. `history_snapshot` writes the top-level JSON fields `boot`, `now`, `wall`, `oldest`, `cursor`, `reset`, `more`, and `agents`.
@@ -41,7 +41,7 @@ This topic owns `GET /api/v1/snapshot` payload projection, cursor syntax and bou
 - Snapshot page budget: 4 MiB (`4,194,304` bytes of serialized points per response; `src/history/snapshot.blood`, `src/history/native/history.c`).
 - Internal `history_read` cap: 8 MiB (`8,388,608` bytes, growing from a 1,024-byte initial buffer and returning `""` on overflow or size mismatch; `src/history/window.blood`).
 - Queued `/api/v1/snapshot` payload cap across all viewers: 16 MiB (`16,777,216` bytes), returning HTTP `503` with `Retry-After: 1` on overflow (`src/access/native/https.c`).
-- Snapshot query string cap: 2,048 bytes (`src/registration/roster.blood`).
+- Snapshot query string cap: defined in [Shared wire, hook, and browser contracts](../registration/contracts.md#limits).
 - Cursor validity bounds: exact `boot`, `oldest_slot(now) <= slot <= now`, and `revision <= newest` (`src/history/snapshot.blood`).
 - Browser selection bounds: `null` or safe integer within `[snapshot.oldest, snapshot.now]` (`src/history/assets/history.js`).
 - Browser chart width: fixed 900 one-second slots (`0..899`) in `viewBox="0 0 900 96"` (`src/history/snapshot.blood`, `src/history/assets/history.js`).

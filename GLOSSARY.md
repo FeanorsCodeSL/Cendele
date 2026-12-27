@@ -37,7 +37,7 @@ The Hub’s private certificate authority. A browser or agent trusts its public 
 _Avoid_: serving certificate (the short-lived leaf certificate that rotates under the issuer)
 
 **Session**:
-The authenticated period after administrator sign-in during which the Hub accepts that browser’s protected requests until sign-out or twelve-hour expiry.
+The authenticated period after administrator sign-in during which the Hub accepts that browser’s protected requests until sign-out, twelve-hour expiry, or eviction when a new sign-in exceeds the Hub’s 32-session capacity.
 _Avoid_: agent session (the separate reporting session opened by a paired Spark agent)
 
 ### Registration
