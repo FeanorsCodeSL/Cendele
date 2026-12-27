@@ -1,0 +1,27 @@
+namespace access
+
+test "absent sensors stay absent and zero remains measurable" {
+    let source = r#"{"memory_available":0,"memory_total":32}"#
+    let decoded = std.json.decode<Measurement>(source) ?? Measurement {}
+    assert decoded.memory_available == .Some(0)
+    assert decoded.gpu_pct == .None
+    assert std.json.encode(decoded) == r#"{"memory_total":32,"memory_available":0}"#
+}
+
+test "the report contract preserves zero and drops unknown optional fields" {
+    let source = r#"{"version":1,"generation":"a","sequence":1,"tick":1,"timestamp":1,"measurements":{"memory_available":0,"gpu_pct":100,"extra":2},"services":[],"peers":[]}"#
+    let .Some(sample) = read_contract_sample(source) else {
+        assert false
+        return
+    }
+    assert valid_observation(sample)
+    assert sample.measurements.gpu_pct == .Some(100.0)
+    assert sample.addresses.is_empty()
+    let encoded = std.json.encode(sample)
+    assert !encoded.contains("extra")
+}
+
+priv fn read_contract_sample(text: str) -> Option<Observation> {
+    let report = std.json.decode<Observation>(text) catch { _ => return .None }
+    .Some(report)
+}

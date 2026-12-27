@@ -3,7 +3,7 @@
   "user_facing": true,
   "source_areas": ["src/*"],
   "test_roots": ["tests"],
-  "story_citation_patterns": [],
+  "story_citation_patterns": ["STORY:([A-Z]+-[0-9]{2})"],
   "external_state": [],
   "history_homes": ["docs/adr/**", "CHANGELOG.md", "plans/**"],
   "excluded": [],

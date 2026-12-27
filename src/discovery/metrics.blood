@@ -1,0 +1,169 @@
+namespace registration
+
+priv struct SeriesLabels {
+    model: str = ""
+    engine: str = "service"
+    upper: str = ""
+}
+
+priv struct ServiceMetrics {
+    start: str = ""
+    model: str = ""
+    engines: Vec<Engine> = Vec.new()
+}
+
+priv struct Series {
+    value: Engine
+    conflict: bool = false
+    bad_buckets: bool = false
+}
+
+priv fn labels(text: str) -> Option<SeriesLabels> {
+    let labels = SeriesLabels {}
+    let seen = Vec.new<str>()
+    for label in text.split(",") {
+        let pair = label.trim().split_once("=") catch { _ => return .None }
+        if seen.contains(pair.before) || pair.after.len() < 2 ||
+           !pair.after.starts_with("\"") || !pair.after.ends_with("\"") { return .None }
+        seen.push(pair.before.clone())
+        let value = pair.after[1..pair.after.len()-1].clone()
+        if value.contains("\"") || value.contains("\\") { return .None }
+        match pair.before {
+            "model_name" => if display_name(value) { labels.model = value },
+            "engine" => {
+                let engine = std.num.parse_u64(value) catch { _ => return .None }
+                labels.engine = "$engine"
+            },
+            "le" => labels.upper = value,
+            _ => return .None
+        }
+    }
+    .Some(labels)
+}
+
+priv fn unsigned_count(value: f64) -> Option<u64> {
+    if !std.f64.is_finite(value) || value < 0.0 || value > 9007199254740991.0 { return .None }
+    let count = value.to_u64()
+    if count.to_f64() != value { return .None }
+    .Some(count)
+}
+
+priv fn accept_bucket(mut series: Series, label: str, count: u64) -> bool {
+    let upper: Option<f64> = .None
+    if label != "+Inf" {
+        let bound = std.num.parse_f64(label) catch { _ => return false }
+        if !std.f64.is_finite(bound) || bound <= 0.0 { return false }
+        upper = .Some(bound)
+    }
+    for bucket in series.value.buckets {
+        if bucket.upper_seconds == upper { return bucket.count == count }
+    }
+    if series.value.buckets.len() >= 128 { return false }
+    series.value.buckets.push(Bucket { upper_seconds: upper, count })
+    true
+}
+
+priv fn complete_buckets(mut value: Engine) -> bool {
+    let .Some(count) = value.first_count else { return false }
+    if value.buckets.len() < 2 { return false }
+    value.buckets.sort_by { a, b =>
+        let left = a.upper_seconds ?? -1.0
+        let right = b.upper_seconds ?? -1.0
+        if left == right { return .Equal }
+        if right < 0.0 || (left >= 0.0 && left < right) { return .Less }
+        .Greater
+    }
+    let previous: u64 = 0
+    for bucket in value.buckets {
+        if bucket.count < previous || bucket.count > count { return false }
+        if bucket.upper_seconds is .None { return bucket.count == count }
+        previous = bucket.count
+    }
+    false
+}
+
+priv fn record_series(mut series: Series, metric: str, labels: SeriesLabels, value: f64) {
+    if metric == "vllm:kv_cache_usage_perc" {
+        if value >= 0.0 && value <= 1.0 {
+            if series.value.cache is .Some(old) && old != value { series.conflict = true }
+            series.value.cache = .Some(value)
+        }
+        return
+    }
+    let .Some(count) = unsigned_count(value) else {
+        if metric == "vllm:time_to_first_token_seconds_bucket" { series.bad_buckets = true }
+        return
+    }
+    match metric {
+        "vllm:generation_tokens_total" => {
+            if series.value.tokens is .Some(old) && old != count { series.conflict = true }
+            series.value.tokens = .Some(count)
+        },
+        "vllm:num_requests_waiting" => {
+            if series.value.waiting is .Some(old) && old != count { series.conflict = true }
+            series.value.waiting = .Some(count)
+        },
+        "vllm:time_to_first_token_seconds_count" => {
+            if series.value.first_count is .Some(old) && old != count { series.bad_buckets = true }
+            series.value.first_count = .Some(count)
+        },
+        _ => if !accept_bucket(mut series, labels.upper, count) { series.bad_buckets = true }
+    }
+}
+
+priv fn wanted_metric(name: str) -> bool {
+    name == "vllm:generation_tokens_total" || name == "vllm:num_requests_waiting" ||
+    name == "vllm:kv_cache_usage_perc" || name == "vllm:time_to_first_token_seconds_count" ||
+    name == "vllm:time_to_first_token_seconds_bucket"
+}
+
+priv fn parse_metrics(body: str) -> ServiceMetrics {
+    let result = ServiceMetrics {}
+    let series = Vec.new<Series>()
+    let process_start = "process_start_time_seconds "
+    for line in body.lines() {
+        if line.len() > 2048 { continue }
+        if line.starts_with(process_start) {
+            let start = std.num.parse_f64(line[process_start.len()..].trim()) ?? 0.0
+            if start > 0.0 && start <= 99999999999.0 { result.start = "$start" }
+            continue
+        }
+        if !line.starts_with("vllm:") { continue }
+        let fields = line.split_whitespace()
+        if fields.len() != 2 { continue }
+        let label = SeriesLabels {}
+        let metric = fields[0].clone()
+        if metric.ends_with("}") {
+            let parts = metric.split_once("{") catch { _ => continue }
+            if !wanted_metric(parts.before) { continue }
+            let .Some(parsed) = labels(parts.after[0..parts.after.len()-1]) else { continue }
+            label = parsed
+            metric = parts.before
+        }
+        if !wanted_metric(metric) { continue }
+        if !label.upper.is_empty() && metric != "vllm:time_to_first_token_seconds_bucket" { continue }
+        let value = std.num.parse_f64(fields[1]) catch { _ => continue }
+        let index = series.len()
+        for i in 0..series.len() {
+            if series[i].value.scope == label.engine { index = i }
+        }
+        if index == series.len() {
+            if index >= 16 { return ServiceMetrics {} }
+            series.push(Series { value: Engine { scope: label.engine.clone() } })
+        }
+        if !label.model.is_empty() {
+            if !result.model.is_empty() && result.model != label.model { return ServiceMetrics {} }
+            result.model = label.model.clone()
+        }
+        record_series(mut series[index], metric, label, value)
+    }
+    for item in move series {
+        if item.conflict { continue }
+        let engine = item.value
+        if item.bad_buckets || !complete_buckets(mut engine) { engine.buckets.clear() }
+        if engine.tokens.is_none() && engine.waiting.is_none() &&
+           engine.cache.is_none() && engine.first_count.is_none() { continue }
+        result.engines.push(engine)
+    }
+    result
+}

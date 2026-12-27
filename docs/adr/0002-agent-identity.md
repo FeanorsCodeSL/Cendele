@@ -1,0 +1,5 @@
+# Bind each Spark to a permanent identity and a short-lived pairing code
+
+A machine may also host the Hub and can change address. Address-based registration would conflate machines, and a reusable shared credential could let one agent replace another’s readings. Store a random identity and a verifier for each bearer credential. A code is exchanged once over HTTPS after checking the issuer fingerprint. Rotation targets that same ID. A separate volatile session generation fences off prior processes and replayed reports. The native outbound service reads Linux counters without Docker privileges. Its libcurl connection uses OpenSSL for peer verification so a certificate renewal can preserve the pairing.
+
+Governs [Registration](../specification/registration/README.md), [Pairing, identity and reporting](../specification/registration/pairing.md) and [agent entry point](../../src/registration/main.blood), [observation validation](../../src/registration/ingest.blood) and [service unit](../../deploy/agent/cendele-agent.service).

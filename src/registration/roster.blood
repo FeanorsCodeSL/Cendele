@@ -1,0 +1,197 @@
+namespace access
+
+@derive(std.Json)
+priv struct PendingSpark {
+    id: str
+    name: str
+}
+
+pub fn escape_text(value: str) -> str {
+    value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+priv fn agent_list(pending: bool) -> str needs { Hub } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let size = Hub.agent_list(pending, mut buf)
+    if size > 8388608 { return "" }
+    if size > buf.len() {
+        buf = Vec.filled<u8>(size, 0)
+        if Hub.agent_list(pending, mut buf) != size { return "" }
+    }
+    std.text.from_utf8_slice(buf[0..size]) ?? ""
+}
+
+priv fn roster_style() -> str {
+    r#"<link rel="stylesheet" href="/assets/roster.css">"#
+}
+
+priv fn roster_assets() -> str {
+    let html = roster_style()
+    html.push(r#"<script src="/assets/snapshot.js" defer></script><script src="/assets/roster.js" defer></script>"#)
+    html
+}
+
+priv fn cancel_form(csrf: str, id: str) -> str {
+    let html = r#"<form method="post" action="/sparks/cancel">"#
+    html.push(csrf_input(csrf))
+    html.push("<input type=\"hidden\" name=\"id\" value=\"$id\">")
+    html.push(r#"<button class="quiet" type="submit">Cancel code</button></form>"#)
+    html
+}
+
+priv fn replacement_form(csrf: str, spark: AgentView) -> str {
+    let id = spark.id
+    let name = escape_text(spark.name)
+    let html = "<div class=\"code-row\"><span>$name</span><form method=\"post\" action=\"/sparks/new\">"
+    html.push(csrf_input(csrf))
+    html.push("<input type=\"hidden\" name=\"name\" value=\"$name\">")
+    html.push("<input type=\"hidden\" name=\"replace\" value=\"$id\">")
+    html.push(r#"<button class="quiet" type="submit">Replace credential</button></form></div>"#)
+    html
+}
+
+priv fn pairing_page(csrf: str) -> str {
+    let html = top_bar(csrf)
+    html.push(roster_style())
+    html.push(r#"<main class="wrap pairing"><a href="/">← Overview</a><section><h1>Add Spark</h1>"#)
+    html
+}
+
+priv fn add_spark(csrf: str, status: i32, message: str) needs { Hub } {
+    let .Ok(roster) = try std.json.decode<Snapshot>(agent_list(false)) else {
+        respond(503, "Cannot load Sparks.")
+        return
+    }
+    let .Ok(pending) = try std.json.decode<Vec<PendingSpark>>(agent_list(true)) else {
+        respond(503, "Cannot load pairing codes.")
+        return
+    }
+    let html = pairing_page(csrf)
+    html.push("<p>Choose a unique name to recognize this machine on your dashboard.</p>")
+    html.push(r#"<form method="post" action="/sparks/new" class="new-spark">"#)
+    html.push(csrf_input(csrf))
+    html.push(r#"<label for="spark-name">Display name</label><input id="spark-name" name="name" required maxlength="96" autocomplete="off" placeholder="e.g. Studio Spark">"#)
+    if !message.is_empty() { html.push("<p role=\"alert\">$message</p>") }
+    html.push(r#"<button type="submit">Create pairing code</button></form></section>"#)
+    if !pending.is_empty() {
+        html.push("<section><h2>Pending codes</h2><p>Cancel a code if you’ve lost it or no longer need it.</p>")
+        for spark in pending {
+            let name = escape_text(spark.name)
+            html.push("<div class=\"code-row\"><span>$name</span>")
+            html.push(cancel_form(csrf, spark.id))
+            html.push("</div>")
+        }
+        html.push("</section>")
+    }
+    if !roster.agents.is_empty() {
+        html.push("<section><h2>Reconnect a Spark</h2><p>If pairing was interrupted or a credential was lost, issue a new code. The current credential stops working when the Spark uses the new code.</p>")
+        for spark in roster.agents {
+            html.push(replacement_form(csrf, spark))
+        }
+        html.push("</section>")
+    }
+    html.push("</main>")
+    Hub.reply(status, "text/html; charset=utf-8", page("Add Spark", html))
+}
+
+priv fn show_pairing_code(csrf: str, id: str, name: str, code: str) needs { Hub } {
+    let fingerprint = field("fingerprint", 64)
+    let host = escape_text(field("host", 272))
+    let label = escape_text(name)
+    let html = pairing_page(csrf)
+    html.push("<p>On <strong>$label</strong>, run this command as the agent user.</p>")
+    html.push("<code>cendele agent pair --hub https://$host --fingerprint $fingerprint</code>")
+    html.push("<h2>Issuer fingerprint</h2><p>Check this SHA-256 fingerprint against the one printed during Hub setup.</p>")
+    html.push("<code id=\"fingerprint\">$fingerprint</code>")
+    html.push("<h2>Pairing code</h2><p>Enter this code at the prompt. It works once and expires in 10 minutes.</p>")
+    html.push("<code id=\"pair-code\">$code</code>")
+    html.push("<p>After pairing, start the agent service to see the first reading.</p>")
+    html.push(r#"<div class="code-row"><a href="/">View dashboard</a>"#)
+    html.push(cancel_form(csrf, id))
+    html.push("</div></section></main>")
+    Hub.reply(200, "text/html; charset=utf-8", page("Add Spark", html))
+}
+
+priv fn memory_reading(bytes: u64) -> str {
+    let whole = bytes / 1073741824
+    let fraction = (bytes % 1073741824 * 100 + 536870912) / 1073741824
+    if fraction == 100 {
+        let rounded = whole + 1
+        return "$rounded GiB"
+    }
+    if fraction == 0 { return "$whole GiB" }
+    if fraction < 10 { return "$whole.0$fraction GiB" }
+    if fraction % 10 == 0 {
+        let digit = fraction / 10
+        return "$whole.$digit GiB"
+    }
+    "$whole.$fraction GiB"
+}
+
+priv fn spark_card(spark: AgentView, detail: bool) -> str needs { Hub } {
+    let name = escape_text(spark.name)
+    let id = spark.id
+    let html = "<article class=\"spark-card\" data-agent=\"$id\">"
+    if detail { html.push("<h1>$name</h1>") }
+    else { html.push("<h2><a href=\"/sparks/$id\">$name</a></h2>") }
+    let reading = "Awaiting data"
+    if spark.latest is .Some(sample) {
+        reading = "Unavailable"
+        if sample.measurements.memory_available is .Some(bytes) { reading = memory_reading(bytes) }
+    }
+    reading = initial_reading(id, reading)
+    html.push("<p>Available memory</p><strong data-memory>$reading</strong></article>")
+    html
+}
+
+priv fn registration_overview(_csrf: str) -> str needs { Hub } {
+    let .Ok(roster) = try std.json.decode<Snapshot>(agent_list(false)) else {
+        return r#"<p role="alert">Cannot load Sparks. Reload to try again.</p>"#
+    }
+    let html = roster_assets()
+    html.push(r#"<a class="add-spark" href="/sparks/new">Add Spark</a>"#)
+    if roster.agents.is_empty() { html.push(empty_cluster()) }
+    else {
+        html.push(r#"<h1>Inference cluster</h1><section class="spark-grid">"#)
+        for spark in roster.agents { html.push(spark_card(spark, false)) }
+        html.push("</section>")
+    }
+    html
+}
+
+priv fn spark_detail(csrf: str, id: str) needs { Hub } {
+    let .Ok(roster) = try std.json.decode<Snapshot>(agent_list(false)) else {
+        respond(503, "Cannot load Sparks.")
+        return
+    }
+    for spark in roster.agents {
+        if spark.id == id {
+            let html = top_bar(csrf)
+            html.push(roster_assets())
+            html.push(r#"<main class="wrap spark-detail"><a href="/">← Overview</a>"#)
+            html.push(spark_card(spark, true))
+            html.push(detail_panels(id))
+            html.push("</main>")
+            Hub.reply(200, "text/html; charset=utf-8", page(escape_text(spark.name), html))
+            return
+        }
+    }
+    respond(404, "Spark not found.")
+}
+
+priv fn registration_page(path: str, csrf: str) -> bool needs { Hub } {
+    let post = field("method", 8) == "POST"
+    if path == "/sparks/new" {
+        if post { issue_pairing_code(csrf) }
+        else { add_spark(csrf, 200, "") }
+    } else if path == "/sparks/cancel" && post {
+        cancel_pairing()
+    } else if path.starts_with("/sparks/") && !post {
+        spark_detail(csrf, path[8..])
+    } else if path == "/api/v1/snapshot" && !post {
+        let latest = agent_list(false)
+        if latest.is_empty() { respond(503, "Snapshot unavailable.") }
+        else { Hub.reply(200, "application/json", snapshot_view(latest, field("query", 2048))) }
+    } else { return false }
+    true
+}

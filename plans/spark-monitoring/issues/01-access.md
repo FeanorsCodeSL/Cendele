@@ -1,6 +1,12 @@
 # T1 — Open a trusted private dashboard
 
-Status: Next
+Status: Integrated
+
+Branch: t1-access
+
+Worktree: .worktrees/t1-access
+
+Session: spark-monitoring
 
 Deliver an administrator from local setup to an authenticated empty dashboard, renewal and sign-out. Initialize the trust volume before serving, protect the key and support renewal without changing issuer. Set the Hub name from the installation command. Reject unknown origins and unauthenticated data requests. Supply the two-architecture image definition, reproducible test build, local console and browser harness.
 
@@ -25,3 +31,9 @@ Deliver an administrator from local setup to an authenticated empty dashboard, r
 - `docs/specification/README.md`, `docs/specification/implementation.md` and `docs/REPO_NAVIGATION_MAP.md` for access and `src/access/**` including any owned files outside `src/`.
 - `docs/agents/verify.md` for HUB-01, HUB-02.
 - `README.md` (installation, browser trust and sign-in), `docs/knowledge-base.json` (enable story citation checks for delivered tests), `docs/specification/engineering/README.md` (build and verification rules), `docs/specification/references.md` (pinned toolchain and trust references), `docs/DOCUMENTATION_GOVERNANCE.md` (add a trigger mapping packaging and private trust changes to setup instructions and verification). `GLOSSARY.md` (issuer and session).
+
+## Integration evidence
+
+Revision 5024a9f integrated at dbe3462. Gate 1 ran `python scripts/check.py all` with two native Blood tests on both target architectures, three HUB-01 cases on amd64 and emulated arm64, six HUB-02 cases on amd64 and zero findings from `python scripts/docs/check_knowledge_base.py`. Integration repeated HUB-01 and both local Chromium journeys via `python scripts/live.py all`. Evidence resides under `.artifacts/HUB-01/` and `.artifacts/HUB-02/`. In local Compose the non-root process served a verified login page with no effective Linux capabilities. The empty process read 10,080 KiB RSS after the first page load. This is a spot reading. Independent verification and physical host proof remain outstanding.
+
+[Integration proof and pending physical checks](../proof.md)

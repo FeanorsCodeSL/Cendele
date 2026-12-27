@@ -1,0 +1,5 @@
+namespace registration
+
+pub fn start_collectors() needs { Agent, std.sys.Clock, std.sys.Fs } {}
+pub fn begin_collection(_tick: u64, _deadline_ns: u64) needs { Agent, std.sys.Clock, std.sys.Fs } {}
+pub fn collect_extra(mut _sample: Observation, _deadline_ns: u64) needs { Agent, std.sys.Clock, std.sys.Fs } {}

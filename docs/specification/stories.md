@@ -2,4 +2,14 @@
 
 The product contracts of Cendelë, one per feature. Each contract says what a person can do and how to confirm that it works, and names the test that proves each story.
 
-This repository has no product contracts.
+| Capability | Stories |
+|---|---|
+| [Access](access/stories/hub.md) | HUB-01, HUB-02 |
+| [Registration](registration/stories/pairing.md) | PAIR-01 |
+| [Hardware](hardware/stories/readings.md) | HOST-01 |
+| [History](history/stories/window.md) | LIVE-01, LIVE-02 |
+| [Discovery](discovery/stories/models.md) | FIND-01 |
+| [Inference](inference/stories/performance.md) | RATE-01 |
+| [Membership](membership/stories/review.md) | GROUP-01 |
+| [Overview](overview/stories/timeline.md) | VIEW-01 |
+| [Measurement](measurement/stories/comparison.md) | COST-01 |

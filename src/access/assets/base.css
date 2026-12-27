@@ -1,0 +1,95 @@
+:root {
+    color-scheme: dark;
+    --bg: #0b1419;
+    --panel: #122028;
+    --raised: #182a34;
+    --track: #213542;
+    --text: #f2e8d0;
+    --muted: #93a0a9;
+    --border: #263237;
+    --line: 1px solid var(--border);
+    --edge: 1px solid #3a4446;
+    --gold: #f2c04b;
+    --ink: #100c04;
+    --accent: #f4ce6e;
+    --rim: #776838;
+    --warn: #fd736d;
+    --ok: #4fb789;
+    --latency: #86c9ee;
+    font: 16px/1.45 Inter, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    color: var(--text);
+    background: var(--bg);
+}
+
+* { box-sizing: border-box }
+body, h1, h2, p, form { margin: 0 }
+h1, h2 { line-height: 1.25; letter-spacing: -.025em; font-weight: 600 }
+h1 { font-size: clamp(1.3rem, 3vw, 1.6rem) }
+h2 { font-size: 1.1rem }
+p { color: var(--muted) }
+a { color: var(--accent); text-underline-offset: .22em }
+svg { display: block }
+button, .add-spark, input {
+    border: var(--edge);
+    border-radius: 6px;
+    background: var(--panel);
+    color: inherit;
+    font: inherit;
+    padding: .55rem .85rem;
+    min-width: 0;
+}
+input { border-radius: 8px }
+input::placeholder { color: var(--muted) }
+button, .add-spark, .brand, .mast .wrap { display: flex; align-items: center; gap: .55rem }
+button, .add-spark {
+    justify-content: center;
+    cursor: pointer;
+    background: var(--gold);
+    color: var(--ink);
+    border-color: transparent;
+    font-size: .9rem;
+    font-weight: 600;
+    text-decoration: none;
+}
+button svg { width: 17px }
+button:hover, .add-spark:hover { background: color-mix(in srgb, var(--gold), var(--text) 12%) }
+button:active, .add-spark:active { background: color-mix(in srgb, var(--gold), var(--ink) 12%) }
+.quiet { color: var(--accent); background: var(--panel); border-color: var(--rim); font-weight: 500 }
+.quiet:hover, input:hover { background: var(--raised); border-color: var(--gold) }
+.quiet:active { background: var(--gold); color: var(--ink) }
+.mast .quiet { color: var(--warn); border-color: var(--warn) }
+.mast .quiet:active { background: var(--warn); color: var(--panel) }
+button:disabled, .quiet:disabled { background: var(--track); color: var(--muted); border-color: var(--border); cursor: default }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+[role=alert] { color: var(--warn); border-left: 4px solid; padding-left: .7rem; margin-bottom: 1rem }
+
+.wrap { width: min(1320px, 93%); margin: auto }
+main.wrap { padding-block: 1.25rem 3rem }
+.mast { background: var(--panel); border-bottom: var(--edge) }
+.mast .wrap { min-height: 60px }
+.mast a { text-decoration: none }
+.mast a:first-child { margin-right: auto }
+.mast :is(button, .add-spark) { padding-block: .45rem }
+.brand { font-size: 1.35rem; color: var(--text); font-weight: 600; letter-spacing: -.035em }
+.brand svg { width: 27px; color: var(--gold) }
+
+.auth { display: grid; place-items: center; min-height: 100dvh; padding: 1rem }
+.signin, .empty { background: var(--panel); border: var(--edge); border-radius: 6px }
+.signin { width: min(100%, 400px); padding: 2rem }
+.signin h1 { font-size: 1.3rem; margin-block: 2rem 1.25rem }
+.signin label { font-size: .9rem; color: var(--muted) }
+.signin input, .signin button { width: 100% }
+.signin input { margin-block: .5rem 1.25rem }
+.empty { display: grid; justify-items: center; margin-top: 1.5rem; padding: 5vw 1rem; text-align: center }
+.empty svg { width: min(100%, 300px); margin-bottom: 1.5rem }
+.empty svg > path, .empty svg > g { stroke: var(--gold); fill: none }
+.empty p { max-width: 36ch; margin-top: .55rem }
+
+@media (max-width: 520px) {
+    .wrap { width: calc(100% - 1.5rem) }
+    main.wrap { padding-top: 1rem }
+    .mast :is(button, .add-spark) { font-size: .8rem; padding-inline: .5rem }
+    .mast button svg { display: none }
+    .brand { gap: .35rem; font-size: 1.15rem }
+    .brand svg { width: 22px }
+}

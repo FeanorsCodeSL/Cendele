@@ -1,0 +1,124 @@
+namespace registration
+
+@derive(std.Json)
+priv struct Session { generation: str }
+
+@derive(std.Json)
+priv struct Conflict { error: str }
+
+priv struct Upload {
+    generation: str = ""
+    sequence: u64 = 0
+    retry_at: u64 = 0
+    delay: u64 = 1
+}
+
+priv fn memory_bytes(line: str) -> Option<u64> {
+    let parts = line.split_whitespace()
+    if parts.len() != 3 || parts[2] != "kB" { return .None }
+    let kb = std.num.parse_u64(parts[1]) catch { _ => return .None }
+    if kb > 18014398509481983 { return .None }
+    .Some(kb * 1024)
+}
+
+pub fn read_memory(text: str) -> Measurement {
+    let available: Option<u64> = .None
+    let total: Option<u64> = .None
+    for line in text.lines() {
+        if line.starts_with("MemAvailable:") { available = memory_bytes(line) }
+        if line.starts_with("MemTotal:") { total = memory_bytes(line) }
+    }
+    if total is .Some(limit) && limit > 0 {
+        if available is .Some(value) && value <= limit {
+            return Measurement { memory_total: total, memory_available: available }
+        }
+        return Measurement { memory_total: total }
+    }
+    Measurement {}
+}
+
+priv fn collect(tick: u64, deadline_ns: u64) -> Observation needs { Agent, std.sys.Fs, std.sys.Clock } {
+    let timestamp = std.time.wall_ns() / 1000000000
+    begin_collection(tick, deadline_ns)
+    let memory = read_memory(std.sys.Fs.read_text("/proc/meminfo") ?? "")
+    let sample = Observation {
+        version: 1
+        generation: ""
+        sequence: 0
+        tick
+        timestamp: timestamp.to_u64()
+        measurements: memory
+        services: []
+        peers: []
+    }
+    collect_extra(mut sample, deadline_ns)
+    sample
+}
+
+priv fn budget_ms(until: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= until { return 0 }
+    (until - now) / 1000000
+}
+
+priv fn deliver(hub: str, mut state: Upload, mut sample: Observation, until: u64) -> i32 needs { Agent, std.sys.Clock } {
+    if state.generation.is_empty() {
+        let status = Agent.post("$hub/api/v1/session", "{}", budget_ms(until))
+        if status != 201 { return status }
+        let session = std.json.decode<Session>(reply()) ?? Session { generation: "" }
+        if !hex_string(session.generation, 64) { return 0 }
+        state.generation = session.generation
+    }
+    sample.generation = state.generation.clone()
+    sample.sequence = state.sequence + 1
+    let payload = std.json.encode(sample)
+    if payload.len() > 65536 { return 413 }
+    let timeout = budget_ms(until)
+    if timeout == 0 { return 0 }
+    state.sequence = sample.sequence
+    Agent.post("$hub/api/v1/reports", payload, timeout)
+}
+
+priv fn record_result(mut state: Upload, tick: u64, status: i32, body: str) {
+    if status <= 0 || status >= 500 || status == 429 {
+        state.retry_at = tick + state.delay
+        if state.delay < 4 { state.delay *= 2 }
+        return
+    }
+    state.delay = 1
+    state.retry_at = 0
+    if status == 409 {
+        let conflict = std.json.decode<Conflict>(body) ?? Conflict { error: "" }
+        if conflict.error == "session" { state.generation = "" }
+    }
+}
+
+priv fn run_agent(hub: str) -> u8 needs { Agent, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    start_collectors()
+    let state = Upload {}
+    let previous: i32 = 204
+    let start = std.sys.Clock.now()
+    loop {
+        let now = std.sys.Clock.now()
+        let tick = (now - start) / 1000000000 + 1
+        let next = start + tick * 1000000000
+        let sample = collect(tick, now + 500000000)
+        if tick >= state.retry_at {
+            let status = deliver(hub, mut state, mut sample, next)
+            if status == 401 {
+                std.sys.Stdio.eprintln("Agent credential rejected. Pair again.")
+                return 1
+            }
+            if status != previous {
+                if status == -1 { std.sys.Stdio.eprintln("Hub identity verification failed.") }
+                else if status == 204 { std.sys.Stdio.eprintln("Reporting to the Hub.") }
+                else if status == 0 || status >= 500 { std.sys.Stdio.eprintln("Hub unavailable. Retrying.") }
+                else { std.sys.Stdio.eprintln("Hub rejected an upload (HTTP $status).") }
+                previous = status
+            }
+            record_result(mut state, tick, status, if status == 409 { reply() } else { "" })
+        }
+        let finished = std.sys.Clock.now()
+        if finished < next { std.time.sleep(std.time.nanos(next - finished)) }
+    }
+}

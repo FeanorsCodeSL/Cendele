@@ -1,0 +1,123 @@
+namespace registration
+
+pub extern service Agent {
+    fn open_state(pairing: bool) -> bool = "agent_open_state"
+    fn prompt(mut out: [u8]) -> u64 = "agent_prompt"
+    fn store(data: [u8]) -> bool = "agent_store"
+    fn load(mut out: [u8]) -> u64 = "agent_load"
+    fn connect(fingerprint: [u8], token: [u8]) -> bool = "agent_connect"
+    fn post(url: [u8], body: [u8], timeout_ms: u64) -> i32 = "agent_post"
+    fn response(mut out: [u8]) -> u64 = "agent_response"
+}
+
+@derive(std.Json)
+priv struct Registration {
+    hub: str
+    fingerprint: str
+    id: str
+    token: str
+}
+
+@derive(std.Json)
+priv struct Credential { id: str, token: str }
+
+priv fn hex_string(text: str, length: u64) -> bool {
+    if text.len() != length { return false }
+    for c in text.chars() {
+        if !(c >= 48 && c <= 57) && !(c >= 65 && c <= 70) && !(c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn hub_url(hub: str) -> bool {
+    if !hub.starts_with("https://") || hub.len() <= 8 || hub.len() > 270 { return false }
+    let authority = hub[8..]
+    for c in authority.chars() {
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { continue }
+        if c != 45 && c != 46 && c != 58 && c != 91 && c != 93 { return false }
+    }
+    let parts = authority.rsplit_once(":") catch { _ => return false }
+    if parts.before.is_empty() || parts.after.is_empty() || parts.after.starts_with("0") { return false }
+    let port = std.num.parse_u64(parts.after) ?? 0
+    port > 0 && port <= 65535
+}
+
+priv fn reply() -> str needs { Agent } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let size = Agent.response(mut buf)
+    std.text.from_utf8_slice(buf[0..size]) ?? ""
+}
+
+priv fn pair(hub: str, fingerprint: str) -> u8 needs { Agent, std.sys.Stdio } {
+    if !hub_url(hub) || !hex_string(fingerprint, 64) {
+        std.sys.Stdio.eprintln("Use the Hub HTTPS address with its port and the 64-digit issuer fingerprint.")
+        return 2
+    }
+    if !Agent.open_state(true) || !Agent.connect(fingerprint, "") {
+        std.sys.Stdio.eprintln("Check the agent account, private writable state directory and TLS support.")
+        return 1
+    }
+    let buf = Vec.filled<u8>(32, 0)
+    let size = Agent.prompt(mut buf)
+    let code = std.text.from_utf8_slice(buf[0..size]) ?? ""
+    if !hex_string(code, 32) {
+        std.sys.Stdio.eprintln("Enter the full code from Add Spark.")
+        return 1
+    }
+    let status = Agent.post("$hub/api/v1/pair", "{\"code\":\"$code\"}", 1000)
+    if status != 201 {
+        match status {
+            -1 => std.sys.Stdio.eprintln("Hub identity verification failed."),
+            401 => std.sys.Stdio.eprintln("The pairing code is invalid, expired or already used."),
+            429 => std.sys.Stdio.eprintln("Too many attempts. Try again in one minute."),
+            _ => std.sys.Stdio.eprintln("No confirmation from the Hub. Check Add Spark before requesting another code.")
+        }
+        return 1
+    }
+    let credential = std.json.decode<Credential>(reply()) ?? Credential { id: "", token: "" }
+    if !hex_string(credential.id, 64) || !hex_string(credential.token, 64) ||
+       !Agent.store(std.json.encode(Registration {
+           hub: hub.clone()
+           fingerprint: fingerprint.clone()
+           id: credential.id
+           token: credential.token
+       })) {
+        std.sys.Stdio.eprintln("Could not save credentials. Request a replacement code for this Spark.")
+        return 1
+    }
+    std.sys.Stdio.eprintln("Paired with the Hub.")
+    0
+}
+
+priv fn saved_registration() -> Option<Registration> needs { Agent } {
+    if !Agent.open_state(false) { return .None }
+    let buf = Vec.filled<u8>(1024, 0)
+    let size = Agent.load(mut buf)
+    let saved = std.json.decode_bytes<Registration>(buf[0..size]) catch { _ => return .None }
+    if !hub_url(saved.hub) || !hex_string(saved.fingerprint, 64) ||
+       !hex_string(saved.id, 64) || !hex_string(saved.token, 64) { return .None }
+    .Some(saved)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Agent } {
+        let args = std.os.args()
+        if args.len() == 6 && args[0] == "agent" && args[1] == "pair" &&
+           args[2] == "--hub" && args[4] == "--fingerprint" {
+            return pair(args[3], args[5])
+        }
+        if args.len() != 2 || args[0] != "agent" || args[1] != "run" {
+            std.sys.Stdio.eprintln("Usage: cendele agent pair --hub https://HOST:8443 --fingerprint HEX | agent run")
+            return 2
+        }
+        let .Some(saved) = saved_registration() else {
+            std.sys.Stdio.eprintln("Missing or invalid private agent state. Check permissions or pair again.")
+            return 1
+        }
+        if !Agent.connect(saved.fingerprint, saved.token) {
+            std.sys.Stdio.eprintln("Cannot initialize the verified Hub connection.")
+            return 1
+        }
+        run_agent(saved.hub)
+    }
+}

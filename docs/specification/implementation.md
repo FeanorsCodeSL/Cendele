@@ -5,3 +5,16 @@ Source path → owning capability. `KB-MAP` fails when a path that a `source_are
 | Source path | Capability |
 |---|---|
 | `scripts/docs/**` | [Engineering](engineering/README.md) |
+| `src/access/**` | [Access](access/README.md) |
+| `deploy/hub/**` | [Access](access/README.md) |
+| `workspace.blood`, `.dockerignore`, `scripts/*.py`, `tests/support/**`, `tests/blood/**` | [Engineering](engineering/README.md) |
+| `src/registration/**` | [Registration](registration/README.md) |
+| `deploy/agent/**`, `tests/support/agents.py` | [Registration](registration/README.md) |
+| `src/hardware/**` | [Hardware](hardware/README.md) |
+| `src/history/**` | [History](history/README.md) |
+| `src/discovery/**` | [Discovery](discovery/README.md) |
+| `src/inference/**` | [Inference](inference/README.md) |
+| `src/membership/**` | [Membership](membership/README.md) |
+| `src/overview/**` | [Overview](overview/README.md) |
+| `src/measurement/**` | [Measurement](measurement/README.md) |
+| `tests/hardware/**` | [Measurement](measurement/README.md) |

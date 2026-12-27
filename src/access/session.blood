@@ -1,0 +1,95 @@
+namespace access
+
+pub fn allowed_authority(name: str, host: str) -> bool {
+    if name.is_empty() || host.is_empty() { return false }
+    if host == name { return true }
+    let prefix = "$name:"
+    if !host.starts_with(prefix) { return false }
+    let port = host[prefix.len()..]
+    if port.is_empty() || port.len() > 5 || port.starts_with("0") { return false }
+    for digit in port.chars() {
+        if digit < 48 || digit > 57 { return false }
+    }
+    let value = std.num.parse_u64(port) ?? 0
+    value > 0 && value <= 65535
+}
+
+pub fn respond(status: i32, text: str) needs { Hub } {
+    Hub.reply(status, "text/plain; charset=utf-8", text)
+}
+
+pub fn redirect(location: str) needs { Hub } {
+    Hub.header("Location", location)
+    respond(303, "")
+}
+
+priv fn route(warning: bool) needs { Hub } {
+    let host = field("host", 272)
+    let origin = field("origin", 288)
+    let path = field("path", 2048)
+    let post = field("method", 8) == "POST"
+    if !allowed_authority(field("name", 256), host) || (!origin.is_empty() && origin != "https://$host") {
+        respond(403, "Unknown origin.")
+        return
+    }
+    if post && origin.is_empty() && path.starts_with("/api/v1/") && agent_request(path) { return }
+    if post && origin.is_empty() {
+        respond(403, "Missing origin.")
+        return
+    }
+    if path == "/assets/base.css" && !post {
+        if !Hub.asset("base.css") { respond(404, "Asset unavailable.") }
+        return
+    }
+    if path == "/login" {
+        if post { sign_in() } else { login_page(200, "") }
+        return
+    }
+    if !Hub.valid_session() {
+        if post || path.starts_with("/api/") { respond(401, "Sign in required.") } else { redirect("/login") }
+        return
+    }
+    if post && (!Hub.form() || Hub.forged(false)) {
+        respond(403, "Invalid form. Reload the page and try again.")
+        return
+    }
+    let csrf = field("csrf", 64)
+    if path == "/logout" {
+        if !post { respond(405, "Use the sign-out form.") }
+        else if Hub.revoke_session() { redirect("/login") }
+        else { respond(503, "Could not end session.") }
+    } else if path == "/" && !post {
+        dashboard(csrf, warning || Hub.renewal_failed())
+    } else if path.starts_with("/assets/") && !post {
+        if !Hub.asset(path[8..]) { respond(404, "Asset unavailable.") }
+    } else if !admin_request(path, csrf) {
+        respond(404, "Not found.")
+    }
+}
+
+pub fn limited(operation: str) -> bool needs { Hub } {
+    let failures = Hub.attempts(operation, Hub.now() - 60)
+    failures < 0 || failures >= 5
+}
+
+priv fn sign_in() needs { Hub } {
+    if !Hub.form() || Hub.forged(true) {
+        respond(403, "Invalid form. Open the sign-in page and try again.")
+        return
+    }
+    if limited("login") {
+        Hub.header("Retry-After", "60")
+        login_page(429, "Too many attempts. Try again in one minute.")
+        return
+    }
+    let result = Hub.verify()
+    if result < 0 || !Hub.record("login", result == 1) {
+        respond(503, "Sign-in unavailable.")
+    } else if result == 0 {
+        login_page(401, "Incorrect password. Try again.")
+    } else if Hub.create_session(12 * 3600, 32) {
+        redirect("/")
+    } else {
+        respond(503, "Could not start session.")
+    }
+}

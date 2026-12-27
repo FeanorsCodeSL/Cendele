@@ -1,0 +1,59 @@
+namespace registration
+
+test "vLLM engines and classic histogram retain typed zero, fractions and open bucket" {
+    let result = parse_metrics(r#"process_start_time_seconds 1.8e+09
+vllm:generation_tokens_total{model_name="team/Model",engine="0"} 1234.0
+vllm:num_requests_waiting{engine="0"} 0
+vllm:kv_cache_usage_perc{engine="0"} 0.125
+vllm:time_to_first_token_seconds_count{engine="0"} 23
+vllm:time_to_first_token_seconds_bucket{le="+Inf",engine="0"} 23
+vllm:time_to_first_token_seconds_bucket{le="0.5",engine="0"} 20
+vllm:time_to_first_token_seconds_bucket{le="0.01",engine="0"} 0
+vllm:generation_tokens_total{engine="1"} 66.0
+vllm:generation_tokens_total{engine="1"} 66.0
+"#)
+    assert !result.start.is_empty()
+    assert result.engines.len() == 2
+    assert result.model == "team/Model"
+    assert result.engines[0].scope == "0"
+    assert result.engines[0].tokens == .Some(1234)
+    assert result.engines[0].waiting == .Some(0)
+    assert result.engines[0].cache == .Some(0.125)
+    assert result.engines[0].first_count == .Some(23)
+    assert result.engines[0].buckets.len() == 3
+    assert result.engines[0].buckets[0].upper_seconds == .Some(0.01)
+    assert result.engines[0].buckets[1].count == 20
+    assert result.engines[0].buckets[2].upper_seconds == .None
+    assert result.engines[1].tokens == .Some(66)
+}
+
+test "malformed and unsupported series cannot introduce a service" {
+    for line in [
+        "process_start_time_seconds 10.1",
+        "vllm:other 50",
+        "vllm:generation_tokens_total -50",
+        "vllm:generation_tokens_total 50.5",
+        "vllm:generation_tokens_total 9223372036854775808",
+        "vllm:generation_tokens_total NaN",
+        "vllm:kv_cache_usage_perc 1.5",
+        "vllm:generation_tokens_total 10\nvllm:generation_tokens_total 11",
+        r#"vllm:num_requests_waiting{engine="sk-private"} 0"#,
+        r#"vllm:generation_tokens_total{engine="0",engine="1"} 5"#,
+        r#"vllm:generation_tokens_total{model_name="unclosed} 5"#,
+        r#"vllm:generation_tokens_total{user="private"} 5"#
+    ] {
+        assert parse_metrics(line).engines.is_empty()
+    }
+}
+
+test "a bad histogram does not erase throughput" {
+    let result = parse_metrics(r#"vllm:generation_tokens_total 25
+vllm:time_to_first_token_seconds_count 23
+vllm:time_to_first_token_seconds_bucket{le="1"} 30
+vllm:time_to_first_token_seconds_bucket{le="+Inf"} 23
+"#)
+    assert result.engines.len() == 1
+    assert result.engines[0].scope == "service"
+    assert result.engines[0].tokens == .Some(25)
+    assert result.engines[0].buckets.is_empty()
+}

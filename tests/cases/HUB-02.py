@@ -1,0 +1,98 @@
+import ssl
+import time
+import unittest
+from http.client import HTTPResponse
+
+from hub import Hub, installation, native_arch, wait_until
+from web import Client
+
+STORY = "STORY:HUB-02"
+DAY = 86400
+
+
+def remaining(hub: Hub, now: int) -> float:
+    with hub.connect() as connection:
+        return ssl.cert_time_to_seconds(connection.getpeercert()["notAfter"]) - now
+
+
+class HubTrust(unittest.TestCase):
+    def test_manual_renewal_keeps_issuer_and_existing_connection(self) -> None:
+        with installation(native_arch()) as hub:
+            hub.init()
+            hub.start()
+            with hub.connect() as held:
+                held.sendall(b"GET /login HTTP/1.1\r\nHost: localhost\r\n")
+                replacement = hub.renew()
+                held.sendall(b"Connection: close\r\n\r\n")
+                with HTTPResponse(held) as response:
+                    response.begin()
+                    self.assertEqual(response.status, 200)
+            self.assertEqual(hub.shell("cat /data/issuer.crt"), hub.issuer)
+            hub.restart()
+            self.assertEqual(hub.leaf_digest(), replacement)
+            Client(hub).sign_in()
+
+    def test_daily_check_renews_at_thirty_days_remaining(self) -> None:
+        with installation(native_arch()) as hub:
+            now = int(time.time())
+            hub.init(now=now - 60 * DAY)
+            hub.start(now=now - DAY)
+            prior = hub.leaf_digest()
+            self.assertEqual(remaining(hub, now - DAY), 31 * DAY)
+            hub.set_time(now)
+            wait_until(lambda: hub.leaf_digest() != prior, "Waiting for scheduled renewal")
+            self.assertEqual(remaining(hub, now), 90 * DAY)
+            Client(hub).request("/login").expect(200)
+
+    def test_startup_renews_an_overdue_certificate(self) -> None:
+        with installation(native_arch()) as hub:
+            now = int(time.time())
+            hub.init(now=now - 61 * DAY)
+            hub.start(now=now)
+            self.assertEqual(remaining(hub, now), 90 * DAY)
+
+    def test_failed_renewal_warns_and_preserves_a_valid_certificate(self) -> None:
+        with installation(native_arch()) as hub:
+            now = int(time.time())
+            hub.init(now=now - 61 * DAY)
+            hub.start(now=now - 2 * DAY)
+            prior = hub.leaf_digest()
+            hub.stop()
+            hub.start(now=now, fail_renew=True)
+            self.assertEqual(hub.leaf_digest(), prior)
+            client = Client(hub)
+            client.sign_in()
+            page = client.request("/").expect(200)
+            warning = "certificate renewal failed"
+            self.assertTrue(warning in hub.logs().lower())
+            self.assertTrue(warning in page.text.lower())
+            hub.console("hub", "renew", options=("-e", "CENDELE_TEST_FAIL_RENEW=1"), reject=True)
+            self.assertEqual(hub.leaf_digest(), prior)
+            self.assertTrue(Client(hub).request("/login").expect(200).csrf())
+
+    def test_expired_endpoint_fails_tls_without_sending_credentials(self) -> None:
+        with installation(native_arch()) as hub:
+            now = int(time.time())
+            hub.init(now=now - 91 * DAY)
+            with self.assertRaises(ssl.SSLCertVerificationError) as failure:
+                hub.start(now=now, fail_renew=True)
+            self.assertEqual(failure.exception.verify_code, 10)
+
+    def test_only_the_installed_name_and_issuer_are_accepted(self) -> None:
+        arch = native_arch()
+        with installation(arch) as other:
+            other.init()
+            for name in ("hub.test", "127.0.0.1", "::1"):
+                with self.subTest(name=name), installation(arch) as hub:
+                    hub.init(name=name)
+                    hub.start()
+                    with self.assertRaises(ssl.SSLCertVerificationError) as mismatch:
+                        hub.connect(name="different.test")
+                    self.assertEqual(mismatch.exception.verify_code, 62)
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        hub.connect(trust=other.trust)
+
+
+if __name__ == "__main__":
+    print(f"{STORY} verified TLS on linux/{native_arch()}")
+    unittest.main(verbosity=2)

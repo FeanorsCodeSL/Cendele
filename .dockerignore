@@ -1,0 +1,13 @@
+*
+!workspace.blood
+!src/
+!src/**
+!scripts/
+!scripts/build.py
+**/.blood/
+**/.build/
+**/__pycache__/
+!tests/
+tests/*
+!tests/blood/
+!tests/blood/**

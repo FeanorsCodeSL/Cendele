@@ -1,0 +1,35 @@
+[Unit]
+Description=Cendelë Spark monitoring agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=cendele
+Group=cendele
+ExecStart=/usr/local/bin/cendele agent run
+Restart=on-failure
+RestartPreventExitStatus=1 2
+RestartSec=4s
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadOnlyPaths=/proc /var/lib/cendele
+InaccessiblePaths=-/run/docker.sock -/run/containerd -/run/podman
+SystemCallFilter=~listen accept accept4
+
+[Install]
+WantedBy=multi-user.target

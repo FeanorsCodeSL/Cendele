@@ -1,0 +1,95 @@
+namespace access
+
+@derive(std.Json)
+priv struct Timeline {
+    generation: str
+    tick: u64
+    anchor_ms: u64
+    contact_ms: u64
+}
+
+priv fn start_history() -> bool needs { Hub } {
+    let boot = random_hex(32)
+    boot.len() == 32 && Hub.history_start(boot)
+}
+
+pub fn history_now_ms() -> u64 needs { Hub } {
+    Hub.history_clock("")
+}
+
+priv fn oldest_slot(now: u64) -> u64 {
+    if now < 899 { return 0 }
+    now - 899
+}
+
+priv fn advance_history(ms: u64) needs { Hub } {
+    let now = ms / 1000
+    let oldest = oldest_slot(now)
+    Hub.history_advance(now, oldest)
+    Hub.expire_latest(oldest)
+}
+
+priv fn history_read(kind: str, id: str, first: u64, last: u64) -> str needs { Hub } {
+    let buffer = Vec.filled<u8>(1024, 0)
+    let size = Hub.history_read(kind, id, first, last, mut buffer)
+    if size > 8388608 { return "" }
+    if size > buffer.len() {
+        buffer = Vec.filled<u8>(size, 0)
+        if Hub.history_read(kind, id, first, last, mut buffer) != size { return "" }
+    }
+    std.text.from_utf8_slice(buffer[0..size]) ?? ""
+}
+
+pub fn history_source(id: str) -> Vec<Observation> needs { Hub } {
+    std.json.decode<Vec<Observation>>(history_read("source", id, 0, 0)) ?? []
+}
+
+pub fn history_point(id: str, slot: u64) -> str needs { Hub } {
+    let now = history_now_ms() / 1000
+    if slot > now || slot < oldest_slot(now) { return "null" }
+    let point = history_read("point", id, slot, slot)
+    if point.is_empty() { return "null" }
+    point
+}
+
+priv fn anchor_time(previous: Timeline, generation: str, tick: u64, ms: u64) -> u64 {
+    if generation != previous.generation || tick != previous.tick + 1 { return ms }
+    let expected = previous.anchor_ms + 1000
+    if expected > ms + 1000 || ms > expected + 1000 { return ms }
+    expected
+}
+
+priv fn contact(id: str) -> Timeline needs { Hub } {
+    std.json.decode<Timeline>(history_read("contact", id, 0, 0)) ??
+        Timeline { generation: "", tick: 0, anchor_ms: 0, contact_ms: 0 }
+}
+
+priv fn record_history(id: str, observation: str) needs { Hub } {
+    let ms = Hub.history_clock(field("query", 2048))
+    advance_history(ms)
+    let .Ok(sample) = try std.json.decode<Observation>(observation) else { return }
+    let fields = ""
+    derive_history(id, sample, ms, mut fields)
+    let anchored = anchor_time(contact(id), sample.generation, sample.tick, ms)
+    let slot = anchored / 1000
+    let timeline = Timeline {
+        generation: sample.generation.clone()
+        tick: sample.tick
+        anchor_ms: anchored
+        contact_ms: ms
+    }
+    let keys = std.json.encode(measured_keys(sample))
+    for service in mut sample.services {
+        for engine in mut service.engines { engine.buckets.clear() }
+    }
+    let plotted = std.json.encode(sample)
+    let point = "{\"slot\":$slot,\"receipt_ms\":$ms,\"observation\":$plotted$fields}"
+    Hub.assign_latest_slot(id, slot)
+    Hub.history_add(id, std.json.encode(timeline), slot, ms, keys, point, observation)
+    advance_history(ms)
+}
+
+pub fn history_revise(id: str, slot: u64, member: str, json: str) needs { Hub } {
+    if member != "membership" || json.is_empty() { return }
+    Hub.history_revise(id, slot, "$.membership", json)
+}

@@ -1,0 +1,46 @@
+[data-inference] {
+    clear: both;
+    margin-top: 1.8rem;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+}
+[data-inference] [hidden] { display: none }
+[data-inference-totals], [data-inference-summary] { margin-top: .55rem }
+[data-inference] [data-partial], [data-inference] [data-warning] { color: var(--warn) }
+[data-inference-service] {
+    margin-top: 1rem;
+    padding: clamp(1.1rem, 2.5vw, 1.65rem);
+    border: var(--edge);
+    border-radius: 6px;
+    background: var(--panel);
+}
+[data-inference] h3, [data-inference] h4 { margin: 0; font-weight: 600 }
+[data-inference] h3 { font-size: 1.1rem }
+[data-inference] h4 { margin-bottom: .45rem; color: var(--muted) }
+[data-inference] p, [data-inference] dt { font-size: .92rem }
+[data-engine] {
+    margin-top: 1rem;
+    padding-top: .9rem;
+    border-top: var(--line);
+}
+[data-engine] dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+    gap: 1.2rem;
+    margin: 0;
+}
+[data-engine] dt, [data-first-count] { color: var(--muted) }
+[data-engine] dd { margin: 0; position: relative }
+[data-engine] dt + dd {
+    font-size: clamp(1.1rem, 2vw, 1.35rem);
+    font-weight: 600;
+    letter-spacing: -.025em;
+    line-height: 1.35;
+}
+[data-engine] dd + dd { padding-top: 1.5rem }
+[data-first-count] { position: absolute; top: 0; font-size: .83rem }
+[data-engine] svg { width: 100%; height: 3.2rem; fill: none; stroke: var(--border) }
+.inference-trend { stroke: var(--gold); stroke-width: 2; stroke-linecap: round }
+[data-p95] + dd .inference-trend { stroke: var(--latency) }
+.inference-selection { stroke: var(--text); stroke-width: 1 }
+[data-connection="disconnected"] [data-inference] { color: var(--muted) }

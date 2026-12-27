@@ -1,0 +1,53 @@
+namespace measurement
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 6 || args[0] != "measure" || args[1] != "compare" ||
+           args[2] != "--input" || args[4] != "--output" {
+            std.sys.Stdio.eprintln("Usage: cendele measure compare --input TRIALS --output REPORT")
+            return 2
+        }
+        let bytes = std.sys.Fs.read_regular_bounded(args[3], 4194304) catch {
+            _ => {
+                std.sys.Stdio.eprintln("Use a readable local file no larger than 4 MiB.")
+                return 1
+            }
+        }
+        let trials = std.json.decode_bytes<Vec<Trial>>(bytes) catch {
+            _ => {
+                std.sys.Stdio.eprintln("Expected a JSON array of trial records.")
+                return 2
+            }
+        }
+        if trials.is_empty() || trials.len() > 512 {
+            std.sys.Stdio.eprintln("Supply between 1 and 512 trial records.")
+            return 2
+        }
+        for i in 0..trials.len() {
+            if !valid_trial(trials[i]) {
+                std.sys.Stdio.eprintln("Check the labels, order, scope and measurements of trial ${i + 1}.")
+                return 2
+            }
+        }
+        let report = std.json.encode_pretty(compare(trials))
+        write_report(args[5], report) catch {
+            _ => {
+                std.sys.Stdio.eprintln("Cannot write the report. Choose a new path in a writable directory.")
+                return 1
+            }
+        }
+        0
+    }
+}
+
+priv fn write_report(path: str, report: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
+    std.sys.Fs.write_all(file, report) catch {
+        error => {
+            std.sys.Fs.close(move file)?
+            fail error
+        }
+    }
+    std.sys.Fs.close(move file)?
+}

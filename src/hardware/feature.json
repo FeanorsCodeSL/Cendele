@@ -1,0 +1,33 @@
+{
+    "hub": {
+        "requires": ["registration"],
+        "files": ["panel.blood"],
+        "hooks": {
+            "overview_panels": "panels.push(hardware_panel(false))",
+            "detail_panels": "panels.push(hardware_panel(true))"
+        }
+    },
+    "agent": {
+        "requires": ["registration"],
+        "files": [
+            "linux.blood",
+            "nvml.blood",
+            "network.blood",
+            "native/hardware.h",
+            "native/hardware.c",
+            "native/linux.c",
+            "native/gb10.c",
+            "native/nvml.c"
+        ],
+        "extern": "hardware.ffi",
+        "link": {
+            "c_sources": ["native/hardware.c", "native/linux.c", "native/gb10.c", "native/nvml.c"],
+            "libs": ["dl", "pthread"]
+        },
+        "hooks": {
+            "start_collectors": "Agent.hardware_start()",
+            "begin_collection": "Agent.hardware_begin(tick, hardware_budget(deadline_ns))",
+            "collect_extra": "collect_hardware(mut sample.measurements, deadline_ns)"
+        }
+    }
+}

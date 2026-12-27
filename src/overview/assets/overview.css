@@ -1,0 +1,191 @@
+#monitor, .spark-card {
+    --inset: clamp(.8rem, 1.5vw, 1.25rem);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+#monitor [hidden], .spark-card [hidden] { display: none }
+.cluster-head, .plot-head, .plot-footer, .sparks-title, .spark-heading, .available, .port-summary, .reading-head, .cluster-title, .legend, .time-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: .3rem .8rem;
+}
+.cluster-head { margin-bottom: 1rem }
+.cluster-title, .plot-head { justify-content: start; min-width: 0 }
+.cluster-head p, .sparks-title p { font-size: .88rem }
+#source-name:not(:empty) { border-left: var(--edge); padding-left: .8rem; min-width: 0 }
+#reporting:not(:empty)::before, .history-status:not(:empty)::before {
+    content: "";
+    display: inline-block;
+    width: .5rem;
+    height: .5rem;
+    border-radius: 50%;
+    margin-right: .45rem;
+    vertical-align: .08em;
+    background: currentColor;
+}
+#reporting:not(.warning)::before { background: var(--ok) }
+#selection-notice:not(:empty) { margin-bottom: 1rem; color: var(--warn) }
+#monitor .warning, .history-status[data-warning=true] { color: var(--warn) }
+.timeline-panel { background: var(--panel); border: var(--edge); border-radius: 6px }
+.indicators {
+    margin: 0;
+    padding: .9rem 0 .65rem;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    color: var(--muted);
+    font-size: .9rem;
+}
+.indicators > div { padding-inline: var(--inset) }
+.indicators > div + div { border-left: var(--edge) }
+.indicators dd { margin: .2rem 0 0; min-height: clamp(1.73rem, 2.875vw, 2.3rem) }
+.indicators dd.missing { display: flex; align-items: center }
+.indicators dd:not([data-cluster=cache_pct]) span { margin-left: .15rem }
+.indicators strong { font-size: clamp(1.5rem, 2.5vw, 2rem); font-weight: 600; letter-spacing: -.03em; line-height: 1.15; color: var(--text) }
+[data-cluster=tokens_per_second] strong { color: var(--gold) }
+[data-cluster=p95_ms] strong { color: var(--latency) }
+.indicators .missing strong { font-size: 1rem; color: var(--muted); font-weight: 500; letter-spacing: normal }
+#engine-source:not(:empty) { padding: 0 var(--inset) .7rem; font-size: .8rem }
+.indicators ~ .plot { border-top: var(--line) }
+.plot { padding: .7rem var(--inset) }
+.plot h2 { font-size: 1rem }
+.plot-head { margin-bottom: 1.1rem }
+.time-controls { gap: 2px; font-size: .85rem; padding: 2px; background: var(--track); border-radius: 6px }
+.time-controls button { border: 0; min-height: 2rem; padding: 0 .55rem; border-radius: 4px }
+.time-controls svg { width: 1rem; stroke: currentColor; fill: none; stroke-width: 1.7 }
+#view-time { min-width: 10rem; text-align: center }
+#view-time[data-live=true] { color: var(--accent) }
+.legend { font-size: .85rem; color: var(--muted); margin-left: auto }
+.legend span::before { content: ""; display: inline-block; vertical-align: .25em; background: var(--gold); height: 3px; width: 1rem; margin-right: .4rem }
+.legend span + span::before { background: var(--latency) }
+.plot-body {
+    display: grid;
+    grid-template-columns: 2.45em 1fr 3.2em;
+    font-size: .8rem;
+    color: var(--muted);
+    margin-bottom: 2rem;
+}
+.scale { display: flex; flex-direction: column; justify-content: space-between; line-height: 1; align-items: start; margin-block: -.35em }
+.scale:last-child { align-items: end }
+.plot-window {
+    position: relative;
+    height: clamp(6.6rem, 9.5vw, 10rem);
+    min-width: 0;
+    background: linear-gradient(90deg, var(--border) 1px, transparent 1px) 0 0 / 20% 100%;
+}
+.plot-window svg { width: 100%; height: 100%; overflow: visible }
+.ticks { position: absolute; inset: calc(100% + .35rem) 0 auto; display: flex; justify-content: space-between }
+.ticks span { width: 0; display: flex; justify-content: center; white-space: nowrap }
+.ticks span:first-child { justify-content: start }
+.ticks span:last-child { justify-content: end }
+#timeline {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+    appearance: none;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    touch-action: pan-y;
+}
+#timeline:disabled { cursor: default }
+#timeline::-webkit-slider-thumb { appearance: none; width: 1px; background: transparent }
+#timeline::-moz-range-thumb { width: 1px; border: 0; background: transparent }
+#plot-state:not(:empty) {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    display: grid;
+    place-items: center;
+    text-align: center;
+    font-size: .9rem;
+}
+.grid-lines, [data-trace], .marker { fill: none; vector-effect: non-scaling-stroke }
+.grid-lines { stroke: var(--border) }
+[data-trace] { stroke: var(--gold); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+[data-trace=memory_stall_pct], [data-trace=p95_ms] { stroke: var(--latency) }
+.marker { stroke: var(--text); stroke-width: 1.5 }
+.plot-footer { font-size: .8rem }
+.sparks-title { margin-top: 1.1rem }
+.history-status { margin-top: 0; font-size: .83rem; color: var(--muted) }
+.spark-heading {
+    background: var(--track);
+    border-radius: 5px 5px 0 0;
+    padding: .6rem var(--inset);
+    margin: calc(-1 * var(--inset)) calc(-1 * var(--inset)) 0;
+}
+.spark-heading h2 { font-size: 1.04rem; min-width: 0 }
+.spark-heading a::after { content: " ›"; color: var(--accent) }
+.spark-heading a { display: inline-block; padding-block: .25rem; margin-block: -.25rem }
+.gpu-trend { width: 100%; height: 2rem; margin-block: .6rem .25rem; overflow: visible }
+.spark-grid .spark-card {
+    display: grid;
+    grid-template-columns: 1fr 1.4fr 1.65fr;
+    column-gap: .3rem;
+    font-size: .875rem;
+    padding-bottom: 0;
+}
+.spark-grid .spark-card > *, .spark-grid .sensors > div { grid-column: 1 / -1 }
+.spark-grid section.hardware, .spark-grid .sensors { display: contents; font-size: inherit }
+.spark-grid .sensors > div, .available, .port-summary { line-height: 1.35; padding-block: .14rem }
+.spark-grid .sensors > div { order: 4 }
+.spark-grid .sensors > div:has([data-hardware-field^=gpu_]) {
+    order: 2;
+    grid-column: auto;
+    flex-direction: column;
+    align-items: start;
+    font-size: .79rem;
+    min-width: 0;
+}
+.spark-grid .sensors > div:has([data-hardware-field=gpu_celsius]) { text-align: center; align-items: center }
+.spark-grid .sensors > div:has([data-hardware-field=gpu_watts]) { order: 3; text-align: right; align-items: end }
+.spark-grid [data-hardware-field^=gpu_] { font-size: 1.08rem; letter-spacing: -.025em }
+.spark-grid [data-hardware-field=gpu_pct] { color: var(--gold) }
+.spark-grid [data-hardware-field^=gpu_].missing { min-height: 1.46rem; font-size: .81rem; color: var(--muted) }
+.spark-grid [data-hardware-field^=gpu_][data-stale], .spark-grid .gap .missing { color: var(--warn) }
+.available { order: 4; border-top: var(--line); padding-top: .5rem; margin-top: .45rem }
+.port-summary { order: 5; gap: .2rem .5rem }
+.port-summary span { color: var(--muted) }
+.spark-card details { order: 6; margin-top: .5rem; border-top: var(--line) }
+.spark-card summary { color: var(--accent); cursor: pointer; font-size: .86rem; padding-block: .6rem; list-style: none }
+.spark-card summary::-webkit-details-marker { display: none }
+.spark-card summary::after { content: ""; float: right; margin: .25rem; width: .45rem; height: .45rem; border: solid; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg) }
+.spark-card [open] summary::after { transform: rotate(225deg) }
+.spark-card summary:hover { color: var(--text) }
+.spark-card .memory-history { margin-top: .75rem }
+.spark-detail > a { display: inline-block; margin-bottom: .85rem; font-size: .9rem }
+.spark-detail .memory-history svg { height: 5rem }
+[data-connection=disconnected] :is([data-trace], .inference-trend) { stroke: var(--muted); opacity: .5 }
+[data-connection=disconnected] :is(#plot-state, #view-time) { color: var(--warn) }
+[data-connection=disconnected] :is(.indicators strong, [data-hardware-field]) { color: var(--muted) }
+[data-connection=disconnected] #plot-hint { display: none }
+@media (max-width: 950px) {
+    .legend { width: 100%; margin-top: .3rem }
+}
+@media (max-width: 760px) {
+    .indicators { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: .85rem }
+    .indicators > div:nth-child(odd) { border-left: none }
+    .cluster-head { margin-bottom: .75rem }
+    .plot-body { grid-template-columns: 2.3em 1fr 2.85em; font-size: .75rem }
+    .plot-window { background-size: calc(100% / 3) 100% }
+    .ticks span:nth-child(2), .ticks span:nth-child(5) { display: none }
+}
+@media (max-width: 600px) {
+    .cluster-title { display: contents }
+    .cluster-head p, .indicators, .sparks-title p { font-size: .82rem }
+    #source-name:not(:empty) { order: 2; width: 100%; border: none; padding: 0 }
+    .plot-head { position: relative }
+    .plot h2 { font-size: .92rem; line-height: 2rem }
+    .time-controls { width: 100%; font-size: .85rem }
+    .time-controls .quiet { padding-inline: .8rem; min-height: 2.25rem }
+    #back-live { position: absolute; top: 0; right: 0 }
+    .legend { font-size: .77rem; gap: .3rem }
+    .legend span::before { width: .75rem; margin-right: .25rem }
+    #view-time { min-width: 0; flex: 1 }
+    .plot-footer { gap: .2rem }
+}

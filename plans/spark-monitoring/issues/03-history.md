@@ -1,6 +1,12 @@
 # T3 — Keep an honest rolling timeline through outages
 
-Status: Next
+Status: Integrated
+
+Branch: t3-history
+
+Worktree: .worktrees/t3-history
+
+Session: spark-monitoring
 
 Render memory history and status from admitted observations. Expire by elapsed Hub time even when nobody watches. Add gap-preserving history, cursor recovery, offline detection and browser disconnect warnings. Keep registration on restart. Bound slow-consumer work and refuse delayed generations.
 
@@ -25,3 +31,9 @@ Render memory history and status from admitted observations. Expire by elapsed H
 - `docs/specification/README.md`, `docs/specification/implementation.md` and `docs/REPO_NAVIGATION_MAP.md` for history and `src/history/**` including any owned files outside `src/`.
 - `docs/agents/verify.md` for LIVE-01, LIVE-02.
 - `GLOSSARY.md` (observation slot, awaiting data).
+
+## Integration evidence
+
+After syncing hardware, python scripts/check.py passed LIVE-01, LIVE-02, HOST-01 and PAIR-01. The integrated b9e95c8 passed LIVE-01 again. The documentation check passed. The Chromium journey python scripts/live.py LIVE-02 confirmed a ten-second gap and separate browser recovery (.artifacts/LIVE-02/). Its controlled reporter now advances monotonically even after an early wake. The full wall-clock LIVE-01 journey is reserved for independent verification.
+
+[Integration proof and pending physical checks](../proof.md)

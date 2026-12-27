@@ -1,0 +1,11 @@
+Package {
+    name: "access"
+    entry: "access.main"
+    ffi: Ffi {
+        symbols: ["hub_*"]
+        linux: Link {
+            c_sources: ["native/https.c", "native/trust.c", "native/state.c"]
+            libs: ["event_openssl", "event", "ssl", "crypto", "sqlite3"]
+        }
+    }
+}

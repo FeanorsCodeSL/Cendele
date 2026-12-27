@@ -6,3 +6,13 @@ Task → the guide to read, the source to change and the tests that prove it.
 |---|---|---|---|
 | Change the documentation or its check | [Documentation governance](DOCUMENTATION_GOVERNANCE.md) | `docs/`, `docs/knowledge-base.json` | `python scripts/docs/check_knowledge_base.py` |
 | Change a convention or a rule shared by every capability | [Engineering](specification/engineering/README.md) | `scripts/docs/` | `python scripts/docs/check_knowledge_base.py` |
+| Change Hub access and trust | [Access](specification/access/README.md) | `src/access/**`, `deploy/hub/**` | `tests/cases/HUB-*.py`, `tests/live/HUB-*.py` |
+| Build and test a release | [Engineering](specification/engineering/README.md) | `workspace.blood`, `.dockerignore`, `scripts/*.py`, `tests/support/**` | `python scripts/check.py all` |
+| Register a Spark and see its first reading | [Registration](specification/registration/README.md) | `src/registration/**`, `deploy/agent/**` | `tests/cases/PAIR-01.py`, `tests/live/PAIR-01.py` |
+| Read Spark hardware and link traffic | [Hardware](specification/hardware/README.md) | `src/hardware/**` | `tests/cases/HOST-01.py`, `tests/live/HOST-01.py` |
+| Inspect history and identify missing readings | [History](specification/history/README.md) | `src/history/**` | `tests/cases/LIVE-01.py`, `tests/live/LIVE-01.py`, `tests/cases/LIVE-02.py`, `tests/live/LIVE-02.py` |
+| Discover local vLLM services and model changes | [Discovery](specification/discovery/README.md) | `src/discovery/**` | `tests/cases/FIND-01.py`, `tests/live/FIND-01.py` |
+| Read generation, queue, cache and latency | [Inference](specification/inference/README.md) | `src/inference/**` | `tests/cases/RATE-01.py`, `tests/live/RATE-01.py` |
+| Confirm workers and resolve uncertain matches | [Membership](specification/membership/README.md) | `src/membership/**` | `tests/cases/GROUP-01.py`, `tests/live/GROUP-01.py` |
+| Trace a slowdown on the shared timeline | [Overview](specification/overview/README.md) | `src/overview/**` | `tests/cases/VIEW-01.py`, `tests/live/VIEW-01.py` |
+| Measurement of monitoring overhead | [Measurement](specification/measurement/README.md) | `src/measurement/**`, `tests/hardware/**` | `tests/cases/COST-01.py`, `tests/live/COST-01.py` |

@@ -1,0 +1,64 @@
+namespace measurement
+
+@derive(std.Json)
+pub struct Trial {
+    pair: str
+    order: u64
+    placement: str
+    scenario: str
+    hardware: str
+    model: str
+    workload: str
+    prompt_mix: str
+    warmup: str
+    enabled: bool
+    elapsed_s: Option<f64> = .None
+    samples: Option<u64> = .None
+    missed: Option<u64> = .None
+    requests: Option<u64> = .None
+    generation_tps: Option<f64> = .None
+    first_token_ms: Option<f64> = .None
+    costs: Vec<Cost> = Vec.new()
+}
+
+@derive(std.Json)
+pub struct Cost {
+    kind: str
+    name: str
+    peak_mib: Option<f64> = .None
+    steady_mib: Option<f64> = .None
+    cpu_s: Option<f64> = .None
+    rx_bytes: Option<u64> = .None
+    tx_bytes: Option<u64> = .None
+    written_bytes: Option<u64> = .None
+}
+
+pub fn valid_trial(trial: Trial) -> bool {
+    if !valid_label(trial.pair) || !valid_label(trial.hardware) || !valid_label(trial.model) ||
+       !valid_label(trial.workload) || !valid_label(trial.prompt_mix) || !valid_label(trial.warmup) { return false }
+    if trial.order != 1 && trial.order != 2 { return false }
+    if trial.placement != "spark" && trial.placement != "truenas" { return false }
+    let scenarios: Vec<str> = ["idle-0", "idle-2", "steady-0", "steady-2", "outage-0", "outage-2", "empty_hub"]
+    if !scenarios.contains(trial.scenario) || trial.costs.len() > 64 { return false }
+    if !valid_measure(trial.elapsed_s) || !valid_measure(trial.generation_tps) ||
+       !valid_measure(trial.first_token_ms) { return false }
+    let kinds: Vec<str> = ["agent", "hub", "empty_hub", "browser", "host", "container"]
+    for cost in trial.costs {
+        if !valid_label(cost.name) || !kinds.contains(cost.kind) || !valid_measure(cost.peak_mib) ||
+           !valid_measure(cost.steady_mib) || !valid_measure(cost.cpu_s) { return false }
+    }
+    true
+}
+
+priv fn valid_label(label: str) -> bool {
+    if label.is_empty() || label.len() > 256 || label.trim() != label { return false }
+    for c in label.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+priv fn valid_measure(value: Option<f64>) -> bool {
+    if value is .Some(n) { return std.f64.is_finite(n) && n >= 0.0 && n <= 1.0e15 }
+    true
+}

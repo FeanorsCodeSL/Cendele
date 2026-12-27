@@ -1,15 +1,95 @@
 # Cendelë
 
-Cendelë is a project for monitoring local AI clusters. The [three-Spark investigation](plans/spark-monitoring/investigation.md) covers the design choices, prototype measurements and hardware checks.
+Watch three DGX Sparks from one private dashboard. See when a model slows down and compare the readings from each Spark at that second. Run the Hub in Docker on TrueNAS or on one of the Sparks. A native agent on each Spark sends one reading per second, however many browser tabs you open.
 
-## Quick start
+## Start the Hub
 
-1. Use Python 3.11 or later and Git to check this repository from its root.
-2. Before you share a change, run `python scripts/docs/check_knowledge_base.py`. It must pass, and it fails when the documentation is incomplete or a link is broken.
+Use a machine with Docker Compose and a private IP address that stays the same. From this checkout on the Docker host, replace `192.168.1.30` in both places with that address. The first build downloads the compiler and libraries. It can take several minutes.
+
+```sh
+cd deploy/hub
+export CENDELE_BIND=192.168.1.30
+docker compose build hub
+docker compose run --rm hub hub init --name 192.168.1.30
+docker compose run --rm -T --no-deps --entrypoint cat hub /data/issuer.crt > cendele.crt
+openssl x509 -in cendele.crt -noout -fingerprint -sha256
+docker compose up -d
+```
+
+Choose a 12 to 256 byte administrator password at the prompt. Keep it in a password manager. Setup runs once per volume. To use a private DNS name, give that name to `--name` and keep the IP address in `CENDELE_BIND`. Always open the exact name you chose.
+
+## Open the dashboard
+
+1. Transfer only the public file `cendele.crt` to each viewing device. Compare its SHA-256 fingerprint with the one printed during setup. Ignore letter case and separators.
+2. Install the matching certificate as a trusted website issuer in the browser or device trust settings. On a shared computer, prefer a dedicated browser profile with its own certificate store. A trusted issuer can authenticate websites, so keep its private key on the Hub and protect the Docker volume.
+3. Open `https://192.168.1.30:8443/` using your chosen address and enter the administrator password. If the browser warns about the connection, stop and check the name and fingerprint.
+4. Sign out when finished. To stop the Hub and keep its identity, use `docker compose down` from the same directory. Bring it back with `docker compose up -d`.
+
+The Hub renews its website certificate automatically. If it reports a renewal failure, check that the volume is writable and contains the original issuer. Run `docker compose exec hub cendele hub renew` after correcting the problem. A replacement issuer requires a fresh trust check on every device.
+
+## Add each Spark
+
+Build the native ARM64 agent from the repository root on a computer with Docker Buildx. For a build on x86-64, enable Linux ARM64 emulation in Docker first.
+
+```sh
+docker buildx build --platform linux/arm64 --target binary --build-arg ROLE=agent --output type=local,dest=.build/linux-arm64 -f deploy/hub/Dockerfile .
+```
+
+On each Spark, put the `cendele` binary in `.build/linux-arm64/` beside the checkout’s `deploy/agent/` files. The service uses Linux with systemd and OpenSSL 3. On Ubuntu 24.04 the runtime package is `libssl3t64`. Keep `curl-COPYING`, `curl-version` and `nvidia-COPYING` beside the exported binary. The agent includes a small HTTP-only build of libcurl. Rebuild with `--pull --no-cache` and reinstall for libcurl security updates.
+
+On DGX Spark with NVIDIA driver 580.196.07, the agent can read GPU counters directly from the driver. When the driver changes or shared readings are unavailable at startup, the agent tries NVIDIA’s management library. Memory and CPU use can then rise above the targets. [Check overhead](tests/hardware/protocol.md) again after upgrading drivers.
+
+1. In the dashboard choose **Add Spark**, enter a unique name and choose **Create pairing code**. Compare the fingerprint with the one from the Hub console.
+2. Run these commands from the checkout on the Spark. Replace the example address and `HEX` with the Hub’s address and fingerprint. Enter the one-use code at the prompt.
+
+```sh
+sudo sh deploy/agent/install.sh .build/linux-arm64/cendele
+sudo -u cendele /usr/local/bin/cendele agent pair --hub https://192.168.1.30:8443 --fingerprint HEX
+sudo systemctl enable --now cendele-agent
+```
+
+3. Open the Spark’s card and check its memory reading. Repeat with a different code for each Spark, including the machine running the Hub if you chose that location. Use the same trusted address on all three.
+
+Codes expire after ten minutes. Use **Cancel code** to withdraw an unused code. If pairing succeeded but the Spark lost its credential, stop the service with `sudo systemctl stop cendele-agent`. Choose **Replace credential** beside that name, repeat the pairing command and restart the service. The same card stays in place. Successful replacement disables the lost credential.
+
+## Find a model
+
+Each agent looks for vLLM on its own loopback port 8000. If a service uses a different local address, add it to `/etc/cendele/agent.json` on that Spark and restart the agent. For example, this also checks port 8100 locally.
+
+```json
+{"bindings":[{"ip":"127.0.0.1","port":8100}],"coordination_port":29501}
+```
+
+The agent can read permitted model names and counters. It never needs an inference password. If access is restricted, the dashboard keeps showing the Spark’s hardware.
+
+## Follow a slowdown
+
+Start with the model’s generation rate and request queue. If tokens slow down as the queue grows, tap that moment on the 15-minute chart or focus the chart and use the arrow keys to move one second at a time. Open a Spark by name to compare its GPU activity, available memory, memory stalls, power, temperatures and network traffic. The overview keeps your place when you return. Choose **Back to live** to see the newest readings.
+
+- **First token** estimates how long 95% of requests waited for the first output token. It needs a full minute of uninterrupted readings with at least 20 first tokens. A slow start can happen even when generation speed looks normal.
+- **KV cache** shows how full an inference engine’s cache is. Read it alongside available memory. The CPU and GPU share one memory pool on each Spark.
+- **Review match** shows uncertain workers. Confirm a group only if the listed machines serve that model together. The dashboard leaves uncertain contributions out of totals. Giving a model two names never doubles its speed.
+
+Each card shows the busiest network port. Expand **Memory history & network** to see every port. Ethernet and RDMA can share a physical link, so compare them separately.
+
+A gap means the reading is missing. A measured zero stays visible. A sensor goes stale after three seconds without a valid reading. A Spark goes offline after ten seconds of silence. A disconnected browser shows when it last reached the Hub.
+
+The Hub holds the latest 15 minutes in memory and clears the graphs on restart. Your sign-in settings, paired Sparks and saved decisions survive. A saved match needs fresh evidence before it applies.
+
+## Compare the two locations
+
+Use the [trial guide](tests/hardware/protocol.md) to compare the same inference workload with monitoring off and on. Run at least three pairs for each location and scenario. You can build the comparison tool separately on Linux from the repository root.
+
+```sh
+docker buildx build --target binary --build-arg ROLE=measure --output type=local,dest=.build/measure -f deploy/hub/Dockerfile .
+.build/measure/cendele measure compare --input trials.json --output report.json
+```
+
+The [input and report guide](docs/specification/measurement/comparison.md) explains the fields. Look for a repeated drop in tokens per second or a longer wait for the first token. Investigate either change even if memory, CPU and network use stay below target. An inconclusive result means the comparison needs more evidence. The tool reads your local file and never starts a workload or connects to a machine.
 
 ## Map
 
-- [What Cendelë does, part by part](docs/specification/README.md)
-- [Find a document for what you need](docs/README.md)
+- [How the Hub works](docs/specification/README.md)
+- [Build and verification](docs/agents/verify.md)
 - [The words Cendelë uses](GLOSSARY.md)
-- [Why it works the way it does](docs/adr/README.md)
+- [Design decisions](docs/adr/README.md)
