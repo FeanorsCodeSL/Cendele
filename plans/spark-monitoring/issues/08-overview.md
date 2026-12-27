@@ -1,6 +1,12 @@
 # T8 — Trace one slowdown from desktop or phone
 
-Status: Next
+Status: Doing
+
+Branch: t8-overview
+
+Worktree: .worktrees/t8-overview
+
+Session: spark-monitoring
 
 Compose the overview, hardware details, service indicators and membership review using the same Hub time axis. Preserve selected seconds across navigation, label gaps, expiry and offline states, and use accessible warnings. Verify aggregate coverage against the real T6 and T7 providers.
 
