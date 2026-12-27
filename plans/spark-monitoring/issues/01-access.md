@@ -35,3 +35,5 @@ Deliver an administrator from local setup to an authenticated empty dashboard, r
 ## Integration evidence
 
 Revision 5024a9f integrated at dbe3462. Gate 1 ran `python scripts/check.py all` with two native Blood tests on both target architectures, three HUB-01 cases on amd64 and emulated arm64, six HUB-02 cases on amd64 and zero findings from `python scripts/docs/check_knowledge_base.py`. Integration repeated HUB-01 and both local Chromium journeys via `python scripts/live.py all`. Evidence resides under `.artifacts/HUB-01/` and `.artifacts/HUB-02/`. In local Compose the non-root process served a verified login page with no effective Linux capabilities. The empty process read 10,080 KiB RSS after the first page load. This is a spot reading. Independent verification and physical host proof remain outstanding.
+
+[Integration proof and pending physical checks](../proof.md)

@@ -35,3 +35,5 @@ Render memory history and status from admitted observations. Expire by elapsed H
 ## Integration evidence
 
 After syncing hardware, python scripts/check.py passed LIVE-01, LIVE-02, HOST-01 and PAIR-01. The integrated b9e95c8 passed LIVE-01 again. The documentation check passed. The Chromium journey python scripts/live.py LIVE-02 confirmed a ten-second gap and separate browser recovery (.artifacts/LIVE-02/). Its controlled reporter now advances monotonically even after an early wake. The full wall-clock LIVE-01 journey is reserved for independent verification.
+
+[Integration proof and pending physical checks](../proof.md)

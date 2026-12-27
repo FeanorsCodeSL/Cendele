@@ -33,3 +33,5 @@ Infer worker relationships between registered peers, render separate candidate c
 ## Integration evidence
 
 After syncing inference, python scripts/check.py passed GROUP-01, RATE-01, PAIR-01, LIVE-01 and LIVE-02. The documentation check and the eight integrated GROUP-01 cases on 5bf8686 passed. python scripts/live.py GROUP-01 recorded three native agents on an isolated Docker network. .artifacts/GROUP-01/ shows inference, excluded ambiguous evidence, confirmation and invalidation on a model change. A cursor test verifies corrections to all three cards at the same second. Deployment comparisons on real hardware remain open.
+
+[Integration proof and pending physical checks](../proof.md)

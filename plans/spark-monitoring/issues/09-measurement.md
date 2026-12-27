@@ -33,3 +33,5 @@ Provide an operator-run comparison of both placements with matched inference tri
 ## Integration evidence
 
 `python scripts/check.py COST-01` passed 11 cases including regressions for contradictory execution order and missing TrueNAS host totals. `python scripts/live.py COST-01` exercised 74 synthetic records in 12 groups via the release CLI with networking disabled. `python scripts/check.py HUB-01` and `python scripts/check.py HUB-02` passed after adjusting the Ubuntu Hub allocator. A five-login probe saw 11,236 KiB retained and 43,404 KiB peak, above the 30 MiB peak target. The two-tab run recorded 12,404 KiB on the Hub with three local agents. See `.artifacts/measurement/login-runtime.json` and `local-tabs-adjusted.json`. The knowledge checker found zero issues in 72 files. The post-merge check at 079ddcc passed 11 cases. The physical comparison awaits authorization.
+
+[Integration proof and pending physical checks](../proof.md)

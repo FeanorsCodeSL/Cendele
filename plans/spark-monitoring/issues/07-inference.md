@@ -33,3 +33,5 @@ Show each service’s derived measurements and trends. Compute current rates, qu
 ## Integration evidence
 
 The worktree passed python scripts/check.py for RATE-01, FIND-01, LIVE-01 and LIVE-02, 19 Hub and 14 native agent Blood tests and the documentation check. The integrated 4e916c2 passed all five RATE-01 cases. python scripts/live.py RATE-01 exercised a controlled vLLM metrics endpoint and Chromium. .artifacts/RATE-01/ records 42 then 10 tokens/s, an insufficient count of 19, 150 ms for 20 first tokens and an unavailable rate after reset. Independent real model verification remains open.
+
+[Integration proof and pending physical checks](../proof.md)

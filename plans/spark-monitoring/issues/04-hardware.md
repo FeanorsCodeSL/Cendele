@@ -33,3 +33,5 @@ Add independent GPU, temperature, memory pressure and network collectors. Render
 ## Integration evidence
 
 On 921ad46, python scripts/check.py HOST-01 passed all four public cases after integration. The task branch passed the same checks, python scripts/docs/check_knowledge_base.py and python scripts/live.py HOST-01. See .artifacts/HOST-01/ for 39 local comparisons, including controlled sensor inputs. Physical GB10, NVML and RDMA checks remain open.
+
+[Integration proof and pending physical checks](../proof.md)

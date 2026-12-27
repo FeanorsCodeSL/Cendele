@@ -34,3 +34,5 @@ Compose the overview, hardware details, service indicators and membership review
 ## Integration evidence
 
 `python scripts/check.py` passed VIEW-01, GROUP-01, RATE-01, HOST-01 and LIVE-02. `python scripts/live.py` passed VIEW-01, PAIR-01, GROUP-01, RATE-01 and HOST-01 using local Docker and Chromium. Controlled reporters showed 9 tokens/s, 350 ms first-token p95, 6 queued, 87.5% cache, 18.75% memory stalls on Spark 2 and a gap on Spark 3 at 05:05:45 on both viewports. Browser loss and reconnection were visible. See `.artifacts/VIEW-01/`. Post-merge VIEW-01 passed four cases at 1c5a9c7. The documentation checker reported zero findings across 67 files. Physical compatibility remains unverified.
+
+[Integration proof and pending physical checks](../proof.md)
