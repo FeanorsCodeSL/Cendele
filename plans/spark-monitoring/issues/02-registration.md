@@ -1,6 +1,6 @@
 # T2 — Pair one real host and see its first reading
 
-Status: Doing
+Status: Integrated
 
 Branch: t2-registration
 
@@ -29,3 +29,7 @@ Implement Add Spark, the native service and its outbound registration. Show one 
 - `docs/specification/README.md`, `docs/specification/implementation.md` and `docs/REPO_NAVIGATION_MAP.md` for registration and `src/registration/**` including any owned files outside `src/`.
 - `docs/agents/verify.md` for PAIR-01.
 - `README.md` (agent installation, pairing and recovery), `GLOSSARY.md` (pairing code, agent identity).
+
+## Integration evidence
+
+Revision c006a44 integrated at f7b0190. Gate 1 ran `python scripts/check.py all` with 18 public checks, seven Hub and four agent Blood tests, plus a clean documentation check. The integrated checkout repeats `python scripts/check.py PAIR-01`. `python scripts/live.py PAIR-01` on local Linux amd64 used a trusted Chromium profile and three agent processes sharing the VM network and kernel. See `.artifacts/PAIR-01/evidence.json` and `roster.png`. A separate emulated ARM64 release binary (363,568 bytes) paired with an amd64 Hub and posted sequences 1 and 2. A 60-second spot check before adding other collectors measured 60 reports each, 12,620–12,648 KiB RSS and 0.017–0.050% of one core per agent, 10,784 KiB Hub steady and 43,244 KiB high-water including password verification. See `.artifacts/PAIR-01/local-sampling.json`. A disposable experiment replacing only the distro libcurl link with Ubuntu's patched HTTP-only static library reduced a local agent reading from 12,668 to 8,180 KiB RSS at the expense of executable size. This variant needs verification with all collectors and rebuilt releases for library updates. No native GB10 measurement or live deployment. Independent proof remains pending.
