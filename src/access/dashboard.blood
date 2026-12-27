@@ -1,0 +1,65 @@
+namespace access
+
+priv fn brand() -> str {
+    r#"<span class="brand"><svg aria-hidden="true" viewBox="0 0 32 34" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"><path d="M29 9.5 16 2 3 9.5v15L16 32l13-7.5M29 17 16 9.5 9.5 13.25v7.5L16 24.5Z"/><circle cx="16" cy="17" r="1" fill="currentColor"/></svg>Cendelë</span>"#
+}
+
+pub fn page(title: str, body: str) -> str {
+    let html = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><link rel="stylesheet" href="/assets/base.css"><title>"#
+    html.push("$title · Cendelë</title></head><body>$body</body></html>")
+    html
+}
+
+pub fn csrf_input(token: str) -> str {
+    "<input type=\"hidden\" name=\"csrf\" value=\"$token\">"
+}
+
+pub fn top_bar(csrf: str) -> str {
+    let html = r#"<header class="mast"><div class="wrap"><a href="/" aria-label="Cendelë overview">"#
+    html.push(brand())
+    html.push(r#"</a><form method="post" action="/logout">"#)
+    html.push(csrf_input(csrf))
+    html.push(r#"<button type="submit" class="quiet">Sign out <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 3H3v14h6m-2-7h11m-4-4 4 4-4 4"/></svg></button></form></div></header>"#)
+    html
+}
+
+priv fn login_page(status: i32, message: str) needs { Hub } {
+    if !Hub.issue_challenge() {
+        respond(503, "Sign-in unavailable.")
+        return
+    }
+    let csrf = field("csrf", 64)
+    let html = r#"<main class="auth"><section class="signin">"#
+    html.push(brand())
+    html.push(r#"<h1>Sign in to your Hub</h1><form action="/login" method="post">"#)
+    html.push(csrf_input(csrf))
+    html.push(r#"<label for="password">Administrator password</label><input id="password" type="password" name="password" required autofocus autocomplete="current-password">"#)
+    if !message.is_empty() {
+        html.push("<p role=\"alert\">$message</p>")
+    }
+    html.push(r#"<button type="submit">Sign in <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="1.8"><path d="M2 10h15m-6-6 6 6-6 6"/></svg></button></form></section></main>"#)
+    Hub.reply(status, "text/html; charset=utf-8", page("Sign in", html))
+}
+
+priv fn empty_cluster() -> str {
+    r#"<h1>Inference cluster</h1><section class="empty">
+    <svg aria-hidden="true" viewBox="0 0 320 158" fill="none" stroke-linejoin="round" stroke-width="1.6">
+    <defs><g id="spark"><path d="m-31 0 31-16 31 16v15L0 31l-31-16Z" fill='#222e40' stroke='#71839e'/>
+    <path d="M-31 0 0 16 31 0M0 16v15" stroke='#71839e'/><path d="m-24 10 5 2.5M8 19l17-9m-17 13 17-9" stroke='#8ba1bd' stroke-linecap="round"/></g></defs>
+    <path d="M160 53v45m0-45v13L58 89v10m102-33 102 23v10" stroke='#48d6bf' stroke-dasharray="4 4"/>
+    <use href='#spark' x="58" y="106"/><use href='#spark' x="160" y="106"/><use href='#spark' x="262" y="106"/>
+    <g stroke='#52e5cf' fill='#16383b'><path d="m160 6 24 13v26l-24 13-24-13V19Z"/><path d="m172 25-12-7-12 7v14l12 7 12-7m0-7-12-7-6 3.5v7l6 3.5Z" stroke-width="2.3"/></g></svg>
+    <h2>No Sparks connected</h2><p>Once a Spark pairs with this Hub, its readings will appear here.</p></section>"#
+}
+
+priv fn dashboard(csrf: str, warning: bool) needs { Hub } {
+    let html = top_bar(csrf)
+    html.push(r#"<main class="wrap" id="overview">"#)
+    if warning {
+        html.push(r#"<p role="alert">Certificate renewal failed. Check the Hub’s storage and issuer before the current certificate expires.</p>"#)
+    }
+    let panels = overview_panels(csrf)
+    if panels.is_empty() { html.push(empty_cluster()) } else { html.push(panels) }
+    html.push("</main>")
+    Hub.reply(200, "text/html; charset=utf-8", page("Overview", html))
+}

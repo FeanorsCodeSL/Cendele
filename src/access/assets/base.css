@@ -1,0 +1,83 @@
+:root {
+    color-scheme: dark;
+    --bg: #0c1016;
+    --panel: #161c26;
+    --border: #2a3241;
+    --text: #eef4fc;
+    --muted: #acbbd0;
+    --accent: #52e5cf;
+    --warn: #ffc067;
+    --latency: #b2a1ff;
+    font: 16px/1.5 system-ui, sans-serif;
+    color: var(--text);
+    background-color: var(--bg);
+}
+
+* { box-sizing: border-box }
+body, h1, h2, p, form { margin: 0 }
+h1, h2 { line-height: 1.25; letter-spacing: -.035em; font-weight: 630 }
+h1 { font-size: clamp(1.55rem, 3vw, 1.875rem) }
+h2 { font-size: 1.25rem }
+p { color: var(--muted) }
+a { color: var(--accent); text-underline-offset: .22em }
+svg { display: block }
+button, input {
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg);
+    color: inherit;
+    font: inherit;
+    padding: .65rem .85rem;
+    min-width: 0;
+}
+button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .65rem;
+    cursor: pointer;
+    background: var(--accent);
+    color: #0c2827;
+    border-color: transparent;
+    font-weight: 630;
+}
+button:hover { background: #7ef6df }
+button svg { width: 18px }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+[role="alert"] { color: var(--warn); margin-bottom: 1rem; font-size: .94rem }
+.wrap { width: min(1216px, 90%); margin: 0 auto }
+main.wrap { padding-block: 2.25rem 3.5rem }
+.mast { border-bottom: 1px solid var(--border) }
+.mast .wrap { display: flex; align-items: center; justify-content: space-between; min-height: 70px }
+.mast a { text-decoration: none }
+.brand { display: flex; align-items: center; gap: .75rem; font-size: 1.43rem; color: var(--text); font-weight: 700; letter-spacing: -.045em }
+.brand svg { width: 30px; color: var(--accent) }
+.quiet { color: var(--muted); font-size: .88rem; font-weight: 500; background: transparent; padding: .55rem .65rem }
+.quiet:hover { color: var(--text); background: var(--panel) }
+.auth {
+    display: grid;
+    place-items: center;
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: 1rem;
+    background: radial-gradient(ellipse at 50% 35%, #12232e, transparent 65%);
+}
+.signin, .empty {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 15px;
+}
+.signin { width: min(100%, 410px); padding: clamp(1.4rem, 5vw, 2.5rem); box-shadow: 0 24px 60px #06090f4d }
+.signin h1 { font-size: 1.44rem; margin-block: 2.3rem 1.5rem }
+.signin label { font-size: .9rem; color: var(--muted) }
+.signin input, .signin button { width: 100% }
+.signin input { margin-block: .6rem 1.5rem }
+.empty { display: grid; justify-items: center; margin-top: 1.5rem; padding: clamp(2rem, 9vw, 6rem) 1.5rem; text-align: center }
+.empty svg { width: min(100%, 300px); margin-bottom: 1.5rem }
+.empty p { max-width: 36ch; margin-top: .55rem }
+@media (max-width: 520px) {
+    .mast .wrap { min-height: 60px }
+    main.wrap { padding-block: 1.5rem }
+    .brand { gap: .5rem; font-size: 1.25rem }
+    .brand svg { width: 25px }
+}

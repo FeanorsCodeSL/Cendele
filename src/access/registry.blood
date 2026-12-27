@@ -1,0 +1,7 @@
+namespace access
+
+pub fn start_features() -> bool needs { Hub } { true }
+pub fn tick_features() needs { Hub } {}
+pub fn agent_request(_path: str) -> bool needs { Hub } { false }
+pub fn admin_request(_path: str, _csrf: str) -> bool needs { Hub } { false }
+pub fn overview_panels(_csrf: str) -> str needs { Hub } { "" }
