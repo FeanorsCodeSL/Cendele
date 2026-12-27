@@ -29,3 +29,11 @@ _Avoid_: offline (a machine whose agent has stopped reporting)
 **Offline**:
 The Hub has stopped receiving reports from a Spark’s agent for the configured interval.
 _Avoid_: powered off (the Hub cannot infer the cause)
+
+### Access
+
+**Issuer**
+The Hub’s private certificate authority. A browser trusts its public certificate and can recognize a renewed website certificate from the same Hub.
+
+**Session**
+The period after administrator sign-in during which the Hub accepts that browser’s protected requests.

@@ -1,0 +1,9 @@
+*
+!workspace.blood
+!src/
+!src/**
+!scripts/
+!scripts/build.py
+**/.blood/
+**/.build/
+**/__pycache__/

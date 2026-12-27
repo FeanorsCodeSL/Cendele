@@ -1,0 +1,54 @@
+namespace access
+
+pub fn renewal_due(expires: i64, now: i64) -> bool {
+    expires - now <= 30 * 86400
+}
+
+priv fn check_certificate() -> bool needs { Hub, std.sys.Stdio } {
+    if renewal_due(Hub.expires(), Hub.now()) && !Hub.renew() {
+        std.sys.Stdio.eprintln("Certificate renewal failed. Check the issuer and writable storage.")
+        return false
+    }
+    true
+}
+
+priv fn serve() -> bool needs { Hub, std.sys.Stdio } {
+    let certificate_ok = check_certificate()
+    let last_check = Hub.now()
+    if !start_features() || !Hub.start() {
+        std.sys.Stdio.eprintln("The Hub could not start. Check its features and HTTPS listener.")
+        return false
+    }
+    loop {
+        match Hub.next() {
+            1 => {
+                if Hub.now() >= Hub.expires() {
+                    respond(503, "Certificate expired.")
+                } else {
+                    route(!certificate_ok)
+                }
+            },
+            2 => {
+                if !Hub.reload() {
+                    std.sys.Stdio.eprintln("Refusing an invalid Hub certificate or changed identity.")
+                    return false
+                }
+                if Hub.now() - last_check >= 86400 || Hub.now() < last_check {
+                    certificate_ok = check_certificate()
+                    last_check = Hub.now()
+                } else if !renewal_due(Hub.expires(), Hub.now()) {
+                    certificate_ok = true
+                }
+                tick_features()
+            },
+            _ => { return false }
+        }
+    }
+}
+
+test "renew at the start of the final thirty days" {
+    let expiration: i64 = 90 * 86400
+    assert(!renewal_due(expiration, 60 * 86400 - 1))
+    assert(renewal_due(expiration, 60 * 86400))
+    assert(renewal_due(expiration, expiration))
+}

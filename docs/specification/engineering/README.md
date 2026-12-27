@@ -18,6 +18,10 @@ The repository's conventions, the documentation checker `scripts/docs/check_know
 
 Use `Cendelë` in text for people and `cendele` for command names.
 
+[The build script](../../../scripts/build.py) stages one role at a time in a temporary pinned Blood workspace. A feature manifest at `src/<area>/feature.json` declares role keys, each with optional `requires` (area names), `files` (paths relative to that area), `link` (FFI arrays) and `hooks` (Blood statements keyed by registry function). Staging resolves dependencies in stable name order and rejects missing prerequisites and duplicate files. Assets from each area share a flat name space. Production and deterministic test images differ at the compile-time `CENDELE_TESTING` flag.
+
+Use `python scripts/check.py ID` and `python scripts/live.py ID` with a story ID or `all`. [The harness](../../../scripts/harness.py) reads fourth-level story headings from product contracts. Put `STORY:ID` strings in the matching `tests/cases/ID.py` and `tests/live/ID.py`. The [playbook](../../agents/verify.md) lists prerequisites and artifacts.
+
 ## Architectural decisions
 
 No decision record governs this capability.

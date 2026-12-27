@@ -1,0 +1,5 @@
+# Keep a local issuer and one administrator
+
+A private Hub can move between an appliance and a monitored computer. Requiring a reverse proxy would add another service, and pinning a short-lived website certificate would require changing trust on every device at renewal. Keep a private issuer in the protected Hub volume and rotate the serving certificate beneath it. Use OpenSSL and libevent for HTTPS because Blood's bundled TLS carries a production warning. Blood owns request policy and rendering. One administrator and bounded SQLite session verifiers allow sign-out and restart recovery without a separate identity service. The operator must protect the issuer key and explicitly trust its public certificate.
+
+Governs [Access](../specification/access/README.md), [Hub trust and sessions](../specification/access/hub.md), [renewal](../../src/access/trust.blood), [sessions](../../src/access/session.blood), [the native issuer](../../src/access/native/trust.c) and [the Hub container](../../deploy/hub/compose.yaml).

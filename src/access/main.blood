@@ -1,0 +1,59 @@
+namespace access
+
+pub extern service Hub {
+    fn initialize(name: [u8]) -> bool = "hub_initialize"
+    fn open() -> bool = "hub_open"
+    fn renew() -> bool = "hub_renew"
+    fn renewal_failed() -> bool = "hub_renewal_failed"
+    fn start() -> bool = "hub_start"
+    fn next() -> i32 = "hub_next"
+    fn now() -> i64 = "hub_now"
+    fn expires() -> i64 = "hub_expires"
+    fn reload() -> bool = "hub_reload"
+    fn read(key: [u8], mut out: [u8]) -> u64 = "hub_read"
+    fn reply(status: i32, media: [u8], body: [u8]) = "hub_reply"
+    fn asset(file: [u8]) -> bool = "hub_asset"
+    fn header(name: [u8], value: [u8]) = "hub_header"
+    fn valid_session() -> bool = "hub_valid_session"
+    fn form() -> bool = "hub_form"
+    fn forged(login: bool) -> bool = "hub_forged"
+    fn issue_challenge() -> bool = "hub_issue_challenge"
+    fn create_session(lifetime: i64, capacity: i32) -> bool = "hub_create_session"
+    fn revoke_session() -> bool = "hub_revoke_session"
+    fn attempts(operation: [u8], since: i64) -> i32 = "hub_attempts"
+    fn record(operation: [u8], success: bool) -> bool = "hub_record"
+    fn verify() -> i32 = "hub_verify"
+}
+
+pub fn field(key: str, capacity: u64) -> str needs { Hub } {
+    let buf = Vec.filled<u8>(capacity, 0)
+    let size = Hub.read(key, mut buf)
+    if size > capacity { return "" }
+    std.text.from_utf8_slice(buf[0..size]) ?? ""
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Hub } {
+        let args = std.os.args()
+        if args.len() == 4 && args[0] == "hub" && args[1] == "init" && args[2] == "--name" {
+            if Hub.initialize(args[3]) { return 0 }
+            std.sys.Stdio.eprintln("Initialization failed. Check the name, password and empty writable /data volume.")
+            return 1
+        }
+        if args.len() != 2 || args[0] != "hub" || (args[1] != "serve" && args[1] != "renew") {
+            std.sys.Stdio.eprintln("Usage: cendele hub init --name HOST | hub renew | hub serve")
+            return 2
+        }
+        if !Hub.open() {
+            std.sys.Stdio.eprintln("Invalid Hub state. Check /data ownership, credentials and certificate files.")
+            return 1
+        }
+        if args[1] == "renew" {
+            if Hub.renew() { return 0 }
+            std.sys.Stdio.eprintln("Certificate renewal failed.")
+            return 1
+        }
+        if !serve() { return 1 }
+        0
+    }
+}

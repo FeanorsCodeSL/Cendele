@@ -10,6 +10,7 @@ This repository has no journeys.
 
 | Capability | Owns |
 |---|---|
+| [Access](access/README.md) | Private Hub setup, trust, sign-in and the protected overview |
 | [Engineering](engineering/README.md) | The conventions and the rules to read for each kind of change |
 
 ## Maps
