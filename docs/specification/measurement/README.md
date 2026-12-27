@@ -1,31 +1,54 @@
 # Measurement
 [System specification](../README.md)
 
+Offline comparison of operator-collected monitoring overhead trials across Hub placements; read this capability when changing the comparison CLI, validation or target rules, or the physical-hardware trial procedure. Terms are in the [glossary](../../../GLOSSARY.md); the decisions that govern this capability are listed under `Architectural decisions`.
+
 ## What it owns
 
-The offline comparison of operator-collected aggregate trials from both Hub placements, including the measurements needed to interpret the difference.
+The standalone offline comparison CLI (`cendele measure compare`) under `src/measurement/**` — including trial record validation, per-role resource rate calculation, agent and empty-Hub target checks, paired off/on grouping, and JSON report generation — together with the authorized physical-hardware collection procedure in [tests/hardware/protocol.md](../../../tests/hardware/protocol.md).
 
 ## How it behaves
 
-Compare paired observations with monitoring off and on. Group comparable repetitions, retain target misses, and distinguish incomplete evidence from measured zero. The [operator protocol](../../../tests/hardware/protocol.md) defines the collection procedure.
+- Validates a local JSON array of `1`–`512` trial records against structural and numeric bounds before writing a pretty-printed report exclusively to a new path ([CLI and input validation](comparison.md#cli-and-input-validation)).
+- Assesses each trial's elapsed duration, sample counts, missed observations, inference counts, and role scopes, keeping missing readings distinct from measured zero ([Trial assessment and resource targets](comparison.md#trial-assessment-and-resource-targets)).
+- Computes per-scope CPU, receive, transmit, and wire rates and records strict agent and empty-Hub target misses without invalidating comparable trials or suppressing inference deltas ([Trial assessment and resource targets](comparison.md#trial-assessment-and-resource-targets)).
+- Groups repetitions by placement and scenario, pairs alternating baseline and monitored halves, requires at least three matched pairs plus a matching empty-Hub trial, and marks incomplete, contradictory, or inconsistent comparisons inconclusive ([Grouping and comparison](comparison.md#grouping-and-comparison)).
+- Collects authorized physical-hardware trials outside the Hub volume and repository according to the [trial protocol](../../../tests/hardware/protocol.md), keeping local rehearsals separate from hardware claims.
 
 ## Where to change it
 
-Change the command in `src/measurement/main.blood` and comparison rules in `src/measurement/report.blood`. Keep the [format](comparison.md) and [protocol](../../../tests/hardware/protocol.md) consistent.
+| Change | Start in |
+|---|---|
+| `measure` role package manifest and entry point | `src/measurement/package.blood` |
+| CLI argument parsing, 4 MiB input read limit, exit codes, and exclusive `0600` report write | `src/measurement/main.blood` |
+| Input `Trial` and `Cost` schemas and exit-`2` hard validation rules | `src/measurement/records.blood` |
+| Trial assessment reasons, scope completeness rules, rate formulas, and target limits | `src/measurement/resources.blood` |
+| `Report`, `Group`, `Pair`, and `Spread` schemas, pairing, alternation, repetition checks, and empty-Hub checks | `src/measurement/report.blood` |
+| Physical-hardware collection, counter sampling, and close-out procedure | `tests/hardware/protocol.md` |
 
 ## Source and verification
 
-[Source](../../../src/measurement/package.blood) · [Product contract](stories/comparison.md) · [Verification playbook](../../agents/verify.md)
+| Behavior | Implementation | Tests |
+|---|---|---|
+| [Compare trial records](comparison.md) | `src/measurement/package.blood`, `src/measurement/main.blood`, `src/measurement/records.blood`, `src/measurement/resources.blood`, `src/measurement/report.blood` | `tests/blood/measurement/measure/report_tests.blood`, `tests/cases/COST-01.py`, `tests/live/COST-01.py`, `tests/support/measurement.py` |
+| [Paired monitoring trials](../../../tests/hardware/protocol.md) | `tests/hardware/protocol.md` | `tests/live/COST-01.py` (offline CLI rehearsal only; physical trials require operator authorization) |
 
 ## Outcomes to preserve
 
-An inconclusive result explains what prevented comparison. Neither a favorable resource number nor a local rehearsal establishes the effect on real inference.
+| Outcome | How to check it | Proving test |
+|---|---|---|
+| Paired inference deltas keep the monitored-minus-baseline sign regardless of run order and expose min, max, and mean spreads | Compare alternating off/on and on/off pairs and inspect pair indices, deltas, and group spreads | `tests/cases/COST-01.py::Comparison.test_paired_differences_keep_their_sign_when_monitoring_runs_first`, `tests/blood/measurement/measure/report_tests.blood` (`run order leaves the sign of the measured change intact`) |
+| Strict agent and empty-Hub target misses are flagged per scope while matched status and inference deltas stay intact | Supply boundary readings (`10` MiB, `0.5%`, `5` KiB/s for agent; `30` MiB for empty Hub) and check per-scope misses, `status == "matched"`, and inference delta means | `tests/cases/COST-01.py::Comparison.test_each_strict_limit_preserves_inference_and_other_resource_scopes`, `tests/blood/measurement/measure/report_tests.blood` (`equal target values miss while a missing direction prevents a traffic verdict`) |
+| Unknown measurements stay distinct from measured zero and mark the group inconclusive | Compare `null` network and CPU readings against explicit `0` readings on another agent | `tests/cases/COST-01.py::Comparison.test_unknown_direction_and_cpu_time_remain_distinct_from_zero`, `tests/blood/measurement/measure/report_tests.blood` (`equal target values miss while a missing direction prevents a traffic verdict`) |
+| Unmatched placements or scenarios, missing halves, changed conditions or scopes, duplicate halves, non-alternating or contradictory order, insufficient requests, missing host/role scopes, or fewer than three matched pairs mark the group inconclusive with reasons | Run incomplete, swapped, duplicate, unpooled, or changed-condition trials and inspect `status`, `matched`, deltas, and `reasons` | `tests/cases/COST-01.py::Comparison.test_missing_and_changed_halves_do_not_create_deltas`, `tests/cases/COST-01.py::Comparison.test_unmatched_conditions_are_never_pooled_across_placements_or_scenarios`, `tests/cases/COST-01.py::Comparison.test_order_must_alternate_even_when_each_pair_has_both_halves`, `tests/cases/COST-01.py::Comparison.test_repetitions_with_changed_conditions_cannot_form_one_comparison`, `tests/cases/COST-01.py::Comparison.test_insufficient_requests_and_incomplete_resource_scopes`, `tests/cases/COST-01.py::Comparison.test_pair_labels_cannot_contradict_the_recorded_execution_order`, `tests/cases/COST-01.py::Comparison.test_truenas_cost_is_required_in_both_halves_even_with_three_complete_sparks`, `tests/blood/measurement/measure/report_tests.blood` (`a repeated pair with different hosts cannot contribute to the range`, `an extra baseline cannot inflate the matched count`) |
+| Malformed input, invalid CLI flags, or an existing output path fails without modifying input or publishing a report | Run the CLI with truncated JSON, non-array JSON, negative counters, incomplete arguments, or an existing output path | `tests/cases/COST-01.py::Comparison.test_bad_input_and_command_refuse_to_publish_a_report` |
+| Offline rehearsal exercises both placements, all six scenarios, and `null` idle latency without claiming physical hardware impact | Run the release CLI with networking disabled across 74 synthetic trials and verify all 12 groups and rehearsal metadata | `tests/live/COST-01.py::check`, `tests/live/COST-01.py::main` |
 
 ## Surface
 
-| Entry | Result |
-|---|---|
-| `cendele measure compare --input TRIALS --output REPORT` | Read a local aggregate file and produce a human-readable report. The command has no deployment or workload controls. |
+| Entry point | Authorization | Side effects | Response |
+|---|---|---|---|
+| `cendele measure compare --input TRIALS --output REPORT` | None; offline local CLI with no network, Hub, or credential access | Reads regular file `TRIALS` (at most 4 MiB) without modifying it; creates `REPORT` exclusively (`.CreateNew`, mode `0600`) and refuses to overwrite an existing path | Writes pretty-printed JSON `Report` to `REPORT`; empty stdout; diagnostic line on stderr on failure; exit `0` on success, `1` on read/size/write I/O error, `2` on usage, JSON decode, trial count, or validation error |
 
 ## Architectural decisions
 
@@ -33,5 +56,4 @@ An inconclusive result explains what prevented comparison. Neither a favorable r
 
 ## Topics
 
-- [Compare trial records](comparison.md)
-- [Product contract](stories/comparison.md)
+- [Compare trial records](comparison.md): CLI arguments, input validation, resource rate formulas, target limits, pairing, and output report schema.

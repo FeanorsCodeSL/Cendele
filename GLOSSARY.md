@@ -32,71 +32,106 @@ _Avoid_: powered off (the Hub cannot infer the cause)
 
 ### Access
 
-**Issuer**
-The Hub’s private certificate authority. A browser trusts its public certificate and can recognize a renewed website certificate from the same Hub.
+**Issuer**:
+The Hub’s private certificate authority. A browser or agent trusts its public certificate and recognizes a renewed serving certificate from the same Hub.
+_Avoid_: serving certificate (the short-lived leaf certificate that rotates under the issuer)
 
-**Session**
-The period after administrator sign-in during which the Hub accepts that browser’s protected requests.
+**Session**:
+The authenticated period after administrator sign-in during which the Hub accepts that browser’s protected requests until sign-out, twelve-hour expiry, or eviction when a new sign-in exceeds the Hub’s 32-session capacity.
+_Avoid_: agent session (the separate reporting session opened by a paired Spark agent)
 
 ### Registration
 
-**Pairing code**
-A one-use secret that authorizes one Spark to receive its own credential.
+**Pairing code**:
+A one-use secret valid for ten minutes that authorizes one Spark to receive its own permanent identity and bearer credential.
+_Avoid_: token (the permanent bearer credential issued after pairing)
 
-**Agent identity**
+**Agent identity**:
 The Hub’s permanent identifier for a Spark. Replacing a lost credential keeps this identifier.
+_Avoid_: IP address (a network address can change or match the Hub host)
 
 ### Hardware
 
-**Unified memory**
-The shared physical memory used by the Spark’s CPU and GPU.
+**Unified memory**:
+The single physical memory pool shared by a Spark’s CPU and GPU, reported once rather than split into host RAM and GPU memory.
+_Avoid_: VRAM (dedicated GPU memory separate from system RAM)
 
-**Memory pressure**
-The percentage of time that work stalled while waiting for memory over the observed interval.
+**Memory pressure**:
+The percentage of time over the observed ten-second interval during which at least one task stalled waiting for memory.
+_Avoid_: memory usage (allocated bytes rather than stall time)
 
 ### History
 
-**Observation slot**
-One second on the Hub timeline. A Spark can have one current point or a gap at that second.
+**Observation slot**:
+One second on the Hub’s monotonic timeline. Each Spark holds at most one visible point or a gap at that second.
+_Avoid_: tick (an agent’s local monotonic sample counter)
 
-**Awaiting data**
-A registered Spark has yet to send a valid report to this Hub process.
+**Awaiting data**:
+The state of a registered Spark that has not yet sent an admitted report to the current Hub process.
+_Avoid_: offline (a Spark that stopped reporting after earlier contact)
 
 ### Discovery
 
-**Serving endpoint**
-A local address and port at which an inference service answers requests.
+**Serving endpoint**:
+A canonical local IP address and port at which an inference service answers requests on a Spark.
+_Avoid_: model (the workload served at the endpoint)
 
-**Alias**
-Another visible name for the same served model.
+**Alias**:
+An additional safe display name advertised for the same served model at a serving endpoint.
+_Avoid_: service (an independent endpoint or deployment)
 
-**Service generation**
-One observed run of a service at an endpoint. Its counters share a continuous identity.
+**Service generation**:
+One continuous observed run of a serving endpoint whose engine counters share a single identity until a restart, reset, model change, or missed tick rotates it.
+_Avoid_: session (the agent-to-Hub reporting generation or browser login)
 
 ### Inference
 
-**Time to first token**
-Elapsed time from a request to the first generated token. The dashboard estimates the 95th percentile over one minute.
+**Time to first token**:
+Elapsed time from a request to its first generated token. The dashboard estimates the 95th percentile over one uninterrupted minute when at least 20 first tokens arrive within bounded latency intervals.
+_Avoid_: latency (ambiguous with total request duration or network round-trip time)
 
-**Generation rate**
-Number of new output tokens generated each second.
+**Generation rate**:
+Number of new output tokens generated each second by an engine or eligible service.
+_Avoid_: throughput (ambiguous with request rate or network bandwidth)
 
-**KV cache**
-Memory an inference engine reserves to reuse attention keys and values. The dashboard shows how much of that space is in use.
+**KV cache**:
+Memory an inference engine reserves to reuse attention keys and values, shown as the percentage in use.
+_Avoid_: RAM (unified host memory shared by CPU and GPU)
 
 ### Membership
 
-**Inferred match**
-A group of Sparks that supplied consistent evidence of running a model together.
+**Serving Spark**:
+A registered Spark running an available inference serving endpoint that can coordinate with worker Sparks.
+_Avoid_: head (internal code identifier; write Serving Spark in text for people)
 
-**Confirmed match**
-A proposed group that the administrator accepted for a specific deployment and worker set.
+**Inferred match**:
+A group of a Serving Spark and one or more workers backed by unique fresh address ownership, reversed coordination socket tuples, and three consecutive matching observations.
+_Avoid_: confirmed match (accepted manually by the administrator)
+
+**Confirmed match**:
+An uncertain worker match that the administrator accepted for a specific Serving Spark, endpoint, service generation, primary model, evidence digest, and worker set.
+_Avoid_: permanent group (a confirmation invalidates when the deployment or evidence changes)
+
+**Dismissed match**:
+An uncertain worker match that the administrator chose to keep separate as an eligible deployment until the evidence, participants, model, or service generation changes.
+_Avoid_: ignored service (a dismissed deployment remains eligible for totals)
 
 ### Overview
 
-**Selected second**
-The moment shared by the overview and Spark details until the operator returns to live readings or the moment expires.
+**Selected second**:
+The Hub observation slot shared by the overview and Spark detail pages until the administrator returns to live readings or the slot leaves the retained window.
+_Avoid_: selected tick (an agent-side source counter, not a Hub observation slot)
 
 ### Measurement
 
-A **matched pair** is a baseline trial with monitoring off and its equivalent with monitoring on. A **placement** identifies the host that runs the Hub. A **rehearsal** uses controlled inputs to exercise reporting without measuring physical inference.
+**Matched pair**:
+A baseline trial with monitoring off and its equivalent trial with monitoring on under the same controlled conditions, paired in execution order to measure monitoring overhead.
+_Avoid_: run (one half of a pair or a single trial)
+
+**Placement**:
+The host role where the Hub container runs during a comparison, either TrueNAS or one of the monitored Sparks.
+_Avoid_: cluster (the three Sparks observed together)
+
+**Rehearsal**:
+An offline comparison over synthetic trial records that exercises the comparison CLI and report checks without measuring physical inference or establishing hardware performance.
+_Avoid_: benchmark (authorized physical-hardware measurements)

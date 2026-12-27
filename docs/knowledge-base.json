@@ -1,9 +1,9 @@
 {
   "checker_version": "1.0.0",
   "user_facing": true,
-  "source_areas": ["src/*"],
+  "source_areas": ["src/*", "deploy/*", "scripts/*.py"],
   "test_roots": ["tests"],
-  "story_citation_patterns": ["STORY:([A-Z]+-[0-9]{2})"],
+  "story_citation_patterns": ["STORY:([A-Z]+-[0-9]{2})", "test \"([A-Z]+-[0-9]{2})\\b"],
   "external_state": [],
   "history_homes": ["docs/adr/**", "CHANGELOG.md", "plans/**"],
   "excluded": [],

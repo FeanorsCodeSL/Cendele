@@ -1,20 +1,52 @@
 # Observation window and contact state
 [History](README.md) · [System specification](../README.md)
 
-The [retention decision](../../adr/0003-receipt-time-window.md) governs this extension to [report admission](../registration/pairing.md#observation-admission).
+This topic owns volatile Hub history initialization, monotonic receipt-time anchoring, 900-second retention and eviction, the fixed boot `wall_epoch`, Hub read helpers, and same-slot membership revision; read it when changing `src/history/window.blood` or `src/history/native/history.c`. Report admission precedes this pipeline in [Observation reporting and admission](../registration/reporting.md).
 
-## Assign a report
+## Startup and volatile storage
 
-1. Anchor a source tick to the Hub’s monotonic receipt slot. Use tick offsets for a continuous source with up to one second of jitter. Re-anchor after reconnect or a larger drift. Preserve gaps and prefer the newest valid observation on a collision.
-2. Keep slots from the current Hub second minus 899 through the current second. Hold future points until their time arrives. Evict by elapsed time even without a browser. At startup bind the Hub slot to the wall second once. For the entire boot, derive each label from that fixed offset. The snapshot’s `wall` is the Unix second assigned to `now`. Reading both clocks anew on each request can shift the same point by one second across views. Clock corrections during a run do not retime history. Certificates and sessions still use the system clock.
-3. Derive statistics in source order. The `derive_history` extension runs on admission and `project_history` runs for a snapshot. `history_source` exposes the preceding observations needed for a one-minute counter difference. `history_point` resolves a specific retained second. The `history_eligible` extension supplies eligible deployment identities.
+1. `start_history` in `src/history/window.blood` runs on the Hub `start_features` hook (`src/history/feature.json`), generates a 32-character lowercase hex `boot` identifier via `random_hex(32)`, and calls `Hub.history_start(boot)`.
+2. `hub_history_start` in `src/history/native/history.c` validates the 32-byte boot string, opens an in-memory SQLite database (`:memory:`) with `PRAGMA temp_store=MEMORY;`, and binds `wall_epoch = hub_now() - (int64_t)(hub_history_clock(NULL, 0) / 1000)` once for the entire Hub process.
+3. `hub_history_start` creates five volatile tables: `contact(id, anchor)` for per-agent `Timeline` state, `source(id, slot, observation)` for raw admitted `Observation` payloads, `pending(id, slot, ms, keys, point)` for newly admitted points awaiting promotion, `points(revision, id, slot, point)` with `UNIQUE(id, slot)` for visible slots, and `seen(id, name, slot, ms)` with `PRIMARY KEY(id, name)` for sensor freshness. Because all five tables live in process memory, restarting the Hub discards history while durable registrations in `/data/hub.db` survive.
+4. `hub_history_clock` reads `CLOCK_MONOTONIC` in milliseconds in release builds and aborts if `clock_gettime` fails. In test builds compiled with `CENDELE_TESTING`, it checks `/tmp/cendele-history-ms` first and otherwise accepts a `history_ms=<u64>` query parameter (up to `9,007,199,254,740,991`) when `CENDELE_TEST_TIME` is set, latching the injected value and falling back to `hub_now() * 1000`.
+5. `hub_history_wall(slot)` computes `wall_epoch + (int64_t)slot` so every monotonic slot keeps one wall-second label for the lifetime of the Hub boot regardless of later system-clock adjustments. Certificate and session lifetimes still use the system clock in [Hub trust and sessions](../access/hub.md).
 
-## Read the window
+## Admission and receipt-time anchoring
 
-1. `GET /api/v1/snapshot` supplies `boot`, `now`, `wall`, `oldest`, `cursor`, `reset` and `agents`. Use the returned opaque cursor for the next update. An invalid or expired cursor or a different boot requests replacement of the browser cache. When a full response exceeds the page budget, follow the cursor while `more` is true. The [HTTPS adapter](../../../src/access/native/https.c) limits outstanding snapshot payloads to 16 MiB across viewers. It rejects excess with 503 and releases the reservation on send or disconnect.
-2. Each agent carries its ID, name, latest observation, status, contact age in milliseconds, per-series freshness and an ordered point list. Each point includes the slot, receipt time in milliseconds and observation. The browser looks up the exact slot with `window.cendele.history.point(id, slot)`. An absent point stays blank.
-3. A Spark awaits its first report. Every valid report counts as contact. A missing measurement leaves an immediate gap and becomes stale at 3,000 ms since its last valid receipt. An unseen sensor is unavailable. At 10,000 ms without a report the Spark is offline. A disconnected browser preserves the last update time and marks the connection lost independently.
+1. Registration invokes the `report_admitted(id, observation)` hook (`src/history/feature.json`), which calls `record_history(id, observation)` in `src/history/window.blood`.
+2. `record_history` reads receipt time `ms = Hub.history_clock(field("query", 2048))`, runs `advance_history(ms)`, and decodes `Observation` from `observation` (returning without mutation if decoding fails).
+3. `record_history` invokes `derive_history(id, sample, ms, mut fields)` before anchoring or inserting the new observation so derived capabilities inspect the preceding `history_source(id)` buffer and append extra top-level JSON members (such as `inference` and `membership`) onto `fields`.
+4. `anchor_time(contact(id), sample.generation, sample.tick, ms)` assigns the anchored millisecond timestamp: when `sample.generation == previous.generation`, `sample.tick == previous.tick + 1`, and `|ms - (previous.anchor_ms + 1000)| <= 1000`, it returns `previous.anchor_ms + 1000`; on any new generation, non-consecutive tick, or drift larger than 1,000 ms, it re-anchors directly to receipt time `ms`. The assigned slot is `anchored / 1000`.
+5. `record_history` encodes `Timeline { generation, tick, anchor_ms: anchored, contact_ms: ms }` and computes `keys = std.json.encode(measured_keys(sample))` before modifying `sample`.
+6. `record_history` clears `engine.buckets` on every engine of every service in `sample`, encodes the stripped `plotted` observation, and formats the point JSON as `{"slot":<slot>,"receipt_ms":<ms>,"observation":<plotted><fields>}`.
+7. `record_history` updates Registration's temp `live` table via `Hub.assign_latest_slot(id, slot)`, calls `Hub.history_add(id, timeline, slot, ms, keys, point, observation)` to upsert `contact` and `pending`, append the unstripped `observation` to `source`, and trim `source` for `id` to the 60 most recent rows (`rowid` order), and runs `advance_history(ms)` again.
 
-The `contact_lapsed(id)` hook suppresses an old service identity on initial page render when the next report is missing. A snapshot provides its contact age to the browser.
+## Retention, promotion, and eviction
 
-When peer evidence completes a group in the same slot, `history_revise` replaces its membership on existing points for that slot. A visible change receives a new cursor revision. Pending points remain hidden until their slot. Neither path advances contact age or rewrites measurements.
+1. `oldest_slot(now)` returns `0` when `now < 899` and `now - 899` otherwise, defining the inclusive 900-second window `[oldest_slot(now), now]`.
+2. `advance_history(ms)` computes `now = ms / 1000` and `oldest = oldest_slot(now)` and runs on every 1-second Hub timer tick (`tick_features`), twice inside `record_history`, on `history_snapshot`, and on `history_reading`, so eviction proceeds by elapsed monotonic time even with zero connected viewers.
+3. `Hub.history_advance(now, oldest)` promotes every `pending` row with `slot <= now` into `points` using `INSERT OR REPLACE` (replacing same-slot collisions with the newest valid observation and allocating a fresh `revision`), upserts each promoted row's `keys` into `seen`, deletes promoted rows from `pending`, and deletes expired rows with `slot < oldest` from `points`, `source`, and `seen`. A report anchored to a future slot (`slot > now`) remains hidden in `pending` until `now >= slot`.
+4. `Hub.expire_latest(oldest)` (`src/registration/native/hub_registration.c`) clears `live.latest` and `live.latest_slot` to `NULL` for agents with `latest_slot < oldest` whenever `oldest` advances, preserving session generation and replay sequence tracking.
+
+## Shared Hub reads and membership revision
+
+1. `history_now_ms()` returns `Hub.history_clock("")` for Hub capabilities that evaluate elapsed monotonic time.
+2. `history_source(id)` decodes the up to 60 retained raw `Observation` payloads (with `engine.buckets` intact) in arrival `rowid` order for one-minute counter and histogram derivations.
+3. `history_point(id, slot)` checks `oldest_slot(now) <= slot <= now` against `history_now_ms() / 1000` and returns the stored point JSON from `points` or `"null"` when absent or outside the window. The `history_eligible` hook is owned by [Worker corroboration and matching](../membership/matching.md), not History.
+4. `history_revise(id, slot, member, json)` returns immediately unless `member == "membership"` and `json` is non-empty. It calls `Hub.history_revise(id, slot, "$.membership", json)`, which executes two updates in `src/history/native/history.c`: updating `pending` in place where `(id, slot)` matches and `$.membership` already exists with a different value (keeping future points hidden), and executing `INSERT OR REPLACE INTO points` for matching visible rows whose existing `$.membership` value differs (allocating a new `revision` for cursor polls). Neither update modifies `contact`, `seen`, `source`, `receipt_ms`, or `observation`.
+
+## Limits
+
+- Boot identifier length: 32 lowercase hex characters (`src/history/window.blood`, `src/history/native/history.c`).
+- Window length: at most 900 one-second slots (`[oldest_slot(now), now]`, clamping `oldest_slot(now)` to `0` when `now < 899`).
+- Receipt-time anchoring jitter bound: `±1,000 ms` around `previous.anchor_ms + 1000` for consecutive ticks (`tick == previous.tick + 1`) within the same `generation`; any non-consecutive tick, new generation, or larger drift re-anchors to `ms`.
+- Raw `source` retention: at most 60 rows per agent (`OFFSET 59` in `src/history/native/history.c`), also evicted when `slot < oldest`.
+- Pending slot capacity: `pending` uses `id TEXT PRIMARY KEY` with `INSERT OR REPLACE` (`src/history/native/history.c`), so a second report for the same agent arriving before a held future `slot = now + 1` point promotes overwrites that held pending row.
+- Internal `history_read` buffer cap: see [Snapshot pagination and browser cache](snapshot.md#limits) (`src/history/window.blood` allocates from a 1,024-byte initial buffer).
+- Report query buffer for test clock injection: 2,048 bytes (`src/history/window.blood`, `src/history/native/history.c`), with injected `history_ms` capped at `9,007,199,254,740,991` (`2^53 - 1`).
+- Revision target restriction: `history_revise` accepts only `member == "membership"` and mutates only an existing `$.membership` JSON path.
+
+## Decisions
+
+- [Keep one volatile window anchored to Hub receipt time](../../adr/0003-receipt-time-window.md)
+- [Bind one wall-clock epoch per boot and bound snapshot memory](../../adr/0500-fixed-wall-epoch-and-snapshot-bounds.md)

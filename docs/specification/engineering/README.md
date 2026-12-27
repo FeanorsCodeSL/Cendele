@@ -1,11 +1,11 @@
 # Engineering
 [System specification](../README.md)
 
-How to change this repository: the rules to read for each kind of change, when the change is done, and the conventions the code follows. Terms are in the [glossary](../../../GLOSSARY.md).
+How to change this repository: the rules to read for each kind of change, when the change is done, the conventions the code follows, and the [architectural decisions](#architectural-decisions) that govern the toolchain and build. Terms are in the [glossary](../../../GLOSSARY.md).
 
 ## What it owns
 
-The repository's conventions, the documentation checker `scripts/docs/check_knowledge_base.py` and its configuration `docs/knowledge-base.json`.
+The repository's conventions, workspace and Docker ignore configuration (`workspace.blood`, `.dockerignore`), single-role build and verification scripts (`scripts/*.py`), test support harnesses and Blood unit test layout (`tests/support/**`, `tests/blood/**`), and the documentation checker (`scripts/docs/check_knowledge_base.py`) with its configuration (`docs/knowledge-base.json`).
 
 ## Your change
 
@@ -19,12 +19,13 @@ The repository's conventions, the documentation checker `scripts/docs/check_know
 
 Use `Cendelë` in text for people and `cendele` for command names.
 
-[The build script](../../../scripts/build.py) stages one role at a time in a temporary pinned Blood workspace. A feature manifest at `src/<area>/feature.json` declares role keys, each with optional `requires` (area names), `files` (paths relative to that area), `link` (FFI arrays) `extern` (a local `.ffi` file of additional operations on the role’s native service), `shared` (schema files compiled in both role namespaces) and `hooks` (Blood statements keyed by registry function). Staging resolves dependencies in stable name order and rejects missing prerequisites and duplicate files. Assets from each area share a flat name space. Production and deterministic test images differ at the compile-time `CENDELE_TESTING` flag.
+[The build script](../../../scripts/build.py) stages one role at a time (`hub` → `access`, `agent` → `registration`, `measure` → `measurement`) in a temporary pinned Blood workspace copied from `workspace.blood` and `src/<base>`. A feature manifest at `src/<area>/feature.json` declares role keys, each with optional `requires` (area names), `files` (paths relative to that area), `link` (FFI arrays: `symbols`, `libs`, `c_sources`, `c_flags`, `include_dirs`), `extern` (a local `.ffi` file of additional operations spliced into `pub extern service Hub` or `Agent` in `main.blood`) and `hooks` (Blood statements keyed by `registry.blood` function name). The `shared` list is read only from the staged role's own base package manifest (`src/<base>/feature.json`, currently `src/registration/feature.json`) to retain files listed under another role key and rewrite `namespace <ROLES[other]>` to `namespace <base>`, rather than from arbitrary feature manifests discovered by `features(role)`. Staging resolves dependencies in stable area-name order and rejects unresolved prerequisites, invalid paths, duplicate feature files, unknown link fields and undefined hooks. Assets from `src/*/assets/*` share a flat namespace only when `role == "hub"`; duplicate asset names fail staging. When `"linux: Link {"` is present in `package.blood` (excluding pure-Blood `measure`), staging injects `-Wall -Wextra -Werror` and appends `-DCENDELE_TESTING` when `--testing` is passed (`TESTING=1` in Docker builds).
 
-Keep compiler tests in `tests/blood/<area>/<role>/*_tests.blood`. They use the namespace of the staged role. Use `python scripts/check.py ID` and `python scripts/live.py ID` with a story ID or `all`. [The harness](../../../scripts/harness.py) reads fourth-level story headings from product contracts. Put `STORY:ID` strings in the matching `tests/cases/ID.py` and `tests/live/ID.py`. The [playbook](../../agents/verify.md) lists prerequisites and artifacts.
+Keep Blood compiler tests in `tests/blood/<area>/<role>/*_tests.blood`; staging copies tests for active areas into the staged package so they compile in the staged role's namespace. Use `python scripts/check.py <ID|all>` and `python scripts/live.py <ID|all>` to run deterministic and live suites. [The harness](../../../scripts/harness.py) reads fourth-level story headings (`#### <ID> — `) from product contracts and checks for `STORY:<ID>` citations in `tests/cases/<ID>.py` and `tests/live/<ID>.py`; Blood compiler tests that cite a story use `test "<ID> ..."` headings under `tests/blood/`. The [playbook](../../agents/verify.md) lists prerequisites, commands and `.artifacts/<ID>/` evidence outputs.
 
-Release and test images use the role-specific SDKs in the [Dockerfile](../../../deploy/hub/Dockerfile). The agent SDK supplies the [HTTP archive](../discovery/models.md#select-local-sources) and checksum-pinned [NVIDIA headers](../hardware/readings.md#read-the-gpu). Staging copies the headers inside the Blood package and enables the matching GPU reader. A direct invocation of `scripts/build.py` in the base toolchain uses system libcurl and the NVML adapter for development. Measure exported builds.
+Release and test images build through the role-specific SDK targets (`hub-sdk`, `agent-sdk`, `measure-sdk`) in [deploy/hub/Dockerfile](../../../deploy/hub/Dockerfile). The `agent-sdk` stage supplies the static [HTTP archive](../discovery/models.md) (`/transport/libcendele_http.a`, `curl-COPYING`, `curl-version`) and checksum-pinned [NVIDIA headers](../hardware/gpu.md) (`/driver/driver_version.h`, SDK include trees and `/driver/COPYING`). When those paths exist, staging copies `/driver` inside the Blood package, enables `-DCENDELE_GB10`, links `libcendele_http.a` and exports `curl-COPYING`, `curl-version` and `nvidia-COPYING` beside the agent binary. A direct invocation of `scripts/build.py` in the base `toolchain` stage without `/transport` or `/driver` links system `libcurl` and compiles the NVML adapter for development. Measure exported builds.
 
 ## Architectural decisions
 
-No decision record governs this capability.
+- [Use pinned Blood 0.0.24 with C FFI adapters and server-rendered HTML](../../adr/1100-blood-ffi-ssr-stack.md)
+- [Stage each Cendelë role into an isolated temporary Blood workspace](../../adr/1101-single-role-feature-staging.md)

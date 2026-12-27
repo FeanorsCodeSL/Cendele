@@ -6,13 +6,13 @@ The live harness scopes Docker image tags by checkout and selected story. Run ea
 
 ## Prerequisites and environment setup/teardown
 
-Use Git, Python 3.11+, Docker with Linux containers, the Compose plugin and buildx. Enable emulation for the other Linux architecture. The initial build downloads Ubuntu packages and a checksum-verified Blood archive. Browser journeys and the pairing receiver check use the Chromium image pinned in `tests/support/chromium.py`. Test containers use random loopback ports and disposable volumes. The runners remove their containers and volumes, retaining Docker build cache and local evidence under `.artifacts/<ID>/`. Use a checkout on local storage.
+Use Git, Python 3.11+, Docker with Linux containers, the Compose plugin and buildx. Enable emulation for the other Linux architecture. The initial build downloads Ubuntu 24.04 packages, a checksum-verified Blood `0.0.24` archive, and during `agent` builds Ubuntu's `curl` source package (`apt-get source curl`) plus the checksum-verified NVIDIA `open-gpu-kernel-modules` `580.196.07` archive. The Chromium image pinned in `tests/support/chromium.py` runs the ten live browser journeys, the deterministic `scripts/check.py` browser suites (`HOST-01`, `LIVE-02` and `VIEW-01`), and the Python fixture containers for `PAIR-01`, `FIND-01`, `GROUP-01` and `RATE-01`. Test containers use random loopback ports and disposable volumes. The runners remove their containers and volumes, retaining Docker build cache and local evidence under `.artifacts/<ID>/`. Use a checkout on local storage.
 
 ## Fast per-ticket / per-bug live checks
 
 - `python scripts/live.py HUB-01` opens the production Hub in Chromium with an isolated trust store, signs in, restarts the server and signs out. Inspect the dashboard and signed-out images and the redacted evidence.
 - `python scripts/live.py HUB-02` exercises serving certificate renewal and a replacement issuer. Check the fingerprints and Chromium warning capture. Do not bypass an interstitial.
-- `python scripts/live.py all` runs every delivered browser journey. Repeat the deployment checks on authorized physical hosts before claiming compatibility on those machines.
+- `python scripts/live.py all` runs all 11 contracted live suites: ten Chromium browser journeys plus the offline `COST-01` CLI rehearsal. Repeat the deployment checks on authorized physical hosts before claiming compatibility on those machines.
 - `python scripts/live.py PAIR-01` uses three native Linux agent processes in disposable containers. Verify the roster, fresh reports after restart and certificate renewal, and rejected reuse. Inspect `.artifacts/PAIR-01/`. Physical co-location and installation remain separate operator checks.
 - `python scripts/live.py HOST-01` compares agent readings with local Linux counters and records substitutions in `.artifacts/HOST-01/`. Verify NVIDIA fields, permissions and RDMA separately on each authorized GB10 before claiming physical coverage.
 - `python scripts/live.py LIVE-01` opens two views on the same live agent. Allow a full fifteen-minute window for eviction and inspect the restart evidence in `.artifacts/LIVE-01/`.
@@ -27,6 +27,11 @@ Use Git, Python 3.11+, Docker with Linux containers, the Compose plugin and buil
 
 Changes to live machines and full Tengwar cluster sweeps require direct user authorization. A local architecture check verifies an image and a process, without establishing hardware compatibility.
 
+## Manual release and physical-host checks
+
+- Build the [native agent](../../README.md#add-each-spark) (`--target binary --build-arg ROLE=agent`) and inspect the exported `curl-version`, `curl-COPYING`, `nvidia-COPYING` (`scripts/build.py` copies `/driver/COPYING` beside the curl notices) and `ldd .build/linux-arm64/cendele` on matching Linux. The release links system OpenSSL (`libssl3t64` on Ubuntu 24.04) and has no shared `libcurl` dependency.
+- On an authorized DGX Spark matching driver `580.196.07`, check that the running `cendele-agent` service maps `/dev/nvidiactl` read-only without loading NVML or CUDA, compare fresh readings with independent NVIDIA samples, and remeasure process cost after driver updates.
+
 ## Gate 1 deterministic checks reference
 
 - `python scripts/check.py HUB-01` verifies console setup, private state, authentication and sign-out on amd64 and arm64.
@@ -34,9 +39,8 @@ Changes to live machines and full Tengwar cluster sweeps require direct user aut
 - `python scripts/check.py all` selects all contracted cases. Each run checks documentation, validates Compose, stages sources, runs Blood check and native tests, builds the executable and runs the selected cases. Docker may reuse an identical build layer.
 - `python scripts/docs/check_knowledge_base.py` runs the documentation check alone.
 - `python scripts/check.py PAIR-01` builds the Hub and native agent for the Docker host. It checks pairing, identity, replay and report admission.
-- `python scripts/check.py HOST-01` checks counters, units, gaps, resets, independent sensor failures and changing or frozen shared GPU readings. On a matching Spark check that the running service maps `/dev/nvidiactl` read-only without loading NVML or CUDA. Compare fresh readings with independent NVIDIA samples and remeasure process cost after driver updates.
+- `python scripts/check.py HOST-01` checks counters, units, gaps, resets, independent sensor failures and changing or frozen shared GPU readings.
 - `python scripts/check.py LIVE-01` checks retention, jitter, replay, cursor reset and fan-out. `python scripts/check.py LIVE-02` checks contact and sensor boundaries.
-- Build the [native agent](../../README.md#add-each-spark) and inspect `curl-version`, `curl-COPYING` and `ldd .build/linux-arm64/cendele` on matching Linux. The release needs system OpenSSL and has no shared libcurl dependency.
 - `python scripts/check.py FIND-01` covers local bindings, aliases, inventory changes, input limits, service failures, repeated process scans and worker withdrawal while connected.
 - `python scripts/check.py RATE-01` checks engine scopes, disjoint totals, counter resets and first-token windows.
 - `python scripts/check.py GROUP-01` checks corroboration, eligibility, stale decisions, persistence and history.

@@ -1,41 +1,68 @@
 # Discovery
 [System specification](../README.md)
 
+Read this for how a Spark agent discovers local vLLM endpoints, parses metrics and model inventories, inspects local coordination peers, and surfaces discovered services on the Hub. Terms are in the [glossary](../../../GLOSSARY.md); the decisions that govern this capability are listed under `Architectural decisions`.
+
 ## What it owns
 
-Local vLLM inventory, metrics parsing, service generations, observed coordination peers and the service list.
+Local vLLM binding allowlist loading, bounded local HTTP `/metrics` and `/v1/models` scraping, Prometheus series parsing, safe model naming, service generation tracking, observed local interface addresses, coordination-peer socket and local worker-process diagnostics, and the Hub's `Served models` panel.
 
 ## How it behaves
 
-An agent reads only locally allowed vLLM endpoints. One metrics response provides both discovery labels and typed counters. Each tick checks known workers and connections directly. Periodic inventories discover additional participants. Missing services never suppress hardware data.
+- At agent startup, discovery builds a bounded local endpoint allowlist starting with `127.0.0.1:8000` plus up to seven valid local IP-and-port bindings from `/etc/cendele/agent.json`, excluding the coordination port and deduplicating canonical endpoints and same-family wildcard listeners ([Local models and metrics](models.md)).
+- One bounded HTTP `GET /metrics` read per due endpoint supplies both discovery labels and typed engine counters, while `/v1/models` refreshes every 15 ticks or on observed change; unsafe or unverified names are filtered out, generations rotate on restarts, resets, model changes, or missed ticks, and overflowing `Observation.services` payloads shed histogram buckets before dropping services ([Local models and metrics](models.md)).
+- Each tick refreshes active local interface addresses, verifies known coordination sockets directly on non-refresh ticks, runs periodic netlink dumps to find new peers or recover from incomplete lookups, and checks a single cached worker `/proc/<pid>/comm` path when `peer_count > 0` before falling back to a bounded `/proc` scan ([Coordination peer and worker checks](peers.md)).
+- Missing, denied, malformed, slow, or withdrawn endpoints never suppress hardware readings or independent local bindings; the Hub `Served models` panel hides when contact lapses and renders `Waiting for metrics`, `Service unavailable`, `Model name unavailable`, or `No local vLLM service detected.` from current availability ([Local models and metrics](models.md)).
 
 ## Where to change it
 
-Use `local.blood` for local binding and peer selection, `inventory.blood` for inventory identity, `metrics.blood` for names and series, and `panel.blood` for display. Native adapters live under `src/discovery/native/`.
+| Change | Start in |
+|---|---|
+| Discovery package manifest, FFI symbols, and Hub/agent hook wiring | `src/discovery/package.blood`, `src/discovery/feature.json`, `src/discovery/discovery.ffi` |
+| Startup allowlist loading, collection budget, peer parsing, and 40 KiB service capping | `src/discovery/local.blood` |
+| Model inventory refresh, safe display-name filtering, and service generation rotation | `src/discovery/inventory.blood` |
+| Prometheus `/metrics` parsing, label validation, and histogram bucket checks | `src/discovery/metrics.blood` |
+| Native `/etc/cendele/agent.json` reading, local libcurl scraping, and random run IDs | `src/discovery/native/discovery.c`, `src/discovery/native/discovery.h` |
+| Interface address collection, netlink socket diagnostics, and `/proc` worker checks | `src/discovery/native/peers.c` |
+| Hub server-rendered `Served models` panel and live browser updates | `src/discovery/panel.blood`, `src/discovery/assets/discovery.js`, `src/discovery/assets/discovery.css` |
 
 ## Source and verification
 
-[Source](../../../src/discovery/package.blood) · [Product contract](stories/models.md) · [Verification playbook](../../agents/verify.md)
+| Behavior | Implementation | Tests |
+|---|---|---|
+| [Local models and metrics](models.md) | `src/discovery/local.blood`, `src/discovery/inventory.blood`, `src/discovery/metrics.blood`, `src/discovery/panel.blood`, `src/discovery/native/discovery.c`, `src/discovery/native/discovery.h`, `src/discovery/assets/discovery.js`, `src/discovery/assets/discovery.css` | `tests/blood/discovery/agent/inventory_tests.blood`, `tests/blood/discovery/agent/metrics_tests.blood`, `tests/blood/discovery/hub/service_tests.blood`, `tests/cases/FIND-01.py`, `tests/live/FIND-01.py` |
+| [Coordination peer and worker checks](peers.md) | `src/discovery/local.blood`, `src/discovery/native/peers.c`, `src/discovery/native/discovery.h` | `tests/cases/FIND-01.py` |
+
+Product contract: [Discover locally served vLLM models without host administration](stories/models.md). Run commands: [Verification playbook](../../agents/verify.md).
 
 ## Outcomes to preserve
 
-The agent never follows redirects, probes a peer or requires credentials for inference. Previous connection and worker identities are lookup hints. Only live evidence is reported. Aliases do not create extra services. Inventory failures cannot erase valid information from an independently permitted metrics response.
+| Outcome | How to check it | Proving test |
+|---|---|---|
+| Model names are bounded, deduplicated, subordinate to permitted `/metrics` labels, and stripped of paths, URLs, and secret-like strings | Run `python scripts/check.py FIND-01` | `tests/blood/discovery/agent/inventory_tests.blood` (`"inventory is bounded, deduplicated and subordinate to permitted metric labels"`), `tests/cases/FIND-01.py::main` |
+| Adding aliases preserves the service generation; model replacement, counter reset, process start change, or a missed tick rotates it | Run `python scripts/check.py FIND-01` and `python scripts/live.py FIND-01` | `tests/blood/discovery/agent/inventory_tests.blood` (`"aliases keep a generation, model change, reset, restart and gaps rotate it"`), `tests/cases/FIND-01.py::main`, `tests/live/FIND-01.py::main` |
+| Typed engine zeroes, cache fractions, and cumulative open-ended buckets parse cleanly; malformed or unsupported series cannot invent a service, and invalid histograms preserve throughput | Run `python scripts/check.py FIND-01` | `tests/blood/discovery/agent/metrics_tests.blood` (`"vLLM engines and classic histogram retain typed zero, fractions and open bucket"`, `"malformed and unsupported series cannot introduce a service"`, `"a bad histogram does not erase throughput"`) |
+| Local requests stay inside the allowed local bindings without redirects or inference credentials, and endpoint faults never suppress hardware readings or other local bindings | Run `python scripts/check.py FIND-01` and `python scripts/live.py FIND-01` | `tests/cases/FIND-01.py::main`, `tests/live/FIND-01.py::main` |
+| Missing metrics clear visible names immediately, display `Waiting for metrics` before three seconds and `Service unavailable` from three seconds, escape HTML, and display `Model name unavailable` when an available service has no safe name | Run `python scripts/check.py FIND-01` and `python scripts/live.py FIND-01` | `tests/blood/discovery/hub/service_tests.blood` (`"missing metrics suppress names immediately and warn only from three seconds"`), `tests/cases/FIND-01.py::main`, `tests/live/FIND-01.py::main` |
+| Coordination socket and local worker signals appear only while live, and stable worker detection rechecks its cached path without scanning unrelated `/proc` entries | Run `python scripts/check.py FIND-01` | `tests/cases/FIND-01.py::main` |
 
 ## Surface
 
-| Entry | Result |
-|---|---|
-| `/etc/cendele/agent.json` | Add local bindings or change the coordination port at startup |
-| Local `GET /metrics` and `GET /v1/models` | Read permitted counters and model names |
-| `Observation.services`, `addresses`, `peers` | Carry typed evidence to the Hub |
-| Overview and Spark detail | Show discovered services, model names and availability |
+| Entry point | Authorization | Side effects | Response |
+|---|---|---|---|
+| `/etc/cendele/agent.json` | Local host file read at agent startup (`O_NOFOLLOW`, regular file, max `4,096` bytes) | Adds up to 7 local IP/port bindings and optionally overrides `coordination_port` (default `29501`) | Missing, symlink, non-regular, invalid, or oversized files leave default `127.0.0.1:8000` and port `29501`; more than 7 `bindings` entries discard all configured bindings |
+| Local `GET /metrics` (agent outbound HTTP to allowed local bindings) | None (sends no `Authorization` or `Cookie` headers; disables proxies and redirects) | Updates per-binding metrics, generation state, and unseen-binding backoff in agent memory | HTTP `200` up to `262,144` NUL-free bytes parsed for `process_start_time_seconds` and five `vllm:*` metrics; other statuses or faults clear the read buffer |
+| Local `GET /v1/models` (agent outbound HTTP to allowed local bindings) | None (sends no `Authorization` or `Cookie` headers; disables proxies and redirects) | Refreshes cached safe display names in agent memory every 15 ticks or on observed change | HTTP `200` JSON up to `65,536` NUL-free bytes decoded for `data[].id`; failures keep any safe `/metrics` `model_name` |
+
+Browser routes, static assets, wire interfaces, and browser events that surface Discovery data are owned by [Access](../access/README.md#surface) (`GET /`, `GET /assets/discovery.css`, `GET /assets/discovery.js`), [Registration](../registration/README.md#surface) (`GET /sparks/{agentId}`, `POST /api/v1/reports`, `GET /api/v1/snapshot`, `cendele:snapshot`), and [History](../history/README.md#surface) (`cendele:history`, `cendele:selection`).
 
 ## Architectural decisions
 
 - [Discover serving endpoints from bounded local evidence](../../adr/0005-bounded-local-discovery.md)
 - [Link the agent with an HTTP-only libcurl build](../../adr/0010-agent-http-dependencies.md)
+- [Subordinate model aliases with safe-name redaction and shed histogram buckets first](../../adr/0600-model-name-redaction-and-bucket-shedding.md)
 
 ## Topics
 
-- [Local models and metrics](models.md)
-- [Product contract](stories/models.md)
+- [Local models and metrics](models.md): Local binding allowlist, bounded HTTP scraping, metrics parsing, safe model naming, generation rotation, 40 KiB capping, and Hub panel rendering.
+- [Coordination peer and worker checks](peers.md): Interface address collection, netlink socket inspection, wildcard-listener deduplication, and bounded `/proc` worker detection.

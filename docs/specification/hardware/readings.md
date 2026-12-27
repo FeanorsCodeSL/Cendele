@@ -1,24 +1,44 @@
 # Hardware readings
 [Hardware](README.md) · [System specification](../README.md)
 
-The [probe decision](../../adr/0004-optional-hardware-probes.md) governs these extensions to the [measurement schema](../registration/pairing.md#shared-contracts).
+Read this for how the agent schedules bounded Linux hardware probes, reads memory pressure and ACPI thermal zones, and populates `Measurement` fields defined in [Shared wire, hook, and browser contracts](../registration/contracts.md). GPU backend selection lives in [GPU telemetry source selection](gpu.md), and link counter derivation and browser display live in [Network port rates and display](network.md).
 
-## Sample hardware
+## Unified memory and probe pool
 
-1. Read the single shared pool from the [common sampler](../../../src/registration/sampler.blood). Use Linux memory PSI `some avg10` for the percentage of time in the last ten seconds when one or more tasks stalled on memory.
-2. Select the [GPU source](#read-the-gpu) once. Report supported GPU utilization as percent, GPU power as watts and temperatures as degrees Celsius. Read `TSOC` independently and use `TGPU` as a GPU temperature fallback. The thermal-zone device path identifies each sensor. Missing capabilities, denial or timeouts leave affected fields absent.
-3. Keep the 500 ms collection deadline and one outstanding probe per blocked source. The sampling service does not launch a management subprocess on a tick.
+- The common sampler in `src/registration/sampler.blood` reads `/proc/meminfo` once per tick for `Measurement.memory_total` and `Measurement.memory_available` (see [Observation reporting and admission](../registration/reporting.md)). Hardware probes never add separate GPU allocations to host memory.
+- `src/hardware/feature.json` wires three agent lifecycle hooks (`start_collectors`, `begin_collection`, `collect_extra`) to the FFI bindings in `src/hardware/hardware.ffi` (`agent_hardware_start`, `agent_hardware_begin`, `agent_hardware_finish`, `agent_hardware_read`).
+- `src/hardware/native/hardware.c` owns eight fixed probes in `probes[]`: `"gpu_pct"`, `"gpu_milliwatts"`, and `"gpu_celsius"` (`hardware_nvml`), `"TSOC"` and `"TGPU"` (`hardware_thermal`), `"pressure"` (`hardware_pressure`), `"rdma"` (`hardware_rdma`), and `"ethernet"` (`hardware_ethernet`).
+- Each probe holds a double buffer `data[2][HARDWARE_CAPACITY]` (`HARDWARE_CAPACITY = 8192` bytes in `src/hardware/native/hardware.h`). Flipping `slot ^= 1` each tick preserves the prior tick's raw text in `data[slot ^ 1]` for delta calculations.
 
-## Read the GPU
+## Flow
 
-The [Spark adapter](../../../src/hardware/native/gb10.c) checks the product name and exact kernel driver version against the [pinned headers](../../../deploy/hub/Dockerfile). It requests performance, power and thermal updates for device 0 using the non-privileged NVIDIA `RM_USER_SHARED_DATA` interface and maps the page read-only. A missing match or failed setup selects the [dynamic NVML adapter](../../../src/hardware/native/nvml.c) for the process lifetime.
+1. At agent startup, `Agent.hardware_start()` calls `agent_hardware_start` in `src/hardware/native/hardware.c`, which spawns and detaches one POSIX thread running `sample()` for each of the eight probes and sets `probe->enabled = true` on creation success. No management subprocess is started on any tick.
+2. On every one-second tick, `src/registration/sampler.blood` computes `deadline_ns = now + 500000000` (500 ms) and invokes `begin_collection`, which calls `Agent.hardware_begin(tick, hardware_budget(deadline_ns))`. `hardware_budget` in `src/hardware/linux.blood` returns `deadline - std.sys.Clock.now()` or `0` when already past deadline.
+3. `agent_hardware_begin` locks `lock`, records `deadline = hardware_now() + budget` using `CLOCK_MONOTONIC`, updates `current_tick`, resets `pending` to `0`, toggles `slot ^= 1`, clears `probe->data[slot][0] = 0` for every probe, dispatches each enabled non-`busy` probe when `budget > 0` (`probe->tick = tick`, `probe->busy = true`, `++pending`), and broadcasts `begin`. Any probe still `busy` from an earlier tick is not dispatched again, leaving its current slot empty.
+4. Each awakened worker calls `probe->read(probe->name, result, sizeof result)` outside `lock`, re-acquires `lock`, copies `result` into `probe->data[slot]` only when `tick == current_tick && hardware_now() < deadline`, clears `probe->busy`, and signals `completed` when `--pending == 0`. Results that finish past the deadline or on a later tick are discarded.
+5. After reading `/proc/meminfo`, the sampler invokes `collect_extra`, which calls `collect_hardware(mut sample.measurements, deadline_ns)` in `src/hardware/linux.blood`. `collect_hardware` calls `Agent.hardware_finish(hardware_budget(deadline_ns))`, clamping `deadline` to `min(deadline, hardware_now() + budget)`, waiting via `pthread_cond_clockwait(&completed, &lock, CLOCK_MONOTONIC, &end)` until `pending == 0` or the deadline elapses, and setting `deadline = 0` so late probes cannot write into `data[slot]`.
+6. `collect_hardware` reads each slot through `hardware_source(name, previous)` (allocating an `8192`-byte `Vec<u8>`, calling `Agent.hardware_read`, and decoding UTF-8 with `""` fallback) and populates `Measurement`:
+   - `memory_stall_pct` via `memory_stall(hardware_source("pressure"))`.
+   - `system_celsius` via `sensor_number(hardware_source("TSOC"), 1000.0, -273.15, 1000.0)`.
+   - `gpu_pct`, `gpu_watts`, and `gpu_celsius` via `read_gpu` in `src/hardware/nvml.blood` with `"TGPU"` as the thermal fallback (see [GPU telemetry source selection](gpu.md)).
+   - `network` via `append_paths` in `src/hardware/network.blood` for `"rdma"` followed by `"ethernet"` (see [Network port rates and display](network.md)).
 
-Read each field between matching valid driver timestamps. Require a timestamp advance after attachment and after a clock reversal. Compare elapsed time on the host’s monotonic clock because the driver clock has a separate origin. Suppress a value after 1.5 seconds without a change to its timestamp. A later update restores the field even when the value itself is unchanged. Read GPU busy percent, average GPU power in milliwatts and GPU temperature in signed 24.8 fixed point. Convert the temperature to degrees and pass the values through the common [unit and range checks](../../../src/hardware/nvml.blood).
+## Linux PSI and thermal probes
 
-## Read a port
+- `read_value(base, entry, out, capacity)` in `src/hardware/native/linux.c` builds `<base>/<entry>` in a `256`-byte path buffer, opens it with `O_RDONLY | O_CLOEXEC`, performs one `read()` up to `capacity` bytes, rejects errors or reads that reach `capacity` bytes (truncation guard), strips trailing `\n` characters, and clears `out` on empty or failed reads.
+- `hardware_pressure` reads `/proc/pressure/memory`. `memory_stall` in `src/hardware/linux.blood` splits lines on whitespace, inspects only lines whose first token equals `"some"` (ignoring `"full"`), finds the token starting with `"avg10="`, and parses `item[6..]` through `sensor_number(..., 1.0, 0.0, 100.0)`. Measured `0.0` is preserved; `"avg100="`, `NaN`, or out-of-range values return `.None`.
+- `hardware_thermal` scans `/sys/class/thermal` for directory names starting with `"thermal_zone"` whose length is at most `24` characters. For each zone it reads `device/path` into a `256`-byte buffer, extracts the suffix after the last `.` via `strrchr(path, '.')` (or the entire value when no `.` appears, so `\_SB_.TSOC` yields `TSOC` and `\_SB_.TGPU` yields `TGPU`), and on the first zone matching `source` (`"TSOC"` or `"TGPU"`) whose `temp` file reads cleanly (millidegrees Celsius), writes `temp` into `out` and stops scanning.
+- `sensor_number(text, divisor, low, high)` in `src/hardware/linux.blood` parses `text` via `std.num.parse_f64`, divides by `divisor`, and validates finiteness and inclusive bounds via `in_range` from `src/registration/contracts.blood`, returning `.None` on any parse, finiteness, or range failure.
 
-1. Identify Ethernet by interface and ifindex under `/sys/class/net` and RDMA by device and port under `/sys/class/infiniband`. Ethernet counters use bytes. Multiply the RDMA port data counter deltas by four to obtain bytes. Retain the transport and link state with the reported path.
-2. Compute receive and transmit byte rates using the measured monotonic elapsed time. The first reading, an invalid interval or a decreasing counter produces no rate.
-3. Format rates in MiB/s on the [hardware panel](../../../src/hardware/panel.blood). A nonzero rate too small to display at two decimals shows below 0.01 MiB/s. Show each path separately. Never add link-layer views of the same traffic.
+## Limits
 
-The [overview](../overview/timeline.md) summarizes a single busy port. The full network list and memory history are available in the expandable section on the overview and directly on the Spark detail page.
+- Eight fixed detached probe threads (`probes[]` in `src/hardware/native/hardware.c`); at most one active call per probe.
+- 500 ms monotonic collection deadline per tick (`now + 500000000` ns in `src/registration/sampler.blood`); late results are discarded.
+- `HARDWARE_CAPACITY` is `8192` bytes per probe slot (`data[2][8192]`); `agent_hardware_read` returns `0` if a probe string exceeds caller capacity, and `read_value` fails closed on reads reaching `capacity` bytes or paths reaching `256` bytes.
+- Thermal-zone directory names must start with `thermal_zone` and be at most `24` characters (`directory` buffer `128` bytes, `device/path` buffer `256` bytes).
+- Valid numeric ranges: `memory_stall_pct` in `[0.0, 100.0]` %; `system_celsius` and `TGPU` thermal fallback in `[-273.15, 1000.0]` °C (millidegrees divided by `1000.0`).
+- Missing files, denied permissions, parse errors, and timeouts leave only the affected field absent.
+
+## Decision
+
+[Isolate optional hardware probes and report shared memory once](../../adr/0004-optional-hardware-probes.md)

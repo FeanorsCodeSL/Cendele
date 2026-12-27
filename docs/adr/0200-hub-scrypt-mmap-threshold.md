@@ -1,0 +1,5 @@
+# Isolate Hub scrypt password memory from heap reuse
+
+Administrator password verification in `src/access/native/state.c` calls OpenSSL `EVP_PBE_scrypt` (`N = 32768`, `r = 8`, `p = 3`, `64 MiB` limit), which temporarily allocates roughly `32 MiB` per sign-in. Under Ubuntu glibc's default dynamic `mmap` threshold, repeated sign-ins can raise the threshold and retain that temporary buffer in the main heap arena instead of returning it to the kernel, pushing steady Hub resident memory above its `30 MiB` empty-Hub target. Set `ENV MALLOC_MMAP_THRESHOLD_=1048576` (`1 MiB`) in the `runtime` stage of `deploy/hub/Dockerfile` so glibc serves the `32 MiB` scrypt buffer through `mmap` and releases it on free while leaving small heap allocations reusable. Keeping the scrypt parameters unchanged rather than weakening password derivation accepts that transient peak resident memory during sign-in still exceeds `30 MiB`, while steady post-login resident memory returns to roughly `11 MiB`.
+
+Governs [Access](../specification/access/README.md), [Hub trust and renewal](../specification/access/hub.md) and [the Hub Dockerfile](../../deploy/hub/Dockerfile).
