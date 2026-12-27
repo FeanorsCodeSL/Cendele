@@ -72,3 +72,11 @@ Another visible name for the same served model.
 
 **Service generation**
 One observed run of a service at an endpoint. Its counters share a continuous identity.
+
+### Membership
+
+**Inferred match**
+A group of Sparks that supplied consistent evidence of running a model together.
+
+**Confirmed match**
+A proposed group that the administrator accepted for a specific deployment and worker set.

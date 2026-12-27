@@ -12,7 +12,7 @@ The [identity decision](../../adr/0002-agent-identity.md) governs these flows. S
 ## Observation admission
 
 1. The agent sends `{}` and its bearer credential to `/api/v1/session`. HTTP 201 returns a new generation. The agent reads total and available bytes from one `/proc/meminfo` read each second and submits a version 1 [Observation](../../../src/registration/contracts.blood). The sequence increases per report. The monotonic tick increases by elapsed sampling intervals. The timestamp is Unix seconds.
-2. The Hub verifies the credential, version, generation, sequence, tick and field ranges. It drops unknown optional fields on re-encoding. HTTP 204 records the sanitized observation in volatile storage. Only admitted observations reach `report_admitted`. Agent credentials and generation IDs have separate lifetimes.
+2. The Hub verifies the credential, version, generation, sequence, tick and field ranges. It drops unknown optional fields on re-encoding. HTTP 204 records the sanitized observation in volatile storage. Only admitted observations reach `report_admitted`. The [history window](../history/window.md) assigns the latest observation a slot and clears that copy on eviction without resetting session replay protection. Agent credentials and generation IDs have separate lifetimes.
 3. Bad payloads return 400, invalid authentication 401, a stale generation or sequence 409, bodies above 64 KiB 413 and an incompatible version 422. A missing session requires a fresh handshake. A duplicate never rotates the session. A rejected credential requires pairing. Network failures back off for 1, 2 and then 4 seconds. No old readings are queued.
 
 ## Shared contracts

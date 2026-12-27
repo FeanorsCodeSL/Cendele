@@ -13,3 +13,4 @@ Source path → owning capability. `KB-MAP` fails when a path that a `source_are
 | `src/hardware/**` | [Hardware](hardware/README.md) |
 | `src/history/**` | [History](history/README.md) |
 | `src/discovery/**` | [Discovery](discovery/README.md) |
+| `src/membership/**` | [Membership](membership/README.md) |

@@ -1,0 +1,118 @@
+namespace access
+
+priv fn match_reading(tick: u64, head: bool) -> Observation {
+    let services = Vec.new<ServiceEvidence>()
+    if head {
+        services.push(ServiceEvidence {
+            endpoint: "127.0.0.1:8000", generation: "run", names: ["Model"], engines: [], available: true
+        })
+    }
+    let local = if head { "10.0.0.1" } else { "10.0.0.2" }
+    let remote = if head { "10.0.0.2" } else { "10.0.0.1" }
+    let peer = PeerEvidence {
+        local_ip: local.clone()
+        local_port: if head { 29501 } else { 35000 }
+        remote_ip: remote
+        remote_port: if head { 35000 } else { 29501 }
+        worker: !head
+    }
+    Observation {
+        version: 1, generation: "session", sequence: tick, tick, timestamp: tick
+        measurements: Measurement {}, addresses: [local], services, peers: [peer]
+    }
+}
+
+priv fn steady_peer(id: str, sample: Observation) -> MatchSource {
+    let report = sample.clone()
+    let last: Option<MatchSource> = .None
+    for step in 1..=2 {
+        report.tick = step
+        report.sequence = step
+        last = .Some(match_source(id, report, step, step * 1000, last))
+    }
+    match_source(id, sample, 3, 3000, last)
+}
+
+test "equivalent bindings collapse while contradictory runs on a binding cannot count" {
+    let sample = match_reading(3, true)
+    let duplicate = sample.services[0].clone()
+    sample.services.push(duplicate)
+    sample.services[1].names.push("Alias")
+    let identical = match_candidates([steady_peer("head", sample)], 3000)
+    assert identical.len() == 1
+    assert identical[0].row.eligible
+    sample.services[1].generation = "other"
+    let conflicting = match_candidates([steady_peer("head", sample)], 3000)
+    assert conflicting.len() == 1
+    assert !conflicting[0].row.eligible
+    assert !conflicting[0].row.reviewable
+}
+
+test "a worker signal on a different link cannot corroborate an unmarked connection" {
+    let head = steady_peer("head", match_reading(3, true))
+    let reading = match_reading(3, false)
+    let other = reading.peers[0].clone()
+    other.remote_ip = "10.0.0.5"
+    reading.peers[0].worker = false
+    reading.peers.push(other)
+    let rows = match_candidates([head, steady_peer("worker", reading)], 3000)
+    assert rows[0].row.workers.is_empty()
+    assert rows[0].row.status == "independent"
+}
+
+test "duplicate interface owners cannot prove two workers from the same socket" {
+    let head = steady_peer("head", match_reading(3, true))
+    let worker = match_reading(3, false)
+    let rows = match_candidates([head, steady_peer("one", worker), steady_peer("two", worker)], 3000)
+    assert rows[0].row.status == "unresolved"
+    assert !rows[0].row.eligible
+}
+
+test "changing a display alias preserves the streak but a new session requires fresh agreement" {
+    let head = steady_peer("head", match_reading(3, true))
+    let worker = steady_peer("worker", match_reading(3, false))
+    let reading = match_reading(4, true)
+    reading.services[0].names.push("Alias")
+    let same = match_source("head", reading, 4, 4000, .Some(head.clone()))
+    let steady = match_candidates([same, worker.clone()], 4000)
+    assert steady[0].row.status == "inferred"
+    reading.generation = "new"
+    let next = match_source("head", reading, 4, 4000, .Some(head))
+    let changed = match_candidates([next, worker], 4000)
+    assert changed[0].row.status == "unresolved"
+    assert !changed[0].row.eligible
+}
+
+test "a stale worker blocks an otherwise fresh deployment and cannot be confirmed" {
+    let head = steady_peer("head", match_reading(3, true))
+    let worker = steady_peer("worker", match_reading(3, false))
+    let fresh = match_source("head", match_reading(4, true), 4, 4000, .Some(head))
+    let rows = match_candidates([fresh, worker], 6000)
+    assert !rows[0].row.eligible
+    assert !rows[0].row.reviewable
+}
+
+test "a pending model cannot affect the deployment until its assigned second" {
+    let state = MembershipState { choices: [] }
+    let head = steady_peer("head", match_reading(3, true))
+    let reading = match_reading(4, true)
+    reading.services[0].generation = "incoming"
+    let incoming = match_source("head", reading, 4, 3700, .Some(head.clone()))
+    state.sources.insert("head", head)
+    state.pending.insert("head", incoming)
+    advance_membership(mut state, 3)
+    let current = match_candidates(membership_sources(state), 3999)
+    assert current[0].row.generation == "run"
+    advance_membership(mut state, 4)
+    let next = match_candidates(membership_sources(state), 4000)
+    assert next[0].row.generation == "incoming"
+}
+
+test "the volatile membership cache drops an expired source even without further reports" {
+    let state = MembershipState { choices: [] }
+    state.sources.insert("head", steady_peer("head", match_reading(3, true)))
+    advance_membership(mut state, 902)
+    assert state.sources.contains("head")
+    advance_membership(mut state, 903)
+    assert state.sources.is_empty()
+}

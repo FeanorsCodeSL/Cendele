@@ -1,0 +1,40 @@
+namespace access
+
+priv fn membership_panel() -> str {
+    r#"<link rel="stylesheet" href="/assets/membership.css">
+    <section id="membership" hidden><h2>Service membership</h2><div data-matches></div>
+        <a href="/matches">Review match</a></section>
+    <script defer src="/assets/membership.js"></script>"#
+}
+
+priv fn review_match(csrf: str) needs { Hub } {
+    let html = top_bar(csrf)
+    html.push(r#"<link rel="stylesheet" href="/assets/membership.css">
+    <main class="wrap" id="review"><a href="/">← Overview</a>
+        <h1>Review match</h1>
+        <p>Confirm only the workers serving this model together. Dismiss a match to keep them separate.</p>
+        <p role="status"></p><div data-matches></div>
+        <template id="match-controls"><div class="match-controls">
+            <form method="post"><button type="submit">Confirm match</button></form>
+            <form method="post"><button type="submit" class="quiet">Dismiss match</button></form>
+        </div></template>
+    </main>
+    <script defer src="/assets/snapshot.js"></script>
+    <script defer src="/assets/membership.js"></script>"#)
+    Hub.reply(200, "text/html; charset=utf-8", page("Review match", html))
+}
+
+priv fn membership_request(path: str, csrf: str) -> bool needs { Hub } {
+    let post = field("method", 8) == "POST"
+    if path == "/matches" && !post {
+        review_match(csrf)
+        return true
+    }
+    if !path.starts_with("/api/v1/matches/") || !post { return false }
+    let parts = path.split("/")
+    if parts.len() != 6 || !is_hex(parts[4], 64) { return false }
+    if parts[5] != "confirm" && parts[5] != "dismiss" { return false }
+    let status = if parts[5] == "confirm" { "confirmed" } else { "dismissed" }
+    decide_match(parts[4], field("form.revision", 256), status)
+    true
+}
