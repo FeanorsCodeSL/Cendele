@@ -1,6 +1,12 @@
 # T4 — Read each Spark’s hardware without double-counting memory
 
-Status: Next
+Status: Doing
+
+Branch: t4-hardware
+
+Worktree: .worktrees/t4-hardware
+
+Session: spark-monitoring
 
 Add independent GPU, temperature, memory pressure and network collectors. Render live hardware cards and a Spark detail panel from the shared snapshot. Keep the existing available-memory reader as the only source of that field. Use the same keys with or without the history provider.
 

@@ -1,6 +1,12 @@
 # T3 — Keep an honest rolling timeline through outages
 
-Status: Next
+Status: Doing
+
+Branch: t3-history
+
+Worktree: .worktrees/t3-history
+
+Session: spark-monitoring
 
 Render memory history and status from admitted observations. Expire by elapsed Hub time even when nobody watches. Add gap-preserving history, cursor recovery, offline detection and browser disconnect warnings. Keep registration on restart. Bound slow-consumer work and refuse delayed generations.
 

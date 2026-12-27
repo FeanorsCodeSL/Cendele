@@ -1,6 +1,12 @@
 # T5 — Discover locally served vLLM models without host administration
 
-Status: Next
+Status: Doing
+
+Branch: t5-discovery
+
+Worktree: .worktrees/t5-discovery
+
+Session: spark-monitoring
 
 Display automatic local service discovery and model changes even when workers have no serving endpoint. Read one bounded metrics response per local service each second and cache permitted model inventory separately. Keep service failure independent of hardware collection.
 
