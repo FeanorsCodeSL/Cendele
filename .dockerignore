@@ -7,3 +7,7 @@
 **/.blood/
 **/.build/
 **/__pycache__/
+!tests/
+tests/*
+!tests/blood/
+!tests/blood/**

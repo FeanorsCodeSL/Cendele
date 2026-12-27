@@ -8,3 +8,4 @@ Task → the guide to read, the source to change and the tests that prove it.
 | Change a convention or a rule shared by every capability | [Engineering](specification/engineering/README.md) | `scripts/docs/` | `python scripts/docs/check_knowledge_base.py` |
 | Change Hub access and trust | [Access](specification/access/README.md) | `src/access/**`, `deploy/hub/**` | `tests/cases/HUB-*.py`, `tests/live/HUB-*.py` |
 | Build and test a release | [Engineering](specification/engineering/README.md) | `workspace.blood`, `.dockerignore`, `scripts/*.py`, `tests/support/**` | `python scripts/check.py all` |
+| Register a Spark and see its first reading | [Registration](specification/registration/README.md) | `src/registration/**`, `deploy/agent/**` | `tests/cases/PAIR-01.py`, `tests/live/PAIR-01.py` |

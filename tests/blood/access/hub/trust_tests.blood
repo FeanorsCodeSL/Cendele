@@ -1,0 +1,8 @@
+namespace access
+
+test "renew at the start of the final thirty days" {
+    let expiration: i64 = 90 * 86400
+    assert(!renewal_due(expiration, 60 * 86400 - 1))
+    assert(renewal_due(expiration, 60 * 86400))
+    assert(renewal_due(expiration, expiration))
+}

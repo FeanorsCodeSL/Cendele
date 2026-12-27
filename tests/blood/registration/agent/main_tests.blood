@@ -1,0 +1,12 @@
+namespace registration
+
+test "pairing accepts only a bare HTTPS authority with a port" {
+    assert hub_url("https://spark.local:8443")
+    assert hub_url("https://[::1]:8443")
+    assert !hub_url("http://spark.local:8443")
+    assert !hub_url("https://spark.local:8443@other:443")
+    assert !hub_url("https://spark.local:8443/path:443")
+    assert !hub_url("https://spark.local:8443?q=1:443")
+    assert !hub_url("https://spark.local:65536")
+    assert !hub_url("https://spark.local:0")
+}

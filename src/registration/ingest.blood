@@ -1,0 +1,82 @@
+namespace access
+
+@derive(std.Json)
+priv struct SessionRequest {}
+
+@derive(std.Json)
+priv struct ReportHeader {
+    version: u64
+}
+
+priv fn open_agent_session(id: str, body: str) needs { Hub } {
+    if (try std.json.decode<SessionRequest>(body)).is_err() {
+        respond(400, "Invalid session request.")
+        return
+    }
+    let generation = random_hex(64)
+    if generation.is_empty() || !Hub.agent_session(id, generation) {
+        respond(503, "Session unavailable.")
+    } else {
+        Hub.reply(201, "application/json", "{\"generation\":\"$generation\"}")
+    }
+}
+
+priv fn valid_envelope(sample: Observation) -> bool {
+    is_hex(sample.generation, 64) && sample.sequence > 0 && valid_observation(sample)
+}
+
+priv fn submit_report(id: str, body: str) needs { Hub } {
+    let .Ok(header) = try std.json.decode<ReportHeader>(body) else {
+        respond(400, "Missing report version.")
+        return
+    }
+    if header.version != 1 {
+        respond(422, "Unsupported report version.")
+        return
+    }
+    let .Ok(sample) = try std.json.decode<Observation>(body) else {
+        respond(400, "Malformed report.")
+        return
+    }
+    if !valid_envelope(sample) {
+        respond(400, "Invalid report.")
+        return
+    }
+    let json = std.json.encode(sample)
+    match Hub.accept_observation(id, sample.generation, sample.sequence.to_i64(), sample.tick.to_i64(), json) {
+        0 => { Hub.reply(409, "application/json", r#"{"error":"session"}"#) },
+        2 => { Hub.reply(409, "application/json", r#"{"error":"sequence"}"#) },
+        1 => {
+            report_admitted(id, json)
+            respond(204, "")
+        },
+        _ => { respond(503, "Cannot accept reports.") }
+    }
+}
+
+priv fn authenticated_request(path: str) needs { Hub } {
+    let header = field("authorization", 71)
+    if !header.starts_with("Bearer ") || !is_hex(header[7..], 64) {
+        respond(401, "Invalid credential.")
+        return
+    }
+    let out = Vec.filled<u8>(64, 0)
+    let accepted = Hub.authenticated_agent(header[7..], mut out)
+    if accepted < 0 {
+        respond(503, "Cannot check credential.")
+    } else if accepted == 0 {
+        respond(401, "Invalid credential.")
+    } else {
+        let id = std.text.from_utf8_slice(out) ?? ""
+        let body = field("body", 65536)
+        if path == "/api/v1/session" { open_agent_session(id, body) }
+        else { submit_report(id, body) }
+    }
+}
+
+priv fn agent_api(path: str) -> bool needs { Hub } {
+    if path == "/api/v1/pair" { pair_agent() }
+    else if path == "/api/v1/session" || path == "/api/v1/reports" { authenticated_request(path) }
+    else { return false }
+    true
+}

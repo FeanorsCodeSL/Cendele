@@ -1,0 +1,37 @@
+namespace registration
+
+test "Linux memory reports bytes and distinguishes a zero reading from a broken sensor" {
+    let text = "MemTotal:       16384 kB\nMemFree: 1 kB\nMemAvailable:    0 kB\n"
+    let memory = read_memory(text)
+    assert memory.memory_total == .Some(16777216)
+    assert memory.memory_available == .Some(0)
+    assert read_memory("MemTotal: 12 kB\nMemAvailable: 4 kB").memory_available == .Some(4096)
+    assert read_memory("MemTotal: 12 kB\nMemAvailable: 4 MB").memory_available == .None
+    assert read_memory("MemTotal: 12 kB\nMemAvailable: 15 kB").memory_available == .None
+    assert read_memory("MemTotal: 18446744073709551615 kB").memory_total == .None
+    assert read_memory("").memory_available == .None
+}
+
+test "disconnects defer attempts by one, two and four ticks until a new contact" {
+    let state = Upload {}
+    record_result(mut state, 1, 0, "")
+    assert state.retry_at == 2
+    record_result(mut state, 2, 503, "")
+    assert state.retry_at == 4
+    record_result(mut state, 4, 0, "")
+    assert state.retry_at == 8
+    record_result(mut state, 8, 0, "")
+    assert state.retry_at == 12
+    record_result(mut state, 12, 204, "")
+    record_result(mut state, 13, 0, "")
+    assert state.retry_at == 14
+}
+
+test "only a lost session rotates the generation and a duplicate is discarded" {
+    let state = Upload { generation: "current", sequence: 65 }
+    record_result(mut state, 70, 409, r#"{"error":"sequence"}"#)
+    assert state.generation == "current"
+    record_result(mut state, 71, 409, r#"{"error":"session"}"#)
+    assert state.generation.is_empty()
+    assert state.sequence == 65
+}
