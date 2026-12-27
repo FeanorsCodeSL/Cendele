@@ -4,7 +4,9 @@ What Cendelë does, one capability per folder. A capability's `README.md` says w
 
 ## Journeys
 
-This repository has no journeys.
+1. [Start a private Hub](access/hub.md) and [pair each Spark](registration/pairing.md).
+2. [Identify a local model](discovery/models.md) and [review its workers](membership/review.md).
+3. [Select a slowdown](overview/timeline.md) and compare [inference rates](inference/performance.md) with [hardware readings](hardware/readings.md). Check [missing readings](history/window.md) before drawing conclusions.
 
 ## Capabilities
 
@@ -18,6 +20,7 @@ This repository has no journeys.
 | [Discovery](discovery/README.md) | Discover local vLLM services and model changes |
 | [Inference](inference/README.md) | Read generation, queue, cache and latency |
 | [Membership](membership/README.md) | Confirm workers and resolve uncertain matches |
+| [Overview](overview/README.md) | Trace a slowdown on the shared timeline |
 
 ## Maps
 

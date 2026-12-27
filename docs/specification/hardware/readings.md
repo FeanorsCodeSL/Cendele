@@ -14,3 +14,5 @@ The [probe decision](../../adr/0004-optional-hardware-probes.md) governs these e
 1. Identify Ethernet by interface and ifindex under `/sys/class/net` and RDMA by device and port under `/sys/class/infiniband`. Ethernet counters use bytes. Multiply the RDMA port data counter deltas by four to obtain bytes. Retain the transport and link state with the reported path.
 2. Compute receive and transmit byte rates using the measured monotonic elapsed time. The first reading, an invalid interval or a decreasing counter produces no rate.
 3. Format rates in MiB/s on the [hardware panel](../../../src/hardware/panel.blood). A nonzero rate too small to display at two decimals shows below 0.01 MiB/s. Show each path separately. Never add link-layer views of the same traffic.
+
+The [overview](../overview/timeline.md) summarizes a single busy port. The full network list and memory history are available in the expandable section on the overview and directly on the Spark detail page.
