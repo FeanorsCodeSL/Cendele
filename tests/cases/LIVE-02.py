@@ -71,6 +71,10 @@ class MissingReadings(HistoryCase):
         self.assertEqual(expired["points"], [])
         self.assertEqual(expired["freshness"], {})
         self.assertEqual(expired["memory_status"], "unavailable")
+        self.observe(13, 922000, tick=23, expected=409)
+        self.assertIsNone(self.at(922000)["latest"])
+        self.observe(14, 923000, tick=924)
+        self.assertEqual(self.at(923000)["latest"]["sequence"], 14)
 
     def check_browser_recovery(self) -> None:
         self.browser.sign_in(self.hub)

@@ -26,3 +26,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## Inference
 
 - [Derive rates within a continuous service run](0007-service-counter-identity.md)
+
+## Membership
+
+- [Require corroboration before grouping workers](0006-membership-evidence.md)

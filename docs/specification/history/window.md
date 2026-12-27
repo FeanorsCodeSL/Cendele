@@ -16,3 +16,5 @@ The [retention decision](../../adr/0003-receipt-time-window.md) governs this ext
 3. A Spark awaits its first report. Every valid report counts as contact. A missing measurement leaves an immediate gap and becomes stale at 3,000 ms since its last valid receipt. An unseen sensor is unavailable. At 10,000 ms without a report the Spark is offline. A disconnected browser preserves the last update time and marks the connection lost independently.
 
 The `contact_lapsed(id)` hook suppresses an old service identity on initial page render when the next report is missing. A snapshot provides its contact age to the browser.
+
+When peer evidence completes a group in the same slot, `history_revise` replaces its membership on existing points for that slot. A visible change receives a new cursor revision. Pending points remain hidden until their slot. Neither path advances contact age or rewrites measurements.

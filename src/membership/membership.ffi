@@ -1,0 +1,4 @@
+fn membership_open() -> bool = "hub_membership_open"
+fn membership_read(mut out: [u8]) -> u64 = "hub_membership_read"
+fn membership_cache(data: [u8]) = "hub_membership_cache"
+fn membership_save(choices: [u8]) -> bool = "hub_membership_save"

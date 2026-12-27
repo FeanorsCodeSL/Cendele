@@ -17,6 +17,7 @@ Use Git, Python 3.11+, Docker with Linux containers, the Compose plugin and buil
 - `python scripts/live.py LIVE-02` exercises sensor loss, agent silence, recovery and browser disconnection against local disposable services. Inspect `.artifacts/LIVE-02/`.
 - `python scripts/live.py FIND-01` changes and withdraws a controlled local service. Inspect `.artifacts/FIND-01/`. Confirm actual process and socket visibility and model identity on an authorized vLLM installation separately.
 - `python scripts/live.py RATE-01` checks a known stream and slowdown against browser readings in `.artifacts/RATE-01/`. Cross-check with an independently observed vLLM workload on authorized hardware.
+- `python scripts/live.py GROUP-01` exercises automatic grouping, an uncertain association, confirmation and a model change in a browser. Inspect `.artifacts/GROUP-01/`. Compare the group with actual participants on an authorized deployment separately.
 
 ## Human-gated full sweeps
 
@@ -34,3 +35,4 @@ Changes to live machines and full Tengwar cluster sweeps require direct user aut
 - Build the [native agent](../../README.md#add-each-spark) and inspect `curl-version`, `curl-COPYING` and `ldd .build/linux-arm64/cendele` on matching Linux. The release needs system OpenSSL and has no shared libcurl dependency.
 - `python scripts/check.py FIND-01` covers local bindings, aliases, inventory changes, input limits and service failures.
 - `python scripts/check.py RATE-01` checks engine scopes, disjoint totals, counter resets and first-token windows.
+- `python scripts/check.py GROUP-01` checks corroboration, eligibility, stale decisions, persistence and history.

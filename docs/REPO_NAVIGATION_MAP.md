@@ -13,3 +13,4 @@ Task → the guide to read, the source to change and the tests that prove it.
 | Inspect history and identify missing readings | [History](specification/history/README.md) | `src/history/**` | `tests/cases/LIVE-01.py`, `tests/live/LIVE-01.py`, `tests/cases/LIVE-02.py`, `tests/live/LIVE-02.py` |
 | Discover local vLLM services and model changes | [Discovery](specification/discovery/README.md) | `src/discovery/**` | `tests/cases/FIND-01.py`, `tests/live/FIND-01.py` |
 | Read generation, queue, cache and latency | [Inference](specification/inference/README.md) | `src/inference/**` | `tests/cases/RATE-01.py`, `tests/live/RATE-01.py` |
+| Confirm workers and resolve uncertain matches | [Membership](specification/membership/README.md) | `src/membership/**` | `tests/cases/GROUP-01.py`, `tests/live/GROUP-01.py` |

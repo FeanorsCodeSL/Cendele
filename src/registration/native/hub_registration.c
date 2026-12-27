@@ -1,6 +1,7 @@
 #include "hub.h"
 #include <openssl/rand.h>
 #include <sqlite3.h>
+#include <stdlib.h>
 #include <string.h>
 
 static sqlite3 *registry;
@@ -42,7 +43,7 @@ bool hub_registration_open(void) {
                    "PRAGMA temp_store=MEMORY;"
                    "CREATE TEMP TABLE live("
                        "id TEXT PRIMARY KEY,generation TEXT NOT NULL,"
-                       "sequence INTEGER NOT NULL,tick INTEGER NOT NULL,latest TEXT"
+                       "sequence INTEGER NOT NULL,tick INTEGER NOT NULL,latest TEXT,latest_slot INTEGER"
                    ") STRICT;");
 }
 
@@ -160,7 +161,7 @@ bool hub_agent_session(const char *id, size_t length, const char *generation, si
 
 int32_t hub_accept_observation(const char *id, size_t length, const char *generation, size_t generation_length,
                                int64_t sequence, int64_t tick, const char *json, size_t json_length) {
-    sqlite3_stmt *update = prepare("UPDATE live SET sequence=?1,tick=?2,latest=?3 "
+    sqlite3_stmt *update = prepare("UPDATE live SET sequence=?1,tick=?2,latest=?3,latest_slot=NULL "
                                    "WHERE id=?4 AND generation=?5 AND sequence<?1 AND tick<?2");
     bool ok = update && !sqlite3_bind_int64(update, 1, sequence) && !sqlite3_bind_int64(update, 2, tick) &&
               bind_text(update, 3, json, json_length) && bind_text(update, 4, id, length) &&
@@ -189,4 +190,20 @@ uint64_t hub_agent_list(bool pending, char *out, size_t capacity) {
     }
     sqlite3_finalize(statement);
     return size;
+}
+
+void hub_assign_latest_slot(const char *id, size_t length, uint64_t slot) {
+    sqlite3_stmt *set = prepare("UPDATE live SET latest_slot=? WHERE id=?");
+    if (!set || sqlite3_bind_int64(set, 1, slot) || !bind_text(set, 2, id, length) ||
+        sqlite3_step(set) != SQLITE_DONE) abort();
+    sqlite3_finalize(set);
+}
+
+void hub_expire_latest(uint64_t oldest) {
+    static uint64_t prior;
+    if (prior == oldest) return;
+    sqlite3_stmt *prune = prepare("UPDATE live SET latest=NULL,latest_slot=NULL WHERE latest_slot<?");
+    if (!prune || sqlite3_bind_int64(prune, 1, oldest) || sqlite3_step(prune) != SQLITE_DONE) abort();
+    sqlite3_finalize(prune);
+    prior = oldest;
 }

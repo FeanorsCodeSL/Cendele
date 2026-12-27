@@ -1,0 +1,234 @@
+import json
+import unittest
+from dataclasses import dataclass
+
+from agents import report, require_private
+from history import HistoryCase
+from hub import native_arch
+from web import Client
+
+STORY = "STORY:GROUP-01"
+HEAD = "Orion"
+NORTH = "Lyra"
+SOUTH = "Vega"
+NODES = (HEAD, NORTH, SOUTH)
+ENDPOINT = "127.0.0.1:8000"
+RUN = "1" * 64
+NEXT_RUN = "2" * 64
+
+
+@dataclass(frozen=True)
+class Link:
+    worker: str
+    head: str = HEAD
+    reciprocal: bool = True
+    signal: bool = True
+    port_mismatch: bool = False
+
+
+FULL = (Link(NORTH), Link(SOUTH))
+PARTIAL = (Link(NORTH), Link(SOUTH, reciprocal=False))
+
+
+class Membership(HistoryCase):
+    def setUp(self) -> None:
+        self.nodes = {name: self.register(name + " " + self.id().split(".")[-1]) for name in NODES}
+        self.connect()
+
+    def connect(self) -> None:
+        self.sessions = {name: node.session(self.hub) for name, node in self.nodes.items()}
+        self.sender = self.channel(Client(self.hub))
+        self.viewer = self.channel(self.admin)
+        initial = self.viewer.snapshot(0)
+        self.start = (initial["now"] + 1000) * 1000
+        self.subnet = len(initial["agents"])
+        self.tick = 0
+
+    def snapshot(self, cursor: str = "") -> dict:
+        return self.viewer.snapshot(self.start + self.tick * 1000, cursor)
+
+    def send(self, *links: Link, heads: tuple[str, ...] = (HEAD,), model: str = "Atlas",
+             generation: str = RUN, order: tuple[str, ...] = NODES, step: int = 1) -> None:
+        self.tick += step
+        service = {"endpoint": ENDPOINT, "generation": generation, "names": [model],
+                   "engines": [], "available": True}
+        addresses = {name: f"10.1.{self.subnet}.{index}" for index, name in enumerate(NODES, 1)}
+        sockets = {name: [] for name in NODES}
+        for link in links:
+            port = 50000 + NODES.index(link.worker) * 10 + NODES.index(link.head)
+            sockets[link.worker].append({
+                "local_ip": addresses[link.worker], "local_port": port,
+                "remote_ip": addresses[link.head], "remote_port": 29501, "worker": link.signal,
+            })
+            if link.reciprocal:
+                sockets[link.head].append({
+                    "local_ip": addresses[link.head], "local_port": 29501,
+                    "remote_ip": addresses[link.worker], "remote_port": port + int(link.port_mismatch),
+                    "worker": False,
+                })
+        for name in order:
+            sample = report(self.sessions[name], self.tick, peers=sockets[name],
+                            services=[service] if name in heads else [])
+            sample["addresses"] = [f"10.2.{self.subnet}.{1 + NODES.index(name)}", addresses[name]]
+            self.sender.send(self.start + self.tick * 1000, self.nodes[name], sample)
+
+    def group(self, status: str, *workers: str, head: str = HEAD, generation: str = RUN) -> dict:
+        rows = self.snapshot()["membership"]
+        match, = [item for item in rows if item["head"] == self.nodes[head].id]
+        self.assertEqual(match["endpoint"], ENDPOINT)
+        self.assertEqual(match["generation"], generation)
+        self.assertEqual(match["status"], status)
+        self.assertIs(match["eligible"], status != "unresolved")
+        self.assertCountEqual(match["workers"], [self.nodes[name].id for name in workers])
+        return match
+
+    def action(self, match: dict, verb: str, status: int = 200) -> dict | None:
+        path = f"/api/v1/matches/{match['id']}/{verb}"
+        fields = {"csrf": self.admin.request("/matches").expect(200).csrf(), "revision": match["revision"]}
+        response = self.admin.request(path, fields).expect(status)
+        require_private(response)
+        return json.loads(response.text)
+
+    def test_same_name_and_unmarked_links_do_not_join_independent_services(self) -> None:
+        for links in ((), (Link(NORTH, signal=False),)):
+            for _ in range(3):
+                self.send(*links, heads=(HEAD, NORTH))
+            self.assertEqual(len(self.snapshot()["membership"]), 2)
+            first = self.group("independent")
+            second = self.group("independent", head=NORTH)
+            self.assertNotEqual(first["id"], second["id"])
+        for _ in range(3):
+            self.send(Link(NORTH, signal=False))
+        self.assertEqual(len(self.snapshot()["membership"]), 1)
+        self.group("independent")
+
+    def test_three_matching_ticks_then_a_second_head_preserve_the_inferred_slot(self) -> None:
+        for _ in range(2):
+            self.send(*FULL)
+            for _ in range(3):
+                self.group("unresolved", NORTH, SOUTH)
+        self.send(*FULL, order=(SOUTH, NORTH))
+        half = self.snapshot()
+        self.send(*FULL, order=(HEAD,), step=0)
+        original = self.group("inferred", NORTH, SOUTH)
+        corrected = self.snapshot(half["cursor"])
+        self.assertFalse(corrected["reset"])
+        self.assert_group_at(corrected, half["now"], original)
+        self.send(Link(NORTH), Link(NORTH, head=SOUTH), heads=(HEAD, SOUTH))
+        self.group("unresolved", NORTH)
+        self.group("unresolved", NORTH, head=SOUTH)
+        self.assert_group_at(self.snapshot(), half["now"], original)
+
+    def assert_group_at(self, current: dict, slot: int, expected: dict) -> None:
+        for name, agent in self.nodes.items():
+            node, = [row for row in current["agents"] if row["id"] == agent.id]
+            points = [point for point in node["points"] if point["slot"] == slot]
+            self.assertEqual(len(points), 1, f"Missing or duplicate point for {name} at {slot}")
+            self.assertIn(expected, points[0]["membership"], name)
+
+    def test_wrong_port_and_skipped_ticks_break_reciprocal_agreement(self) -> None:
+        for _ in range(3):
+            self.send(Link(NORTH, port_mismatch=True))
+        self.group("unresolved", NORTH)
+        for step in (1, 1, 2, 1):
+            self.send(Link(NORTH), step=step)
+            self.group("unresolved", NORTH)
+        self.send(Link(NORTH))
+        self.group("inferred", NORTH)
+
+    def test_expired_peer_addresses_do_not_block_new_workers(self) -> None:
+        self.send(*PARTIAL)
+        previous = self.group("unresolved", NORTH, SOUTH)
+        self.action(previous, "confirm")
+        self.tick += 900
+        self.assertEqual(self.snapshot()["membership"], [])
+        self.nodes = {name: self.register("Replacement " + name) for name in NODES}
+        self.sessions = {name: node.session(self.hub) for name, node in self.nodes.items()}
+        self.send(*PARTIAL)
+        replacement = self.group("unresolved", NORTH, SOUTH)
+        self.assertNotEqual(replacement["id"], previous["id"])
+        for _ in range(3):
+            self.send(*FULL)
+        self.group("inferred", NORTH, SOUTH)
+
+    def test_review_requires_an_administrator_and_a_current_revision(self) -> None:
+        self.send(*PARTIAL)
+        proposal = self.group("unresolved", NORTH, SOUTH)
+        client = Client(self.hub)
+        client.request("/matches").expect(303, "/login")
+        page = self.admin.request("/matches").expect(200)
+        require_private(page)
+        fields = {"csrf": page.csrf(), "revision": proposal["revision"]}
+        for verb in ("confirm", "dismiss"):
+            path = f"/api/v1/matches/{proposal['id']}/{verb}"
+            client.request(path, fields).expect(401)
+            self.admin.request(path, fields, origin="https://other.invalid").expect(403)
+            self.admin.request(path, {**fields, "csrf": "forged"}).expect(403)
+            self.admin.request(path, {"csrf": fields["csrf"]}).expect(400)
+        self.assertEqual(self.group("unresolved", NORTH, SOUTH), proposal)
+        self.send(*PARTIAL, model="Birch")
+        current = self.group("unresolved", NORTH, SOUTH)
+        self.assertEqual(current["id"], proposal["id"])
+        self.assertNotEqual(current["revision"], proposal["revision"])
+        for verb in ("confirm", "dismiss"):
+            self.assertEqual(self.action(proposal, verb, 409), current)
+        confirmed = self.action(current, "confirm")
+        self.assertEqual(confirmed, self.group("confirmed", NORTH, SOUTH))
+        self.assertEqual(self.action(current, "dismiss", 409), confirmed)
+        self.send(*PARTIAL, model="Cedar")
+        withdrawn = self.group("unresolved", NORTH, SOUTH)
+        self.send(*PARTIAL, heads=())
+        self.assertEqual(self.snapshot()["membership"], [])
+        self.assertIsNone(self.action(withdrawn, "confirm", 409))
+
+    def test_a_conflicting_head_revokes_the_previous_confirmation(self) -> None:
+        one_sided = Link(NORTH, reciprocal=False)
+        self.send(one_sided)
+        self.action(self.group("unresolved", NORTH), "confirm")
+        self.group("confirmed", NORTH)
+        self.send(one_sided, Link(NORTH, head=SOUTH), heads=(HEAD, SOUTH))
+        self.group("unresolved", NORTH)
+        self.group("unresolved", NORTH, head=SOUTH)
+        self.send(one_sided)
+        self.group("unresolved", NORTH)
+
+    def test_confirmation_requires_fresh_evidence_after_restart_or_lapse(self) -> None:
+        self.send(*PARTIAL)
+        proposal = self.group("unresolved", NORTH, SOUTH)
+        self.action(proposal, "confirm")
+        self.send(*PARTIAL)
+        self.group("confirmed", NORTH, SOUTH)
+        self.hub.restart()
+        self.connect()
+        self.assertEqual(self.snapshot()["membership"], [])
+        self.send(*PARTIAL, order=(HEAD,))
+        self.assertFalse(any(row["status"] == "confirmed" for row in self.snapshot()["membership"]))
+        self.send(*PARTIAL)
+        self.group("confirmed", NORTH, SOUTH)
+        self.tick += 10
+        self.assertEqual(self.snapshot()["membership"], [])
+        self.send(*PARTIAL)
+        self.group("confirmed", NORTH, SOUTH)
+        self.send(*PARTIAL, generation=NEXT_RUN)
+        self.group("unresolved", NORTH, SOUTH, generation=NEXT_RUN)
+
+    def test_dismissal_keeps_workers_separate_until_the_evidence_changes(self) -> None:
+        self.send(*PARTIAL)
+        proposal = self.group("unresolved", NORTH, SOUTH)
+        dismissed = self.action(proposal, "dismiss")
+        self.assertEqual(dismissed["status"], "dismissed")
+        self.assertIs(dismissed["eligible"], True)
+        for _ in range(3):
+            self.send(*PARTIAL)
+            self.assertEqual(self.snapshot()["membership"], [dismissed])
+        self.send(Link(SOUTH, reciprocal=False))
+        candidate = self.group("unresolved", SOUTH)
+        self.action(candidate, "confirm")
+        self.group("confirmed", SOUTH)
+        self.send(*PARTIAL)
+        self.group("unresolved", NORTH, SOUTH)
+
+
+if __name__ == "__main__":
+    print(f"{STORY} on linux/{native_arch()}")
+    unittest.main(verbosity=2)

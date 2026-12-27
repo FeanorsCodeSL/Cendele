@@ -24,7 +24,9 @@ priv fn oldest_slot(now: u64) -> u64 {
 
 priv fn advance_history(ms: u64) needs { Hub } {
     let now = ms / 1000
-    Hub.history_advance(now, oldest_slot(now))
+    let oldest = oldest_slot(now)
+    Hub.history_advance(now, oldest)
+    Hub.expire_latest(oldest)
 }
 
 priv fn history_read(kind: str, id: str, first: u64, last: u64) -> str needs { Hub } {
@@ -82,6 +84,12 @@ priv fn record_history(id: str, observation: str) needs { Hub } {
     }
     let plotted = std.json.encode(sample)
     let point = "{\"slot\":$slot,\"receipt_ms\":$ms,\"observation\":$plotted$fields}"
+    Hub.assign_latest_slot(id, slot)
     Hub.history_add(id, std.json.encode(timeline), slot, ms, keys, point, observation)
     advance_history(ms)
+}
+
+pub fn history_revise(id: str, slot: u64, member: str, json: str) needs { Hub } {
+    if member != "membership" || json.is_empty() { return }
+    Hub.history_revise(id, slot, "$.membership", json)
 }

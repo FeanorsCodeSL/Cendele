@@ -171,3 +171,22 @@ uint64_t hub_history_read(const char *kind, size_t length, const char *id, size_
     }
     abort();
 }
+
+void hub_history_revise(const char *id, size_t length, uint64_t slot, const char *path, size_t path_size,
+                        const char *value, size_t value_size) {
+    const char *queries[] = {
+        "UPDATE pending SET point=json_replace(point,?3,json(?4)) WHERE id=?1 AND slot=?2 "
+            "AND json_type(point,?3) IS NOT NULL AND json_extract(point,?3) IS NOT json(?4)",
+        "INSERT OR REPLACE INTO points(id,slot,point) SELECT id,slot,json_replace(point,?3,json(?4)) "
+            "FROM points WHERE id=?1 AND slot=?2 AND json_type(point,?3) IS NOT NULL "
+            "AND json_extract(point,?3) IS NOT json(?4)"
+    };
+    for (size_t i = 0; i < sizeof queries / sizeof *queries; ++i) {
+        sqlite3_stmt *statement = prepare(queries[i]);
+        bind_text(statement, 1, id, length);
+        sqlite3_bind_int64(statement, 2, slot);
+        bind_text(statement, 3, path, path_size);
+        bind_text(statement, 4, value, value_size);
+        run(statement);
+    }
+}

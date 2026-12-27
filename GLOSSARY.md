@@ -83,3 +83,11 @@ Number of new output tokens generated each second.
 
 **KV cache**
 Memory an inference engine reserves to reuse attention keys and values. The dashboard shows how much of that space is in use.
+
+### Membership
+
+**Inferred match**
+A group of Sparks that supplied consistent evidence of running a model together.
+
+**Confirmed match**
+A proposed group that the administrator accepted for a specific deployment and worker set.
