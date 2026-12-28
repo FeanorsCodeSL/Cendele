@@ -64,11 +64,14 @@ priv fn summarize(readings: Vec<Reading>, placement: str, scenario: str) -> Grou
         let trial = reading.trial
         if trial.placement != placement || trial.scenario != scenario || !ids.insert(trial.pair.clone()) { continue }
         let pair = find_halves(readings, trial)
+        let order = pair_baseline_order(readings, pair)
+        if order is .Some(current) && previous_order == .Some(current) {
+            include(mut group.reasons, "non_alternating_order")
+        }
+        previous_order = order
         if pair.baseline is .Some(off) && pair.monitored is .Some(on) {
             let baseline = readings[off].trial
             let monitored = readings[on].trial
-            if previous_order == .Some(baseline.order) { include(mut group.reasons, "non_alternating_order") }
-            previous_order = .Some(baseline.order)
             check_conditions(baseline, monitored, mut pair.reasons)
             if reference is .Some(first) { check_conditions(readings[first].trial, monitored, mut pair.reasons) }
             if pair.reasons.is_empty() {
@@ -103,15 +106,21 @@ priv fn find_halves(readings: Vec<Reading>, trial: Trial) -> Pair {
     let off = Vec.new<u64>()
     let on = Vec.new<u64>()
     let position: u64 = 0
+    let order_mismatch = false
+    let bad_order = false
     for i in 0..readings.len() {
         let row = readings[i]
         if row.trial.placement != trial.placement || row.trial.scenario != trial.scenario { continue }
         if position > 0 { position += 1 }
         if row.trial.pair != trial.pair { continue }
         if position == 0 { position = 1 }
-        if row.trial.order != position { include(mut pair.reasons, "invalid_order") }
+        if row.trial.order != 1 && row.trial.order != 2 { bad_order = true }
+        if row.trial.order != position { order_mismatch = true }
         if row.trial.enabled { on.push(i) } else { off.push(i) }
         for reason in row.reasons { include(mut pair.reasons, reason) }
+    }
+    if bad_order || (order_mismatch && off.len() + on.len() > 1) {
+        include(mut pair.reasons, "invalid_order")
     }
     if off.is_empty() { pair.reasons.push("missing_baseline") }
     if on.is_empty() { pair.reasons.push("missing_monitored") }
@@ -119,6 +128,21 @@ priv fn find_halves(readings: Vec<Reading>, trial: Trial) -> Pair {
     if off.len() == 1 { pair.baseline = .Some(off[0]) }
     if on.len() == 1 { pair.monitored = .Some(on[0]) }
     pair
+}
+
+priv fn pair_baseline_order(readings: Vec<Reading>, pair: Pair) -> Option<u64> {
+    if pair.reasons.contains("invalid_order") || pair.reasons.contains("duplicate_half") { return .None }
+    if pair.baseline is .Some(off) {
+        let order = readings[off].trial.order
+        if order == 1 || order == 2 { return .Some(order) }
+        return .None
+    }
+    if pair.monitored is .Some(on) {
+        let order = readings[on].trial.order
+        if order == 1 { return .Some(2) }
+        if order == 2 { return .Some(1) }
+    }
+    .None
 }
 
 priv fn check_conditions(a: Trial, b: Trial, mut reasons: Vec<str>) {
