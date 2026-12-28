@@ -204,6 +204,12 @@ class Registration(unittest.TestCase):
             b"{", b'{"version":1}\x00', json.dumps(next_report).encode() + b"{}",
             {**next_report, "sequence": "2"}, {**next_report, "measurements": []},
             {**next_report, "measurements": {"memory_available": -1}},
+            {**next_report, "measurements": {"memory_total": 2**53, "memory_available": 1024}},
+            {**next_report, "measurements": {"memory_available": 2**53}},
+            {**next_report, "services": [{
+                "endpoint": "127.0.0.1:8000", "generation": "run-1", "names": [],
+                "engines": [], "available": False, "missing_seconds": 2**53,
+            }]},
             {**next_report, "peers": [{}] * 33}, {**next_report, "services": [{}] * 9},
         ):
             agent.send(self.hub, malformed).expect(400)
@@ -222,6 +228,17 @@ class Registration(unittest.TestCase):
         self.assertEqual(self.row(name)["latest"], next_report)
         agent.send(self.hub, report(fresh, 1)).expect(204)
         self.assertEqual(self.row(name)["latest"], report(fresh, 1))
+        self.hub.set_time(self.now + 2)
+        boundary = report(
+            fresh, 2,
+            measurements={"memory_total": 2**53 - 1, "memory_available": 2**53 - 1},
+            services=[{
+                "endpoint": "127.0.0.1:8000", "generation": "run-1", "names": [],
+                "engines": [], "available": False, "missing_seconds": 2**53 - 1,
+            }],
+        )
+        agent.send(self.hub, boundary).expect(204)
+        self.assertEqual(self.row(name)["latest"], boundary)
 
     def test_restart_retains_credentials_but_forgets_reports_and_sessions(self) -> None:
         name = "Persistent"

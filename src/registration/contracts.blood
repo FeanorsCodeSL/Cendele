@@ -86,6 +86,11 @@ priv fn in_range(value: Option<f64>, low: f64, high: f64) -> bool {
     true
 }
 
+priv fn safe_int(value: Option<u64>) -> bool {
+    if value is .Some(v) { return v <= 9007199254740991 }
+    true
+}
+
 priv fn safe_label(label: str, separators: str, size: u64) -> bool {
     if label.is_empty() || label.len() > size { return false }
     for c in label.chars() {
@@ -113,6 +118,7 @@ priv fn valid_network(paths: Vec<NetworkPath>) -> bool {
 priv fn valid_service(service: ServiceEvidence) -> bool {
     if !safe_label(service.endpoint, ".:-[]", 96) || !safe_label(service.generation, "-_.:", 96) { return false }
     if service.names.len() > 16 || service.engines.len() > 16 { return false }
+    if !safe_int(service.missing_seconds) { return false }
     for name in service.names {
         if !safe_label(name, "._-/:", 160) || name.starts_with("/") || name.starts_with(".") { return false }
         let separators: u64 = 0
@@ -135,6 +141,7 @@ pub fn valid_observation(sample: Observation) -> bool {
        !in_range(sample.measurements.gpu_celsius, -273.15, 1000.0) ||
        !in_range(sample.measurements.system_celsius, -273.15, 1000.0) ||
        !valid_network(sample.measurements.network) { return false }
+    if !safe_int(sample.measurements.memory_total) || !safe_int(sample.measurements.memory_available) { return false }
     if sample.measurements.memory_total is .Some(total) {
         if total == 0 { return false }
         if sample.measurements.memory_available is .Some(available) && available > total { return false }
