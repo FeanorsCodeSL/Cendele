@@ -116,3 +116,43 @@ test "the volatile membership cache drops an expired source even without further
     advance_membership(mut state, 903)
     assert state.sources.is_empty()
 }
+
+test "compact conflict bitmasks isolate per-worker overlaps and stay within startup budget" {
+    let workers: Vec<str> = ["w1", "w2"]
+    let limit = max_mask(workers.len())
+    assert limit == 7
+    let rival_w1 = Membership {
+        id: "r1", revision: "rev", head: "other", endpoint: "127.0.0.1:8000",
+        generation: "run", model: "Atlas", workers: ["w1"], status: "unresolved",
+        basis: "competing", eligible: false, reviewable: true
+    }
+    let rival_w2 = Membership {
+        id: "r1", revision: "rev", head: "other", endpoint: "127.0.0.1:8000",
+        generation: "run", model: "Atlas", workers: ["w2"], status: "unresolved",
+        basis: "competing", eligible: false, reviewable: true
+    }
+    let rival_identity = match_digest("other|Atlas")
+    let candidates: Vec<Candidate> = [Candidate { row: rival_w1.clone(), identity: rival_identity.clone(), evidence: "ev" }]
+    let saved = choice_conflicts("self", "head", workers, candidates)
+    assert saved.len() == 1
+    assert parse_conflict(saved[0], limit).is_some()
+    assert known_conflict(saved, rival_identity, limit, overlap_mask("head", workers, rival_w1))
+    assert !known_conflict(saved, rival_identity, limit, overlap_mask("head", workers, rival_w2))
+    assert parse_conflict("not-hex:1", limit).is_none()
+    assert parse_conflict("${conflict_tag(rival_identity)}:0", limit).is_none()
+    assert parse_conflict("${conflict_tag(rival_identity)}:8", limit).is_none()
+    let dense_conflicts = Vec.new<str>()
+    for k in 0..135 {
+        dense_conflicts.push("${conflict_tag(match_digest("rival-$k"))}:7")
+    }
+    let dense = Vec.new<MatchChoice>()
+    for i in 0..128 {
+        let id = match_digest("choice-$i")
+        dense.push(MatchChoice {
+            id: id.clone(), head: match_digest("head-$i"), identity: id.clone(), evidence: id,
+            workers: [match_digest("worker-1"), match_digest("worker-2")],
+            status: "dismissed", conflicts: dense_conflicts.clone()
+        })
+    }
+    assert std.json.encode(dense).len() < 1048576
+}

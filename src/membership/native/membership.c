@@ -52,6 +52,7 @@ bool hub_membership_open(void) {
 }
 
 bool hub_membership_save(const char *choices, size_t size) {
+    if (!size || size > 1048576) return false;
     sqlite3_stmt *statement = prepare("UPDATE membership SET choices=? WHERE id=1");
     bool saved = statement && !sqlite3_bind_text(statement, 1, choices, (int)size, SQLITE_STATIC) &&
                  sqlite3_step(statement) == SQLITE_DONE && sqlite3_changes(database) == 1;

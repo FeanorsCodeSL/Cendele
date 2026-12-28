@@ -457,6 +457,138 @@ class PendingChoices(HistoryCase):
                 self.assertEqual((after_changed["status"], after_changed["eligible"]), ("unresolved", False))
 
 
+class ConflictRetention(HistoryCase):
+    def setUp(self) -> None:
+        self.nodes = {name: self.register(name + " " + self.id().split(".")[-1]) for name in FOUR_NODES}
+        self.connect()
+
+    def connect(self) -> None:
+        self.sessions = {name: node.session(self.hub) for name, node in self.nodes.items()}
+        self.sender = self.channel(Client(self.hub))
+        self.viewer = self.channel(self.admin)
+        initial = self.viewer.snapshot(0)
+        self.start = (initial["now"] + 1000) * 1000
+        self.subnet = len(initial["agents"]) + 100
+        self.ticks = {name: 0 for name in FOUR_NODES}
+
+    def send_at(self, offset_ms: int, *links: Link, heads: tuple[str, ...] = (HEAD,),
+                model: str = "Atlas", generation: str = RUN, order: tuple[str, ...] = FOUR_NODES) -> None:
+        for name in order:
+            self.ticks[name] += 1
+        for name, sample in build_observations(FOUR_NODES, self.subnet, self.sessions, self.ticks, links,
+                                               heads=heads, model=model, generation=generation, order=order):
+            self.sender.send(self.start + offset_ms, self.nodes[name], sample)
+
+    def decide(self, offset_ms: int, verb: str = "confirm", head: str = HEAD, status: int = 200) -> dict | str:
+        rows = self.viewer.snapshot(self.start + offset_ms)["membership"]
+        match, = [item for item in rows if item["head"] == self.nodes[head].id]
+        path = f"/api/v1/matches/{match['id']}/{verb}"
+        csrf = self.admin.request("/matches").expect(200).csrf()
+        reply = self.admin.request(path, {"csrf": csrf, "revision": match["revision"]}).expect(status)
+        return json.loads(reply.text) if status == 200 else reply.text
+
+    def head_row(self, offset_ms: int, head: str = HEAD) -> dict:
+        rows = self.viewer.snapshot(self.start + offset_ms)["membership"]
+        match, = [item for item in rows if item["head"] == self.nodes[head].id]
+        return match
+
+    def update_choices_db(self, script: str) -> None:
+        from chromium import IMAGE
+        from hub import docker
+
+        docker("run", "--rm", "--network", "none", "-v", f"{self.hub.volume}:/data",
+               "--user", self.hub.shell("id -u"), "--entrypoint", "python3",
+               IMAGE, "-c", script)
+
+    def test_known_competitor_claiming_second_worker_during_lapse_revokes_choice(self) -> None:
+        initial_links = (Link(NORTH, reciprocal=False), Link(SOUTH, reciprocal=False),
+                         Link(SOUTH, head=OTHER, reciprocal=False))
+        expanded_links = (Link(NORTH, reciprocal=False), Link(NORTH, head=OTHER, reciprocal=False),
+                          Link(SOUTH, reciprocal=False), Link(SOUTH, head=OTHER, reciprocal=False))
+        self.send_at(1000, *initial_links, heads=(HEAD, OTHER), order=FOUR_NODES)
+        self.assertEqual(self.decide(1000)["status"], "confirmed")
+        for ms in (2000, 3000):
+            self.send_at(ms, *initial_links, heads=(HEAD, OTHER), order=(HEAD, NORTH, OTHER))
+        self.send_at(4000, *expanded_links, heads=(HEAD, OTHER), order=(HEAD, NORTH, OTHER))
+        revoked = self.head_row(4000)
+        self.assertEqual((revoked["status"], revoked["basis"], revoked["eligible"]),
+                         ("unresolved", "competing", False))
+        self.send_at(5000, *initial_links, heads=(HEAD, OTHER), order=FOUR_NODES)
+        after = self.head_row(5000)
+        self.assertEqual((after["status"], after["eligible"]), ("unresolved", False))
+
+    def test_legacy_persisted_choice_backfills_conflicts_on_exact_match(self) -> None:
+        links = (Link(NORTH, reciprocal=False), Link(NORTH, head=OTHER, reciprocal=False),
+                 Link(SOUTH, reciprocal=False))
+        self.send_at(1000, *links, heads=(HEAD, OTHER), order=FOUR_NODES)
+        self.assertEqual(self.decide(1000)["status"], "confirmed")
+        self.update_choices_db(
+            "import json, sqlite3\n"
+            "c = sqlite3.connect('/data/hub.db')\n"
+            "rows = json.loads(c.execute('SELECT choices FROM membership WHERE id=1').fetchone()[0])\n"
+            "for r in rows:\n"
+            "    r.pop('conflicts', None)\n"
+            "c.execute('UPDATE membership SET choices=? WHERE id=1', (json.dumps(rows),))\n"
+            "c.commit()\n"
+        )
+        self.hub.restart()
+        self.connect()
+        self.send_at(1000, *links, heads=(HEAD, OTHER), order=(HEAD, OTHER, SOUTH, NORTH))
+        matched = self.head_row(1000)
+        self.assertEqual((matched["status"], matched["eligible"]), ("confirmed", True))
+        for ms in (2000, 3000, 4000):
+            self.send_at(ms, *links, heads=(HEAD, OTHER), order=(HEAD, NORTH, OTHER))
+        lapsed = self.head_row(4000)
+        self.assertEqual((lapsed["status"], lapsed["basis"], lapsed["eligible"]),
+                         ("unresolved", "stale", False))
+        self.send_at(5000, *links, heads=(HEAD, OTHER), order=FOUR_NODES)
+        recovered = self.head_row(5000)
+        self.assertEqual((recovered["status"], recovered["eligible"]), ("confirmed", True))
+
+    def test_persisted_choices_enforces_one_mib_startup_budget(self) -> None:
+        self.addCleanup(
+            lambda: self.update_choices_db(
+                "import sqlite3\n"
+                "c = sqlite3.connect('/data/hub.db')\n"
+                "c.execute(\"UPDATE membership SET choices='[]' WHERE id=1\")\n"
+                "c.commit()\n"
+            )
+        )
+        self.update_choices_db(
+            "import json, sqlite3\n"
+            "c = sqlite3.connect('/data/hub.db')\n"
+            "rows = []\n"
+            "workers = [f'{w:064x}' for w in range(1, 32)]\n"
+            "conflicts = [f'{k:024x}:7' for k in range(1, 140)]\n"
+            "i = 1\n"
+            "while len(rows) < 250:\n"
+            "    item = {'id': f'{i:064x}', 'head': f'{(i+1000):064x}', 'identity': f'{i:064x}', "
+            "'evidence': f'{i:064x}', 'workers': workers, 'status': 'dismissed', 'conflicts': conflicts}\n"
+            "    if len(json.dumps(rows + [item], separators=(',', ':'))) > 1048500:\n"
+            "        break\n"
+            "    rows.append(item)\n"
+            "    i += 1\n"
+            "tail = {'id': f'{i:064x}', 'head': f'{(i+1000):064x}', 'identity': f'{i:064x}', "
+            "'evidence': f'{i:064x}', 'workers': workers[:1], 'status': 'dismissed', 'conflicts': []}\n"
+            "while len(json.dumps(rows + [tail], separators=(',', ':'))) <= 1048450:\n"
+            "    tail['conflicts'].append(f'{len(tail[\"conflicts\"])+1:024x}:1')\n"
+            "tail['conflicts'].pop()\n"
+            "rows.append(tail)\n"
+            "blob = json.dumps(rows, separators=(',', ':'))\n"
+            "assert 1048350 <= len(blob) <= 1048576, len(blob)\n"
+            "c.execute('UPDATE membership SET choices=? WHERE id=1', (blob,))\n"
+            "c.commit()\n"
+        )
+        self.hub.restart()
+        self.connect()
+        links = (Link(NORTH, reciprocal=False), Link(SOUTH, reciprocal=False))
+        self.send_at(1000, *links, heads=(HEAD,), order=(HEAD, NORTH, SOUTH))
+        self.decide(1000, "confirm", status=503)
+        self.hub.restart()
+        self.connect()
+        self.assertEqual(self.viewer.snapshot(self.start + 1000)["membership"], [])
+
+
 if __name__ == "__main__":
     print(f"{STORY} on linux/{native_arch()}")
     unittest.main(verbosity=2)
