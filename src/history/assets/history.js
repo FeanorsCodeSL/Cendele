@@ -100,12 +100,15 @@
         }
     }
 
-    document.addEventListener("cendele:snapshot", event => receive(event.detail))
-    document.addEventListener("cendele:disconnected", () => {
+    function showDisconnected() {
         for (const card of cards.values()) {
             card.status.textContent = "Hub disconnected"
             card.status.dataset.warning = "true"
         }
-    })
+    }
+
+    document.addEventListener("cendele:snapshot", event => receive(event.detail))
+    document.addEventListener("cendele:disconnected", showDisconnected)
     if (state.snapshot) receive(state.snapshot)
+    if (document.documentElement.dataset.connection === "disconnected") showDisconnected()
 })()

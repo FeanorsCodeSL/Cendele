@@ -265,19 +265,24 @@
 
     function showReadings(card, agent) {
         const live = history.selected === null
+        const offline = live && agent.status === "offline"
+        const awaiting = live && agent.status === "awaiting"
         const sample = live ? agent.latest : history.point(agent.id, history.selected)?.observation
-        const gap = live ? agent.age_ms >= 1000 : !sample
-        card.classList.toggle("gap", gap)
+        const gap = live ? !offline && !awaiting && agent.age_ms >= 1000 : !sample
+        card.classList.toggle("gap", offline || gap)
         for (const cell of card.querySelectorAll('[data-hardware-field^="gpu_"]')) {
-            cell.classList.toggle("missing", gap || !Number.isFinite(sample?.measurements[cell.dataset.hardwareField]))
+            cell.classList.toggle("missing",
+                offline || awaiting || gap || !Number.isFinite(sample?.measurements[cell.dataset.hardwareField]))
         }
         const summary = card.querySelector(".port-summary")
         const paths = sample?.measurements.network
         const speed = path => (path.rx_bps ?? 0) + (path.tx_bps ?? 0)
         const port = paths?.reduce((best, path) => !best || speed(path) > speed(best) ? path : best, null)
-        if (!port || gap) {
+        if (offline || awaiting || gap || !port) {
             summary.firstElementChild.textContent = "Network"
-            summary.lastElementChild.textContent = gap ? "Gap" : "Unavailable"
+            summary.lastElementChild.textContent = offline ? "Offline"
+                : awaiting ? "Awaiting data"
+                : gap ? "Gap" : "Unavailable"
             return
         }
         summary.firstElementChild.textContent = (port.transport === "rdma" ? "RDMA " : "Ethernet ") + port.port
@@ -331,8 +336,31 @@
             showCards()
         }
         for (const path of document.querySelectorAll(".marker")) {
-            path.setAttribute("d", selected === null ? "" : "M" + xPosition(selected) + " 0V160")
+            if (selected === null) {
+                path.setAttribute("d", "")
+                continue
+            }
+            const memory = Boolean(path.closest(".memory-history"))
+            const x = memory ? 899 + selected - snapshot.now : xPosition(selected)
+            path.setAttribute("d", "M" + x + " 0V" + (memory ? 96 : 160))
         }
+    }
+
+    function showDisconnected() {
+        if (state.snapshot) {
+            controls(false)
+        } else {
+            timeLabel.textContent = "Hub disconnected"
+            timeLabel.dataset.live = "false"
+            range.disabled = true
+            range.setAttribute("aria-valuetext", timeLabel.textContent)
+            earlier.disabled = true
+            later.disabled = true
+            resume.hidden = true
+        }
+        reporting.textContent = ""
+        notice.textContent = ""
+        document.getElementById("plot-state").textContent = "Hub disconnected · Chart paused"
     }
 
     window.addEventListener("resize", updateTicks)
@@ -341,11 +369,7 @@
         notice.textContent = event.detail.expired ? "Selection expired. Showing live readings." : ""
         render()
     })
-    document.addEventListener("cendele:disconnected", () => {
-        controls(false)
-        reporting.textContent = ""
-        notice.textContent = ""
-        document.getElementById("plot-state").textContent = "Hub disconnected · Chart paused"
-    })
+    document.addEventListener("cendele:disconnected", showDisconnected)
     render()
+    if (document.documentElement.dataset.connection === "disconnected") showDisconnected()
 })()

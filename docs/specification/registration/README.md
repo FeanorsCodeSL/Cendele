@@ -68,7 +68,7 @@ See [PAIR-01 product contract](stories/pairing.md) and the [verification playboo
 | `sudo sh deploy/agent/install.sh PATH_TO_BINARY` | Root (`id -u == 0`) | Creates `cendele` system account, `/var/lib/cendele` (`0700`), `/etc/cendele` (`0755`), installs `/usr/local/bin/cendele` and `cendele-agent.service`, reloads systemd | Exit `0` installed, `1` invalid existing `cendele` account, `2` bad usage or non-root |
 | `window.cendele` | Authenticated overview (`/`), Spark detail (`/sparks/{agentId}`), or Review match (`/matches`) page | Exposes shared `snapshot`, `connected`, `lastUpdate`, `seriesValue`, and frozen `fields` registry | Browser global populated by `/assets/snapshot.js` |
 | `cendele:snapshot` | Authenticated overview (`/`), Spark detail (`/sparks/{agentId}`), or Review match (`/matches`) page | Dispatched on `document` after each valid 1 Hz snapshot poll | `CustomEvent` whose `detail` holds the parsed snapshot JSON |
-| `cendele:disconnected` | Authenticated overview (`/`), Spark detail (`/sparks/{agentId}`), or Review match (`/matches`) page | Dispatched on `document` when connection transitions from connected to disconnected | `CustomEvent` with no detail; `#connection-warning` shown and `document.documentElement.dataset.connection = "disconnected"` |
+| `cendele:disconnected` | Authenticated overview (`/`), Spark detail (`/sparks/{agentId}`), or Review match (`/matches`) page | Dispatched on `document` when entering the disconnected state (either on initial snapshot failure or when transitioning from connected to disconnected) | `CustomEvent` with no detail; `#connection-warning` shown and `document.documentElement.dataset.connection = "disconnected"` |
 
 ## Architectural decisions
 
