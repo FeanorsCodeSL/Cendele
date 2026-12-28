@@ -119,6 +119,7 @@ priv fn memory_reading(bytes: u64) -> str {
         let rounded = whole + 1
         return "$rounded GiB"
     }
+    if whole == 0 && fraction == 0 && bytes > 0 { return "<0.01 GiB" }
     if fraction == 0 { return "$whole GiB" }
     if fraction < 10 { return "$whole.0$fraction GiB" }
     if fraction % 10 == 0 {
@@ -140,7 +141,8 @@ priv fn spark_card(spark: AgentView, detail: bool) -> str needs { Hub } {
         if sample.measurements.memory_available is .Some(bytes) { reading = memory_reading(bytes) }
     }
     reading = initial_reading(id, reading)
-    html.push("<p>Available memory</p><strong data-memory>$reading</strong></article>")
+    let displayed = escape_text(reading)
+    html.push("<p>Available memory</p><strong data-memory>$displayed</strong></article>")
     html
 }
 
