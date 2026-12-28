@@ -103,8 +103,16 @@ class Registration(unittest.TestCase):
         code = issue_code(self.admin, "Uppercase Spark")
         credential = pair(self.hub, code.upper())
         self.assertEqual(self.row("Uppercase Spark")["id"], credential.id)
-        api(self.hub, PAIR, {"code": code.upper()}).expect(401)
         api(self.hub, SESSION, {}, credential.token).expect(201)
+        mixed = issue_code(self.admin, "Mixed Case Spark")
+        mixed_code = mixed[:16].upper() + mixed[16:].lower()
+        reused = api(self.hub, PAIR, {"code": code.upper()}).expect(401)
+        for bad in (mixed[:-1].upper(), mixed[:-1].upper() + "G", mixed + "0"):
+            rejection = api(self.hub, PAIR, {"code": bad}).expect(401)
+            self.assertEqual(rejection.text, reused.text)
+        second = pair(self.hub, mixed_code)
+        self.assertEqual(self.row("Mixed Case Spark")["id"], second.id)
+        api(self.hub, SESSION, {}, second.token).expect(201)
 
     def test_pairing_waits_through_brief_database_lock(self) -> None:
         csrf = self.admin.request(NEW_SPARK).expect(200).csrf()

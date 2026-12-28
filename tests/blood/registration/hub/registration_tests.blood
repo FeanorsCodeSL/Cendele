@@ -22,12 +22,3 @@ test "memory displayed in GiB rounds to hundredths including a carry and measure
     assert(memory_reading(1610612736) == "1.5 GiB")
     assert(memory_reading(2306867200) == "2.15 GiB")
 }
-
-test "pairing codes normalize ASCII hex case-insensitively and reject invalid input" {
-    assert(pairing_code("0123456789ABCDEF0123456789abcdef") == "0123456789abcdef0123456789abcdef")
-    assert(pairing_code("0123456789ABCDEF0123456789ABCDEF") == "0123456789abcdef0123456789abcdef")
-    assert(pairing_code("0123456789abcdef0123456789abcdef") == "0123456789abcdef0123456789abcdef")
-    assert(pairing_code("0123456789abcdef0123456789abcde") == "")
-    assert(pairing_code("0123456789abcdef0123456789abcdeg") == "")
-    assert(pairing_code("0123456789abcdef0123456789abcdeG") == "")
-}
