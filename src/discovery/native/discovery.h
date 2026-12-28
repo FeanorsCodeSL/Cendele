@@ -14,6 +14,11 @@ struct binding {
     int family;
     bool local;
     bool duplicate;
+    bool specific;
+    bool wildcard;
+    bool wildcard_known;
+    uint8_t duplicate_of;
+    uint8_t handoff_to;
 };
 
 uint64_t discovery_now(void);

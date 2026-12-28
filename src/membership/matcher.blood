@@ -30,6 +30,7 @@ priv struct MatchSource {
     tick: u64
     slot: u64
     receipt: u64
+    admitted: u64 = 0
     addresses: Vec<str>
     peers: Vec<PeerEvidence>
     services: Vec<MatchService>

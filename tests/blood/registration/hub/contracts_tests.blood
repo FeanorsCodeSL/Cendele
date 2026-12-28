@@ -25,3 +25,40 @@ priv fn read_contract_sample(text: str) -> Option<Observation> {
     let report = std.json.decode<Observation>(text) catch { _ => return .None }
     .Some(report)
 }
+
+test "memory bytes and service outage duration enforce JavaScript safe integer bounds" {
+    let valid_text = r#"{"version":1,"generation":"a","sequence":1,"tick":1,"timestamp":1,"measurements":{"memory_total":9007199254740991,"memory_available":9007199254740991},"services":[{"endpoint":"127.0.0.1:8000","generation":"run-1","names":[],"engines":[],"available":false,"missing_seconds":9007199254740991}],"peers":[]}"#
+    let .Some(at_limit) = read_contract_sample(valid_text) else {
+        assert false
+        return
+    }
+    assert valid_observation(at_limit)
+
+    let standalone_ok = r#"{"version":1,"generation":"a","sequence":1,"tick":1,"timestamp":1,"measurements":{"memory_available":9007199254740991},"services":[],"peers":[]}"#
+    let .Some(standalone) = read_contract_sample(standalone_ok) else {
+        assert false
+        return
+    }
+    assert valid_observation(standalone)
+
+    let too_large_total = r#"{"version":1,"generation":"a","sequence":1,"tick":1,"timestamp":1,"measurements":{"memory_total":9007199254740992,"memory_available":1024},"services":[],"peers":[]}"#
+    let .Some(bad_total) = read_contract_sample(too_large_total) else {
+        assert false
+        return
+    }
+    assert !valid_observation(bad_total)
+
+    let too_large_available = r#"{"version":1,"generation":"a","sequence":1,"tick":1,"timestamp":1,"measurements":{"memory_available":9007199254740992},"services":[],"peers":[]}"#
+    let .Some(bad_available) = read_contract_sample(too_large_available) else {
+        assert false
+        return
+    }
+    assert !valid_observation(bad_available)
+
+    let too_large_missing = r#"{"version":1,"generation":"a","sequence":1,"tick":1,"timestamp":1,"measurements":{},"services":[{"endpoint":"127.0.0.1:8000","generation":"run-1","names":[],"engines":[],"available":false,"missing_seconds":9007199254740992}],"peers":[]}"#
+    let .Some(bad_missing) = read_contract_sample(too_large_missing) else {
+        assert false
+        return
+    }
+    assert !valid_observation(bad_missing)
+}

@@ -27,6 +27,7 @@ priv fn advance_history(ms: u64) needs { Hub } {
     let oldest = oldest_slot(now)
     Hub.history_advance(now, oldest)
     Hub.expire_latest(oldest)
+    history_advanced(ms)
 }
 
 priv fn history_read(kind: str, id: str, first: u64, last: u64) -> str needs { Hub } {

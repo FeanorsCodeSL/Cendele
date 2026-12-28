@@ -28,11 +28,11 @@ Read this for the native agent's session handshake, monotonic one-second samplin
 2. After `Bearer` authentication (`401` on invalid or revoked token, `503` on lookup error), `submit_report` in `src/registration/ingest.blood` decodes `ReportHeader` (`400` on missing version or invalid JSON) and requires `header.version == 1` (`422` otherwise).
 3. `submit_report` decodes the full `Observation` (`400` on malformed JSON or mismatched field types) and checks `valid_envelope`: `is_hex(sample.generation, 64)`, `sample.sequence > 0`, and `valid_observation(sample)` in `src/registration/contracts.blood`.
 4. `valid_observation` validates:
-   - `tick`, `sequence`, and `timestamp` each `<= 9007199254740991` (`2^53 - 1`).
+   - `tick`, `sequence`, `timestamp`, optional `memory_total`, optional `memory_available`, and optional `services[].missing_seconds` each `<= 9007199254740991` (`2^53 - 1`).
    - Finite numeric ranges: `memory_stall_pct` and `gpu_pct` in `[0.0, 100.0]`; `gpu_watts` in `[0.0, 100000.0]`; `gpu_celsius` and `system_celsius` in `[-273.15, 1000.0]`; `network[].rx_bps` and `tx_bps` in `[0.0, 1.0e15]`.
-   - When `memory_total` is present: `memory_total > 0` and, if `memory_available` is also present, `memory_available <= memory_total`.
+   - When `memory_total` is present: `memory_total > 0` and, if `memory_available` is also present, `memory_available <= memory_total`; `memory_available` may also appear without `memory_total`.
    - Collection caps and label character sets: `network` `<= 32` (`port` `1..64` in `[A-Za-z0-9-_.:]`, `transport` `"ethernet"` or `"rdma"`, optional `link` `1..32` in `[A-Za-z0-9-_ ]`); `services` `<= 8` (`endpoint` `1..96` in `[A-Za-z0-9.:-\[\]]`, `generation` `1..96` in `[A-Za-z0-9-_.:]`, `names` `<= 16` each `1..160` in `[A-Za-z0-9._-/:]` not starting with `/` or `.` and with at most one `/`, `engines` `<= 16` with `scope` `1..64` in `[A-Za-z0-9-_.:]` and `buckets` `<= 128`); `peers` `<= 32` (ports `1..65535`, IPs `1..45` in `[A-Za-z0-9.:]`); `addresses` `<= 32` (`1..45` in `[A-Za-z0-9.:]`).
-   - Unchecked at admission: `valid_service` does not validate `engine.cache`, `bucket.upper_seconds`, or integer bounds on `tokens`, `waiting`, `first_count`, `bucket.count`, or `missing_seconds`; `valid_observation` does not validate `memory_available` when `memory_total` is absent and applies no `2^53 - 1` cap to `memory_total` or `memory_available`.
+   - Deferred to per-field inference withholding: `valid_service` intentionally does not reject out-of-range `engine.cache`, `bucket.upper_seconds`, or integer bounds on `tokens`, `waiting`, `first_count`, or `bucket.count` at admission so invalid engine metrics are withheld per-field in [Read service performance](../inference/performance.md#derive-service-readings) without discarding the rest of the Spark's observation.
 5. On a valid report, `submit_report` re-encodes `sample` with `std.json.encode(sample)` so unknown optional fields are dropped before storage and downstream hooks (see [Re-encode admitted observations and poll snapshots over HTTP](../../adr/0300-observation-reencode-and-browser-polling.md)).
 6. `hub_accept_observation` in `src/registration/native/hub_registration.c` executes `UPDATE live SET sequence=?1, tick=?2, latest=?3, latest_slot=NULL WHERE id=?4 AND generation=?5 AND sequence<?1 AND tick<?2`:
    - Updated (`1`): calls `report_admitted(id, json)` (handing the sanitized JSON to the [history window](../history/window.md), which assigns `latest_slot` via `hub_assign_latest_slot` and later clears `latest` via `hub_expire_latest` on eviction without resetting `generation`, `sequence`, or `tick`) and replies `204` with an empty body.
@@ -57,7 +57,7 @@ Read this for the native agent's session handshake, monotonic one-second samplin
 - Request body cap: 64 KiB (`65536` bytes) enforced on both agent and Hub (`413`).
 - `Authorization` header cap on Hub: 71 bytes (`"Bearer "` plus 64 lowercase hex characters).
 - Backoff sequence: 1, 2, and 4 ticks (seconds), capped at 4 ticks; at most one upload in flight and no backlog queue.
-- Replay protection: strictly increasing `sequence > 0` and `tick` within a volatile `generation`; `tick`, `sequence`, and `timestamp` capped at `9007199254740991` (`2^53 - 1`).
+- Replay protection: strictly increasing `sequence > 0` and `tick` within a volatile `generation`; `tick`, `sequence`, `timestamp`, `memory_total`, `memory_available`, and `services[].missing_seconds` capped at `9007199254740991` (`2^53 - 1`).
 - Volatile session state: `live` resides in SQLite `TEMP` memory and starts empty after Hub restart or credential replacement.
 
 ## Decisions

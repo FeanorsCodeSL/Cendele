@@ -1,5 +1,6 @@
 import json
 import re
+import time
 import unittest
 
 from agents import report
@@ -184,6 +185,52 @@ class SharedTimeline(HistoryCase):
             view = selected(self.browser, f'{snapshot["boot"]}.{self.start + tick}', 1376)
             self.assert_metrics(view, rate, queue, partial)
 
+    def test_late_revision_after_decision_replacement_preserves_historical_totals(self) -> None:
+        duplicate = Reporter.register(self.admin, "Duplicate owner")
+        base = (self.viewer.snapshot(0)["now"] + 1000) * 1000
+        slot2 = base // 1000 + 2
+        head, worker, bystander = self.nodes
+        head_ip, worker_ip, bystander_ip = "10.1.9.1", "10.1.9.2", "10.1.9.3"
+        head_peer = {"local_ip": head_ip, "local_port": 29501,
+                     "remote_ip": worker_ip, "remote_port": 51000, "worker": False}
+        worker_peer = {"local_ip": worker_ip, "local_port": 51000,
+                       "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+        dup_sample = report(duplicate.generation, 1, tick=1)
+        dup_sample["addresses"] = [worker_ip]
+        self.sender.send(base + 50, duplicate.credential, dup_sample)
+        b1 = report(bystander.generation, slot2 + 10, tick=slot2 + 10,
+                    services=[service(26, 1, generation="bystander")])
+        b1["addresses"] = [bystander_ip]
+        self.sender.send(base + 1500, bystander.credential, b1)
+        for index, offset in ((1, 1500), (2, 2000)):
+            hs = report(head.generation, slot2 + 10 + index, tick=slot2 + 10 + index,
+                        services=[service(index * 42, 3, generation="gamma")], peers=[head_peer])
+            hs["addresses"] = [head_ip]
+            ws = report(worker.generation, slot2 + 10 + index, tick=slot2 + 10 + index, peers=[worker_peer])
+            ws["addresses"] = [worker_ip]
+            self.sender.send(base + offset, head.credential, hs)
+            self.sender.send(base + offset, worker.credential, ws)
+            if index == 1:
+                at_slot1 = self.viewer.snapshot(base + 1500)
+                proposal, = [group for group in at_slot1["membership"] if group["head"] == head.credential.id]
+                self.admin.request(f'/api/v1/matches/{proposal["id"]}/confirm', {
+                    "csrf": self.admin.request("/matches").expect(200).csrf(), "revision": proposal["revision"],
+                }).expect(200)
+        at_3060 = self.viewer.snapshot(base + 3060)
+        collecting, = [group for group in at_3060["membership"] if group["head"] == head.credential.id]
+        self.admin.request(f'/api/v1/matches/{collecting["id"]}/confirm', {
+            "csrf": self.admin.request("/matches").expect(200).csrf(), "revision": collecting["revision"],
+        }).expect(200)
+        b2 = report(bystander.generation, slot2 + 11, tick=slot2 + 11,
+                    services=[service(52, 1, generation="bystander")])
+        b2["addresses"] = [bystander_ip]
+        self.sender.send(base + 3100, bystander.credential, b2)
+        after = self.viewer.snapshot(base + 3100)
+        viewport(self.browser, 1376)
+        self.browser.visit(f'/?at={after["boot"]}.{slot2}')
+        view = selected(self.browser, f'{after["boot"]}.{slot2}', 1376)
+        self.assert_metrics(view, 68, 4, False)
+
     def assert_totals(self, tick: int, rate: int, queue: int, partial: bool) -> None:
         self.assertEqual(self.at(tick)["inference"]["totals"],
                          {"tokens_per_second": rate, "waiting": queue, "partial": partial})
@@ -194,6 +241,173 @@ class SharedTimeline(HistoryCase):
         self.assertRegex(view["metrics"]["waiting"], rf"^{queue}\b")
         self.assertIn("1 of 2" if partial else "2 of 2", view["coverage"])
         self.assertEqual("excluded" in view["coverage"], partial)
+
+
+class OverviewEdgeStates(HistoryCase):
+    with_browser = True
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.awaiting = cls.register_node("Awaiting Spark")
+        cls.offline = cls.register_node("Offline Spark")
+        cls.online = cls.register_node("Online Spark")
+        cls.browser.sign_in(cls.hub)
+
+    @classmethod
+    def register_node(cls, name: str) -> Reporter:
+        return Reporter.register(cls.admin, name)
+
+    def setUp(self) -> None:
+        self.sender = self.channel(Client(self.hub))
+        self.viewer = self.channel(self.admin)
+
+    def test_memory_marker_alignment_port_summary_states_and_initial_disconnect(self) -> None:
+        port = [{"port": "eth0", "transport": "ethernet", "rx_bps": 1048576, "tx_bps": 2097152}]
+        self.sender.send(50000, self.offline.credential, report(
+            self.offline.generation, 1,
+            measurements={"memory_total": 64 << 30, "memory_available": 32 << 30, "gpu_pct": 10, "network": port},
+        ))
+        self.sender.send(50000, self.online.credential, report(
+            self.online.generation, 1,
+            measurements={"memory_total": 64 << 30, "memory_available": 40 << 30, "gpu_pct": 25, "network": port},
+        ))
+        self.sender.send(100000, self.online.credential, report(
+            self.online.generation, 2, tick=51,
+            measurements={"memory_total": 64 << 30, "memory_available": 48 << 30, "gpu_pct": 30, "network": port},
+        ))
+        self.viewer.snapshot(100000)
+
+        viewport(self.browser, 1376)
+        self.browser.visit("/")
+        wait_until(lambda: self.browser.script("return window.cendele?.snapshot?.now === 100"),
+                   "Waiting for short-uptime snapshot")
+
+        def port_summaries() -> dict:
+            return self.browser.script("""
+                return Object.fromEntries([...document.querySelectorAll('.spark-card[data-agent]')].map(card => {
+                    const summary = card.querySelector('.port-summary')
+                    return [card.dataset.agent, [summary.firstElementChild.textContent, summary.lastElementChild.textContent]]
+                }))
+            """)
+
+        live_ports = port_summaries()
+        self.assertEqual(live_ports[self.awaiting.credential.id], ["Network", "Awaiting data"])
+        self.assertEqual(live_ports[self.offline.credential.id], ["Network", "Offline"])
+        self.assertEqual(live_ports[self.online.credential.id][0], "Ethernet eth0")
+
+        for path in ("/", "/sparks/" + self.online.credential.id):
+            with self.subTest(marker_page=path):
+                if path != "/":
+                    self.browser.visit(path)
+                    wait_until(lambda: self.browser.script("return window.cendele?.snapshot?.now === 100"),
+                               "Waiting for detail snapshot")
+                markers = self.browser.script("""
+                    window.cendele.history.select(50)
+                    const card = document.querySelector('.spark-card[data-agent="' + arguments[0] + '"]')
+                    return {
+                        monitor: document.querySelector('#monitor .plot-window svg .marker').getAttribute('d'),
+                        gpu: card.querySelector('.gpu-trend .marker')?.getAttribute('d') ?? null,
+                        memory: card.querySelector('.memory-history svg .marker').getAttribute('d'),
+                        line: card.querySelector('.history-line').getAttribute('d'),
+                    }
+                """, self.online.credential.id)
+                self.assertEqual(markers["monitor"], "M450 0V160")
+                if path == "/":
+                    self.assertEqual(markers["gpu"], "M450 0V160")
+                self.assertEqual(markers["memory"], "M849 0V96")
+                self.assertIn("M849 ", markers["line"])
+                if path == "/":
+                    hist_ports = port_summaries()
+                    self.assertEqual(hist_ports[self.offline.credential.id][0], "Ethernet eth0")
+                    self.assertEqual(hist_ports[self.awaiting.credential.id], ["Network", "Gap"])
+                cleared = self.browser.script("""
+                    window.cendele.history.select(null)
+                    return [...document.querySelectorAll('.marker')].map(node => node.getAttribute('d'))
+                """)
+                self.assertTrue(all(value == "" for value in cleared))
+
+        self.viewer.snapshot(101500)
+        self.browser.visit("/")
+        wait_until(lambda: self.browser.script("return window.cendele?.snapshot?.now === 101"),
+                   "Waiting for brief online gap")
+        gap_ports = port_summaries()
+        self.assertEqual(gap_ports[self.online.credential.id], ["Network", "Gap"])
+        self.assertEqual(gap_ports[self.offline.credential.id], ["Network", "Offline"])
+        self.assertEqual(gap_ports[self.awaiting.credential.id], ["Network", "Awaiting data"])
+
+        self.sender.send(102000, self.online.credential, report(
+            self.online.generation, 3, tick=53,
+            measurements={"memory_total": 64 << 30, "memory_available": 48 << 30, "gpu_pct": 30},
+        ))
+        self.viewer.snapshot(102000)
+        wait_until(lambda: self.browser.script("return window.cendele?.snapshot?.now === 102"),
+                   "Waiting for no-network report")
+        self.assertEqual(port_summaries()[self.online.credential.id], ["Network", "Unavailable"])
+
+        for path in ("/", "/sparks/" + self.online.credential.id):
+            with self.subTest(initial_disconnect=path):
+                self.browser.command("/goog/cdp/execute", {"cmd": "Page.enable", "params": {}})
+                hook = self.browser.command("/goog/cdp/execute", {
+                    "cmd": "Page.addScriptToEvaluateOnNewDocument",
+                    "params": {"source": (
+                        "window.__disconnectedEvents = 0; "
+                        "document.addEventListener('cendele:disconnected', () => { window.__disconnectedEvents += 1 })"
+                    )},
+                })["identifier"]
+                connection(self.browser, True)
+                try:
+                    self.browser.visit(path)
+                    wait_until(lambda: self.browser.script(
+                        "return document.documentElement.dataset.connection === 'disconnected'"
+                    ), "Waiting for initial disconnect")
+                    time.sleep(1.5)
+                    state = self.browser.script("""
+                        const time = document.getElementById('view-time')
+                        const range = document.getElementById('timeline')
+                        return {
+                            events: window.__disconnectedEvents,
+                            time: time.textContent,
+                            live: time.dataset.live,
+                            valuetext: range.getAttribute('aria-valuetext'),
+                            disabled: [range.disabled, document.getElementById('earlier').disabled,
+                                       document.getElementById('later').disabled],
+                            backHidden: document.getElementById('back-live').hidden,
+                            plotState: document.getElementById('plot-state').textContent,
+                            warning: document.getElementById('connection-warning').textContent,
+                            statuses: [...document.querySelectorAll('.history-status')].map(el => [el.textContent, el.dataset.warning]),
+                        }
+                    """)
+                    self.assertEqual(state["events"], 1)
+                    self.assertEqual(state["time"], "Hub disconnected")
+                    self.assertEqual(state["live"], "false")
+                    self.assertEqual(state["valuetext"], "Hub disconnected")
+                    self.assertEqual(state["disabled"], [True, True, True])
+                    self.assertTrue(state["backHidden"])
+                    self.assertEqual(state["plotState"], "Hub disconnected · Chart paused")
+                    self.assertEqual(state["warning"], "Hub disconnected. Retrying.")
+                    self.assertTrue(state["statuses"] and all(row == ["Hub disconnected", "true"] for row in state["statuses"]))
+                finally:
+                    connection(self.browser, False)
+                    self.browser.command("/goog/cdp/execute", {
+                        "cmd": "Page.removeScriptToEvaluateOnNewDocument",
+                        "params": {"identifier": hook},
+                    })
+                wait_until(lambda: self.browser.script(
+                    "return document.documentElement.dataset.connection === 'connected' && document.getElementById('view-time').textContent.startsWith('Live')"
+                ), "Waiting for recovery from initial disconnect")
+                connection(self.browser, True)
+                try:
+                    wait_until(lambda: self.browser.script(
+                        "return document.documentElement.dataset.connection === 'disconnected'"
+                    ), "Waiting for subsequent disconnect")
+                    time.sleep(1.5)
+                    self.assertEqual(self.browser.script("return window.__disconnectedEvents"), 2)
+                finally:
+                    connection(self.browser, False)
+                wait_until(lambda: self.browser.script(
+                    "return document.documentElement.dataset.connection === 'connected'"
+                ), "Waiting for recovery from subsequent disconnect")
 
 
 if __name__ == "__main__":

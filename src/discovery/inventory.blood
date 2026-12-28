@@ -91,8 +91,8 @@ priv fn due_inventory(state: ServiceState, metrics: ServiceMetrics, tick: u64) -
 }
 
 priv fn update_inventory(mut state: ServiceState, metrics: ServiceMetrics, tick: u64,
-                         inventory: Option<str>, run_id: str) {
-    let changed = changed_run(state, metrics, tick)
+                         inventory: Option<str>, run_id: str, rotated: bool) {
+    let changed = rotated || changed_run(state, metrics, tick)
     if inventory is .Some(body) {
         state.names = model_names(metrics.model, body)
         state.refresh_at = tick + 15
@@ -102,7 +102,7 @@ priv fn update_inventory(mut state: ServiceState, metrics: ServiceMetrics, tick:
         changed = true
     }
     if changed {
-        if !metrics.start.is_empty() && metrics.start != state.start {
+        if !rotated && !metrics.start.is_empty() && metrics.start != state.start {
             state.generation = "start-${metrics.start}"
         } else {
             state.generation = run_id.clone()

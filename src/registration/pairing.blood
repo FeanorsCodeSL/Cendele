@@ -22,6 +22,11 @@ priv fn is_hex(value: str, length: u64) -> bool {
     true
 }
 
+priv fn pairing_code(value: str) -> str {
+    let lower = std.text.ascii_lower_str(value)
+    if is_hex(lower, 32) { lower } else { "" }
+}
+
 priv fn valid_display_name(name: str) -> bool {
     let length: u64 = 0
     for ch in name.chars() {
@@ -49,8 +54,9 @@ priv fn pair_agent() needs { Hub } {
         respond(503, "Pairing unavailable.")
         return
     }
+    let code = pairing_code(request.code)
     let out = Vec.filled<u8>(64, 0)
-    let accepted = if is_hex(request.code, 32) { Hub.consume_pairing(request.code, token, mut out) } else { 0 }
+    let accepted = if !code.is_empty() { Hub.consume_pairing(code, token, mut out) } else { 0 }
     if accepted < 0 || (accepted == 0 && !Hub.record("pair", false)) {
         respond(503, "Pairing unavailable.")
     } else if accepted == 0 {

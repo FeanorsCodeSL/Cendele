@@ -42,10 +42,11 @@
         const last = state.lastUpdate ? " Last update at " + state.lastUpdate.toLocaleTimeString() + "." : ""
         warning.textContent = "Hub disconnected. Retrying." + last
         warning.hidden = false
+        const wasDisconnected = document.documentElement.dataset.connection === "disconnected"
         document.documentElement.dataset.connection = "disconnected"
         const wasConnected = state.connected
         state.connected = false
-        if (wasConnected) document.dispatchEvent(new CustomEvent("cendele:disconnected"))
+        if (wasConnected || !wasDisconnected) document.dispatchEvent(new CustomEvent("cendele:disconnected"))
     }
 
     async function refresh() {

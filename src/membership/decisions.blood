@@ -8,12 +8,25 @@ priv struct MatchChoice {
     evidence: str
     workers: Vec<str>
     status: str
+    conflicts: Vec<str> = Vec.new()
+    rivals: Vec<str> = Vec.new()
+}
+
+@derive(std.Json)
+priv struct RetiredChoice {
+    choice: MatchChoice
+    since: u64
+    until: u64
 }
 
 @derive(std.Json)
 priv struct MembershipState {
     sources: Map<str, MatchSource> = Map.new()
     pending: Map<str, MatchSource> = Map.new()
+    preserved: Map<str, MatchSource> = Map.new()
+    decided: Map<str, u64> = Map.new()
+    retired: Vec<RetiredChoice> = []
+    admitted: u64 = 0
     choices: Vec<MatchChoice>
     dirty: bool = false
 }
@@ -28,6 +41,108 @@ priv fn membership_data() -> str needs { Hub } {
     std.text.from_utf8_slice(buf[0..size]) ?? ""
 }
 
+priv fn conflict_tag(identity: str) -> str {
+    let bytes = std.bytes.of_str(identity)
+    if bytes.len() < 24 { return identity.clone() }
+    std.text.from_utf8_slice(bytes[0..24]) ?? ""
+}
+
+priv fn max_mask(worker_count: u64) -> u64 {
+    let limit: u64 = 2
+    for _ in 0..worker_count { limit *= 2 }
+    limit - 1
+}
+
+priv fn overlap_mask(head: str, workers: Vec<str>, other: Membership) -> u64 {
+    let mask: u64 = 0
+    if other.workers.contains(head) { mask += 1 }
+    let bit: u64 = 2
+    for worker in workers {
+        if other.head == worker || other.workers.contains(worker) { mask += bit }
+        bit *= 2
+    }
+    mask
+}
+
+priv fn mask_covers(have: u64, need: u64) -> bool {
+    let a = have
+    let b = need
+    while b > 0 {
+        if b % 2 == 1 && a % 2 == 0 { return false }
+        a /= 2
+        b /= 2
+    }
+    true
+}
+
+priv fn mask_or(first: u64, second: u64) -> u64 {
+    let result: u64 = 0
+    let bit: u64 = 1
+    let a = first
+    let b = second
+    while a > 0 || b > 0 {
+        if a % 2 == 1 || b % 2 == 1 { result += bit }
+        a /= 2
+        b /= 2
+        bit *= 2
+    }
+    result
+}
+
+priv fn parse_conflict(entry: str, limit: u64) -> Option<(str, u64)> {
+    let parts = entry.split(":")
+    if parts.len() != 2 || !is_hex(parts[0], 24) { return .None }
+    let mask = std.num.parse_u64(parts[1]) catch { _ => return .None }
+    if mask == 0 || mask > limit || "${parts[0]}:$mask" != entry { return .None }
+    .Some((parts[0].clone(), mask))
+}
+
+priv fn choice_conflicts(id: str, head: str, workers: Vec<str>, candidates: Vec<Candidate>) -> Vec<str> {
+    let by_tag = Map.new<str, u64>()
+    for other in candidates {
+        if other.row.id == id { continue }
+        let mask = overlap_mask(head, workers, other.row)
+        if mask == 0 { continue }
+        let tag = conflict_tag(other.identity)
+        let combined = if by_tag.lookup(tag) is .Some(prior) { mask_or(prior, mask) } else { mask }
+        by_tag.insert(tag, combined)
+    }
+    let tags = by_tag.keys_view().to_vec()
+    tags.sort()
+    let entries = Vec.new<str>()
+    for tag in tags {
+        if by_tag.lookup(tag) is .Some(mask) { entries.push("$tag:$mask") }
+    }
+    entries
+}
+
+priv fn choice_rivals(id: str, head: str, workers: Vec<str>, candidates: Vec<Candidate>) -> Vec<str> {
+    let seen = Set.new<str>()
+    let rivals = Vec.new<str>()
+    for other in candidates {
+        if other.row.id == id || overlap_mask(head, workers, other.row) == 0 { continue }
+        if other.row.head != head && !workers.contains(other.row.head) && seen.insert(other.row.head.clone()) {
+            rivals.push(other.row.head.clone())
+        }
+        for worker in other.row.workers {
+            if worker != head && !workers.contains(worker) && seen.insert(worker.clone()) {
+                rivals.push(worker.clone())
+            }
+        }
+    }
+    rivals.sort()
+    rivals
+}
+
+priv fn known_conflict(conflicts: Vec<str>, identity: str, limit: u64, need: u64) -> bool {
+    let tag = conflict_tag(identity)
+    for entry in conflicts {
+        let .Some((known_tag, have)) = parse_conflict(entry, limit) else { continue }
+        if known_tag == tag { return mask_covers(have, need) }
+    }
+    false
+}
+
 priv fn start_membership() -> bool needs { Hub } {
     if !Hub.membership_open() { return false }
     let .Ok(choices) = try std.json.decode<Vec<MatchChoice>>(membership_data()) else { return false }
@@ -37,9 +152,23 @@ priv fn start_membership() -> bool needs { Hub } {
         if !is_hex(choice.id, 64) || !is_hex(choice.head, 64) || !seen.insert(choice.id.clone()) ||
                 !is_hex(choice.identity, 64) || !is_hex(choice.evidence, 64) ||
                 choice.workers.is_empty() || choice.workers.len() > 31 ||
+                choice.conflicts.len() > 255 || choice.rivals.len() > 31 ||
+                (choice.conflicts.is_empty() && !choice.rivals.is_empty()) ||
                 (choice.status != "confirmed" && choice.status != "dismissed") { return false }
+        let seen_workers = Set.new<str>()
         for worker in choice.workers {
-            if !is_hex(worker, 64) || worker == choice.head { return false }
+            if !is_hex(worker, 64) || worker == choice.head || !seen_workers.insert(worker.clone()) { return false }
+        }
+        let seen_rivals = Set.new<str>()
+        for rival in choice.rivals {
+            if !is_hex(rival, 64) || rival == choice.head || seen_workers.contains(rival) ||
+                    !seen_rivals.insert(rival.clone()) { return false }
+        }
+        let limit = max_mask(choice.workers.len())
+        let seen_tags = Set.new<str>()
+        for conflict in choice.conflicts {
+            let .Some((tag, _)) = parse_conflict(conflict, limit) else { return false }
+            if !seen_tags.insert(tag) { return false }
         }
     }
     Hub.membership_cache(std.json.encode(MembershipState { choices }))
@@ -52,18 +181,113 @@ priv fn membership_state() -> MembershipState needs { Hub } {
     cached.unwrap_or(MembershipState { choices: [] })
 }
 
-priv fn advance_membership(mut state: MembershipState, slot: u64) {
-    for id in state.pending.keys_view().to_vec() {
-        let .Some(source) = state.pending.lookup(id) else { continue }
+priv fn advance_membership(mut state: MembershipState, slot: u64) -> bool {
+    let prev_sources = state.sources.len()
+    let prev_preserved = state.preserved.len()
+    let prev_retired = state.retired.len()
+    let due = Vec.new<MatchSource>()
+    for key in state.pending.keys_view().to_vec() {
+        let .Some(source) = state.pending.lookup(key) else { continue }
         if source.slot > slot { continue }
-        state.sources.insert(id.clone(), source)
-        let _ = state.pending.remove(id)
+        due.push(source)
+        let _ = state.pending.remove(key)
+    }
+    due.sort_by_key { source => source.admitted }
+    let due_slots = Vec.new<u64>()
+    for source in due {
+        if !due_slots.contains(source.slot) { due_slots.push(source.slot) }
+    }
+    due_slots.sort()
+    for due_slot in due_slots {
+        let promoted_live = false
+        let eval_ms = due_slot * 1000
+        for source in due {
+            if source.slot != due_slot { continue }
+            let key = "${source.id}|${source.slot}"
+            if state.sources.lookup(source.id) is .Some(live) && live.admitted > source.admitted {
+                state.preserved.insert(key, source.clone())
+            } else {
+                if state.sources.lookup(source.id) is .Some(live) && live.slot < source.slot {
+                    state.preserved.insert("${live.id}|${live.slot}", live)
+                }
+                state.sources.insert(source.id.clone(), source.clone())
+                let _ = state.preserved.remove(key)
+                promoted_live = true
+                if source.receipt > eval_ms { eval_ms = source.receipt }
+            }
+        }
+        if promoted_live && !state.choices.is_empty() {
+            let live_candidates = match_candidates(membership_sources(state), eval_ms)
+            prune_choices(mut state, state.sources, live_candidates, eval_ms, due_slot)
+        }
     }
     let oldest = oldest_slot(slot)
     for id in state.sources.keys_view().to_vec() {
         let .Some(source) = state.sources.get_view(id) else { continue }
         if source.slot < oldest { let _ = state.sources.remove(id) }
     }
+    let floor = if slot > 0 { slot - 1 } else { 0 }
+    let fallback = Map.new<str, str>()
+    for key in state.preserved.keys_view() {
+        let .Some(source) = state.preserved.get_view(key) else { continue }
+        if source.slot >= floor || source.slot < oldest { continue }
+        let .Some(live) = state.sources.get_view(source.id) else { continue }
+        if live.slot <= floor || state.preserved.contains("${source.id}|$floor") { continue }
+        if fallback.lookup(source.id) is .Some(best_key) {
+            if state.preserved.get_view(best_key) is .Some(best) && source.admitted <= best.admitted { continue }
+        }
+        fallback.insert(source.id.clone(), key.clone())
+    }
+    for key in state.preserved.keys_view().to_vec() {
+        let .Some(source) = state.preserved.get_view(key) else { continue }
+        if source.slot >= floor && source.slot >= oldest { continue }
+        if fallback.lookup(source.id) == .Some(key.clone()) { continue }
+        let _ = state.preserved.remove(key)
+    }
+    let kept_retired = Vec.new<RetiredChoice>()
+    for entry in state.retired {
+        if entry.until > floor { kept_retired.push(entry.clone()) }
+    }
+    state.retired = kept_retired
+    !due.is_empty() || state.dirty || state.sources.len() != prev_sources ||
+        state.preserved.len() != prev_preserved || state.retired.len() != prev_retired
+}
+
+priv fn due_pending_slots(state: MembershipState, slot: u64) -> Vec<u64> {
+    let slots = Vec.new<u64>()
+    for key in state.pending.keys_view() {
+        let .Some(source) = state.pending.get_view(key) else { continue }
+        if source.slot <= slot && !slots.contains(source.slot) { slots.push(source.slot) }
+    }
+    slots.sort()
+    slots
+}
+
+priv fn reconcile_slot(state: MembershipState, due_slot: u64) needs { Hub } {
+    let (slot_srcs, _) = slot_sources(state, due_slot)
+    let slot_eval_ms = due_slot * 1000
+    for source in slot_srcs {
+        if source.slot == due_slot && source.receipt > slot_eval_ms {
+            slot_eval_ms = source.receipt
+        }
+    }
+    let slot_candidates = match_candidates(slot_srcs, slot_eval_ms)
+    let by_id = source_map(slot_srcs)
+    apply_choices(choices_at(state, due_slot, by_id, slot_candidates, slot_eval_ms), mut slot_candidates)
+    for source in slot_srcs {
+        if source.slot != due_slot { continue }
+        history_revise(source.id, due_slot, "membership", membership_at(source.id, slot_candidates))
+    }
+}
+
+priv fn promote_membership(mut state: MembershipState, slot: u64) -> bool needs { Hub } {
+    let changed = false
+    for due_slot in due_pending_slots(state, slot) {
+        if advance_membership(mut state, due_slot) { changed = true }
+        reconcile_slot(state, due_slot)
+    }
+    if advance_membership(mut state, slot) { changed = true }
+    changed
 }
 
 priv fn save_membership(mut state: MembershipState) needs { Hub } {
@@ -71,12 +295,16 @@ priv fn save_membership(mut state: MembershipState) needs { Hub } {
     Hub.membership_cache(std.json.encode(state))
 }
 
+priv fn sync_membership(ms: u64) needs { Hub } {
+    let state = membership_state()
+    if promote_membership(mut state, ms / 1000) || state.dirty {
+        save_membership(mut state)
+    }
+}
+
 priv fn expire_membership(ms: u64) needs { Hub } {
     let state = membership_state()
-    let previous = state.sources.len()
-    let waiting = state.pending.len()
-    advance_membership(mut state, ms / 1000)
-    if state.dirty || previous != state.sources.len() || waiting != state.pending.len() {
+    if promote_membership(mut state, ms / 1000) || state.dirty {
         save_membership(mut state)
     }
 }
@@ -89,31 +317,157 @@ priv fn membership_sources(state: MembershipState) -> Vec<MatchSource> {
     sources
 }
 
+priv fn latest_source(state: MembershipState, id: str) -> Option<MatchSource> {
+    let latest = state.sources.lookup(id)
+    for key in state.pending.keys_view() {
+        let .Some(source) = state.pending.lookup(key) else { continue }
+        if source.id != id { continue }
+        if latest is .Some(prior) {
+            if source.admitted > prior.admitted { latest = .Some(source) }
+        } else {
+            latest = .Some(source)
+        }
+    }
+    for key in state.preserved.keys_view() {
+        let .Some(source) = state.preserved.lookup(key) else { continue }
+        if source.id != id { continue }
+        if latest is .Some(prior) {
+            if source.admitted > prior.admitted { latest = .Some(source) }
+        } else {
+            latest = .Some(source)
+        }
+    }
+    latest
+}
+
+priv fn slot_sources(state: MembershipState, slot: u64) -> (Vec<MatchSource>, bool) {
+    let seen = Set.new<str>()
+    let ids = Vec.new<str>()
+    for id in state.sources.keys_view() {
+        if seen.insert(id.clone()) { ids.push(id.clone()) }
+    }
+    for key in state.preserved.keys_view() {
+        let .Some(source) = state.preserved.get_view(key) else { continue }
+        if seen.insert(source.id.clone()) { ids.push(source.id.clone()) }
+    }
+    let sources = Vec.new<MatchSource>()
+    let overridden = false
+    for id in ids {
+        let live = state.sources.lookup(id)
+        let exact: Option<MatchSource> = if live is .Some(current) && current.slot == slot {
+            .Some(current.clone())
+        } else {
+            state.preserved.lookup("$id|$slot")
+        }
+        let chosen: Option<MatchSource> = if exact is .Some(matched) {
+            .Some(matched)
+        } else {
+            let prior: Option<MatchSource> = .None
+            if live is .Some(current) && current.slot < slot { prior = .Some(current.clone()) }
+            for key in state.preserved.keys_view() {
+                let .Some(candidate) = state.preserved.lookup(key) else { continue }
+                if candidate.id != id || candidate.slot >= slot { continue }
+                if prior is .Some(best) {
+                    if candidate.admitted > best.admitted { prior = .Some(candidate) }
+                } else {
+                    prior = .Some(candidate)
+                }
+            }
+            prior
+        }
+        if chosen is .Some(selected) {
+            if live is .Some(current) {
+                if current.admitted != selected.admitted || current.slot != selected.slot {
+                    overridden = true
+                }
+            } else {
+                overridden = true
+            }
+            sources.push(selected)
+        } else if live is .Some(_) {
+            overridden = true
+        }
+    }
+    (sources, overridden)
+}
+
+priv fn source_map(sources: Vec<MatchSource>) -> Map<str, MatchSource> {
+    let by_id = Map.new<str, MatchSource>()
+    for source in sources { by_id.insert(source.id.clone(), source.clone()) }
+    by_id
+}
+
+priv fn choices_at(state: MembershipState, slot: u64, sources: Map<str, MatchSource>,
+        candidates: Vec<Candidate>, ms: u64) -> Vec<MatchChoice> {
+    let active = Vec.new<MatchChoice>()
+    let seen = Set.new<str>()
+    for choice in state.choices {
+        if state.decided.lookup(choice.id) is .Some(since) && slot < since { continue }
+        if !retain_choice(choice, sources, candidates, ms) { continue }
+        if seen.insert(choice.id.clone()) { active.push(choice.clone()) }
+    }
+    for entry in state.retired {
+        if slot < entry.since || slot >= entry.until { continue }
+        if !retain_choice(entry.choice, sources, candidates, ms) { continue }
+        if seen.insert(entry.choice.id.clone()) { active.push(entry.choice.clone()) }
+    }
+    active
+}
+
 priv fn matching_choice(choice: MatchChoice, candidate: Candidate) -> bool {
     choice.identity == candidate.identity && choice.evidence == candidate.evidence &&
         choice.workers == candidate.row.workers && candidate.row.reviewable
 }
 
-priv fn retain_choice(choice: MatchChoice, state: MembershipState, candidates: Vec<Candidate>, ms: u64) -> bool {
+priv fn retain_choice(choice: MatchChoice, sources: Map<str, MatchSource>, candidates: Vec<Candidate>, ms: u64) -> bool {
+    let limit = max_mask(choice.workers.len())
     for candidate in candidates {
         if candidate.row.id != choice.id { continue }
-        if candidate.identity != choice.identity { return false }
         if matching_choice(choice, candidate) { return true }
+        if candidate.identity != choice.identity { return false }
+        for other in candidates {
+            if other.row.id == choice.id { continue }
+            let mask = overlap_mask(choice.head, choice.workers, other.row)
+            if mask != 0 && !known_conflict(choice.conflicts, other.identity, limit, mask) { return false }
+        }
         for worker in candidate.row.workers {
             if !choice.workers.contains(worker) { return false }
         }
         for worker in choice.workers {
-            let .Some(source) = state.sources.lookup(worker) else { return true }
+            let .Some(source) = sources.lookup(worker) else { return true }
+            if !match_fresh(source, ms) { return true }
+        }
+        for rival in choice.rivals {
+            let .Some(source) = sources.lookup(rival) else { return true }
             if !match_fresh(source, ms) { return true }
         }
         return false
     }
     for candidate in candidates {
-        for worker in candidate.row.workers {
-            if choice.workers.contains(worker) { return false }
-        }
+        let mask = overlap_mask(choice.head, choice.workers, candidate.row)
+        if mask != 0 && !known_conflict(choice.conflicts, candidate.identity, limit, mask) { return false }
     }
     true
+}
+
+priv fn prune_choices(mut state: MembershipState, sources: Map<str, MatchSource>,
+        candidates: Vec<Candidate>, ms: u64, until: u64) {
+    let keep = Vec.new<MatchChoice>()
+    for choice in state.choices {
+        if retain_choice(choice, sources, candidates, ms) {
+            keep.push(choice.clone())
+        } else {
+            let since = state.decided.lookup(choice.id) ?? 0
+            if since < until {
+                state.retired.push(RetiredChoice { choice: choice.clone(), since, until })
+            }
+            let _ = state.decided.remove(choice.id)
+        }
+    }
+    if keep.len() != state.choices.len() {
+        state.choices = keep
+        state.dirty = true
+    }
 }
 
 priv fn apply_choices(choices: Vec<MatchChoice>, mut candidates: Vec<Candidate>) {
@@ -139,35 +493,70 @@ priv fn apply_choices(choices: Vec<MatchChoice>, mut candidates: Vec<Candidate>)
 
 priv fn current_matches(ms: u64) -> Vec<Candidate> needs { Hub } {
     let state = membership_state()
-    advance_membership(mut state, ms / 1000)
+    let now = ms / 1000
+    if promote_membership(mut state, now) || state.dirty {
+        save_membership(mut state)
+    }
     let candidates = match_candidates(membership_sources(state), ms)
-    apply_choices(state.choices, mut candidates)
+    apply_choices(choices_at(state, now, state.sources, candidates, ms), mut candidates)
     candidates
 }
 
 priv fn admit_membership(id: str, sample: Observation, receipt_ms: u64, mut fields: str) needs { Hub } {
     let state = membership_state()
     let slot = anchor_time(contact(id), sample.generation, sample.tick, receipt_ms) / 1000
-    advance_membership(mut state, receipt_ms / 1000)
-    let previous = state.pending.remove(id)
-    if previous.is_none() { previous = state.sources.lookup(id) }
+    let now = receipt_ms / 1000
+    let _ = promote_membership(mut state, now)
+    let previous = latest_source(state, id)
+    state.admitted += 1
     let incoming = match_source(id, sample, slot, receipt_ms, previous)
-    if slot > receipt_ms / 1000 { state.pending.insert(id.clone(), incoming) }
-    else { state.sources.insert(id.clone(), incoming) }
-    let visible = state.clone()
-    advance_membership(mut visible, slot)
-    let sources = membership_sources(visible)
-    let candidates = match_candidates(sources, receipt_ms)
-    let keep = Vec.new<MatchChoice>()
-    for choice in state.choices {
-        if retain_choice(choice, visible, candidates, receipt_ms) { keep.push(choice.clone()) }
+    incoming.admitted = state.admitted
+    let slot_key = "$id|$slot"
+    let floor = if now > 0 { now - 1 } else { 0 }
+    let _ = state.pending.remove(slot_key)
+    let _ = state.preserved.remove(slot_key)
+    let future = slot > now
+    if future { state.pending.insert(slot_key, incoming) }
+    else {
+        if state.sources.lookup(id) is .Some(live) && live.slot < slot && slot > floor {
+            state.preserved.insert("${live.id}|${live.slot}", live)
+        }
+        state.sources.insert(id.clone(), incoming)
     }
-    if keep.len() != state.choices.len() {
-        state.choices = keep
-        state.dirty = true
+    let visible = state.clone()
+    if future { let _ = advance_membership(mut visible, slot) }
+    let live_sources = membership_sources(visible)
+    let live_candidates = match_candidates(live_sources, receipt_ms)
+    if future {
+        prune_choices(mut visible, visible.sources, live_candidates, receipt_ms, slot)
+    } else {
+        prune_choices(mut state, state.sources, live_candidates, receipt_ms, now)
+    }
+    let (sources, overridden) = slot_sources(visible, slot)
+    let eval_ms = std.num.min(receipt_ms, slot * 1000 + 999)
+    let candidates = if overridden || eval_ms != receipt_ms {
+        match_candidates(sources, eval_ms)
+    } else {
+        live_candidates
+    }
+    let by_id = source_map(sources)
+    if !future {
+        let valid_retired = Vec.new<RetiredChoice>()
+        for entry in state.retired {
+            let updated = entry.clone()
+            if slot >= updated.since && slot < updated.until &&
+                    !retain_choice(updated.choice, by_id, candidates, eval_ms) {
+                updated.until = slot
+            }
+            if updated.until > updated.since && updated.until > floor {
+                valid_retired.push(updated)
+            }
+        }
+        state.retired = valid_retired
     }
     save_membership(mut state)
-    apply_choices(state.choices, mut candidates)
+    let choice_state = if future { visible } else { state }
+    apply_choices(choices_at(choice_state, slot, by_id, candidates, eval_ms), mut candidates)
     for source in sources {
         if source.id == id || source.slot != slot { continue }
         history_revise(source.id, slot, "membership", membership_at(source.id, candidates))
@@ -205,7 +594,14 @@ priv fn decide_match(id: str, revision: str, status: str) needs { Hub } {
         return
     }
     let ms = history_now_ms()
-    let candidates = current_matches(ms)
+    let slot = ms / 1000
+    let state = membership_state()
+    if promote_membership(mut state, slot) || state.dirty {
+        save_membership(mut state)
+    }
+    let raw_candidates = match_candidates(membership_sources(state), ms)
+    let candidates = raw_candidates.clone()
+    apply_choices(choices_at(state, slot, state.sources, raw_candidates, ms), mut candidates)
     for candidate in candidates {
         let row = candidate.row
         if id != row.id { continue }
@@ -213,8 +609,15 @@ priv fn decide_match(id: str, revision: str, status: str) needs { Hub } {
             Hub.reply(409, "application/json", std.json.encode(row))
             return
         }
-        let state = membership_state()
-        let choices = Vec.new<MatchChoice>()
+        if status == "confirmed" {
+            for other in candidates {
+                if other.row.id != id && other.row.status == "confirmed" &&
+                        overlapping_matches(row, other.row) {
+                    Hub.reply(409, "application/json", std.json.encode(row))
+                    return
+                }
+            }
+        }
         for choice in state.choices {
             if choice.id == id { continue }
             if choice.status == "confirmed" && status == "confirmed" {
@@ -225,7 +628,24 @@ priv fn decide_match(id: str, revision: str, status: str) needs { Hub } {
                     }
                 }
             }
+        }
+        prune_choices(mut state, state.sources, raw_candidates, ms, slot)
+        let choices = Vec.new<MatchChoice>()
+        for choice in state.choices {
+            if choice.id == id {
+                let since = state.decided.lookup(choice.id) ?? 0
+                if since < slot {
+                    state.retired.push(RetiredChoice { choice: choice.clone(), since, until: slot })
+                }
+                continue
+            }
             choices.push(choice.clone())
+        }
+        let conflicts = choice_conflicts(row.id, row.head, row.workers, raw_candidates)
+        let rivals = choice_rivals(row.id, row.head, row.workers, raw_candidates)
+        if conflicts.len() > 255 || rivals.len() > 31 {
+            respond(503, "Cannot save match.")
+            return
         }
         choices.push(MatchChoice {
             id: row.id.clone()
@@ -234,12 +654,16 @@ priv fn decide_match(id: str, revision: str, status: str) needs { Hub } {
             evidence: candidate.evidence.clone()
             workers: row.workers.clone()
             status: status.clone()
+            conflicts
+            rivals
         })
-        if choices.len() > 256 || !Hub.membership_save(std.json.encode(choices)) {
+        let encoded = std.json.encode(choices)
+        if choices.len() > 256 || encoded.len() > 1048576 || !Hub.membership_save(encoded) {
             respond(503, "Cannot save match.")
             return
         }
         state.choices = choices
+        state.decided.insert(row.id.clone(), slot)
         state.dirty = false
         Hub.membership_cache(std.json.encode(state))
         for updated in current_matches(ms) {

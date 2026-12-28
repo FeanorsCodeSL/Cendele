@@ -23,7 +23,7 @@ RUN sed 's/^Types: deb$/Types: deb-src/;s/^Components: .*$/Components: main/' \
 RUN --network=none set -eu; cd /tmp/curl-src/curl-*/; \
     if [ ! -x ./configure ]; then autoreconf -fi; fi; \
     CC=clang CFLAGS="-Os -ffunction-sections -fdata-sections -fPIC" ./configure \
-    --disable-shared --enable-static --with-openssl --disable-manual --enable-threaded-resolver \
+    --disable-shared --enable-static --enable-ipv6 --with-openssl --disable-manual --enable-threaded-resolver \
     --without-ca-bundle --without-ca-path --without-brotli --without-nghttp2 --without-zstd \
     --without-libpsl --without-zlib --without-libidn2 --without-libssh2 --disable-ftp --disable-file \
     --disable-ldap --disable-ldaps --disable-rtsp --disable-dict --disable-telnet --disable-tftp \

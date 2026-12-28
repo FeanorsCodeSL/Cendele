@@ -99,6 +99,46 @@ class Registration(unittest.TestCase):
         self.hub.set_time(self.now + 660)
         pair(self.hub, new_code)
 
+    def test_uppercase_pairing_code_redeems_cleanly(self) -> None:
+        code = issue_code(self.admin, "Uppercase Spark")
+        credential = pair(self.hub, code.upper())
+        self.assertEqual(self.row("Uppercase Spark")["id"], credential.id)
+        api(self.hub, SESSION, {}, credential.token).expect(201)
+        mixed = issue_code(self.admin, "Mixed Case Spark")
+        mixed_code = mixed[:16].upper() + mixed[16:].lower()
+        reused = api(self.hub, PAIR, {"code": code.upper()}).expect(401)
+        for bad in (mixed[:-1].upper(), mixed[:-1].upper() + "G", mixed + "0"):
+            rejection = api(self.hub, PAIR, {"code": bad}).expect(401)
+            self.assertEqual(rejection.text, reused.text)
+        second = pair(self.hub, mixed_code)
+        self.assertEqual(self.row("Mixed Case Spark")["id"], second.id)
+        api(self.hub, SESSION, {}, second.token).expect(201)
+
+    def test_pairing_command_includes_default_https_port(self) -> None:
+        csrf = self.admin.request(NEW_SPARK).expect(200).csrf()
+        fingerprint = self.hub.issuer_digest()
+        bare = self.admin.request(
+            NEW_SPARK, {"name": "Port443Bare", "csrf": csrf}, host=self.hub.name
+        ).expect(200)
+        self.assertIn(
+            f"<code>cendele agent pair --hub https://{self.hub.name}:443 --fingerprint {fingerprint}</code>",
+            bare.text,
+        )
+        explicit_443 = self.admin.request(
+            NEW_SPARK, {"name": "Port443Explicit", "csrf": csrf}, host=f"{self.hub.name}:443"
+        ).expect(200)
+        self.assertIn(
+            f"<code>cendele agent pair --hub https://{self.hub.name}:443 --fingerprint {fingerprint}</code>",
+            explicit_443.text,
+        )
+        custom = self.admin.request(
+            NEW_SPARK, {"name": "PortCustom", "csrf": csrf}, host=f"{self.hub.name}:{self.hub.port}"
+        ).expect(200)
+        self.assertIn(
+            f"<code>cendele agent pair --hub https://{self.hub.name}:{self.hub.port} --fingerprint {fingerprint}</code>",
+            custom.text,
+        )
+
     def test_pairing_waits_through_brief_database_lock(self) -> None:
         csrf = self.admin.request(NEW_SPARK).expect(200).csrf()
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -204,6 +244,12 @@ class Registration(unittest.TestCase):
             b"{", b'{"version":1}\x00', json.dumps(next_report).encode() + b"{}",
             {**next_report, "sequence": "2"}, {**next_report, "measurements": []},
             {**next_report, "measurements": {"memory_available": -1}},
+            {**next_report, "measurements": {"memory_total": 2**53, "memory_available": 1024}},
+            {**next_report, "measurements": {"memory_available": 2**53}},
+            {**next_report, "services": [{
+                "endpoint": "127.0.0.1:8000", "generation": "run-1", "names": [],
+                "engines": [], "available": False, "missing_seconds": 2**53,
+            }]},
             {**next_report, "peers": [{}] * 33}, {**next_report, "services": [{}] * 9},
         ):
             agent.send(self.hub, malformed).expect(400)
@@ -222,6 +268,17 @@ class Registration(unittest.TestCase):
         self.assertEqual(self.row(name)["latest"], next_report)
         agent.send(self.hub, report(fresh, 1)).expect(204)
         self.assertEqual(self.row(name)["latest"], report(fresh, 1))
+        self.hub.set_time(self.now + 2)
+        boundary = report(
+            fresh, 2,
+            measurements={"memory_total": 2**53 - 1, "memory_available": 2**53 - 1},
+            services=[{
+                "endpoint": "127.0.0.1:8000", "generation": "run-1", "names": [],
+                "engines": [], "available": False, "missing_seconds": 2**53 - 1,
+            }],
+        )
+        agent.send(self.hub, boundary).expect(204)
+        self.assertEqual(self.row(name)["latest"], boundary)
 
     def test_restart_retains_credentials_but_forgets_reports_and_sessions(self) -> None:
         name = "Persistent"
@@ -238,6 +295,28 @@ class Registration(unittest.TestCase):
         agent.send(self.hub, report(fresh, 1)).expect(204)
         self.assertEqual(self.row(name)["latest"], report(fresh, 1))
 
+    def test_initial_render_distinguishes_tiny_nonzero_memory_from_zero(self) -> None:
+        tiny = pair(self.hub, issue_code(self.admin, "Tiny Memory"))
+        zero = pair(self.hub, issue_code(self.admin, "Zero Memory"))
+        tiny.send(self.hub, report(
+            tiny.session(self.hub), 1,
+            measurements={"memory_total": 1 << 30, "memory_available": 5368709},
+        )).expect(204)
+        zero.send(self.hub, report(
+            zero.session(self.hub), 1,
+            measurements={"memory_total": 1 << 30, "memory_available": 0},
+        )).expect(204)
+        overview = self.admin.request("/").expect(200).text
+        for agent, expected in ((tiny, "&lt;0.01 GiB"), (zero, "0 GiB")):
+            detail = self.admin.request(f"/sparks/{agent.id}").expect(200).text
+            for page in (overview, detail):
+                match = re.search(
+                    rf'data-agent="{agent.id}".*?<strong data-memory>([^<]+)</strong>',
+                    page, re.S,
+                )
+                self.assertIsNotNone(match)
+                self.assertEqual(match[1], expected)
+
 
 class NativeService(unittest.TestCase):
     def test_three_local_agents_reconnect_with_private_state_and_real_memory(self) -> None:
@@ -248,8 +327,9 @@ class NativeService(unittest.TestCase):
             admin.sign_in()
             names = ["Local Hub", "Compute", "Storage"]
             agents = [stack.enter_context(native_agent(hub.network)) for _ in names]
-            for agent, name in zip(agents, names):
-                agent.pair(issue_code(admin, name), hub.issuer_digest())
+            for index, (agent, name) in enumerate(zip(agents, names)):
+                code = issue_code(admin, name)
+                agent.pair(code.upper() if index == 1 else code, hub.issuer_digest())
                 agent.start()
             before = readings(lambda: snapshot(admin), names)
             first = agents[0]
