@@ -21,7 +21,7 @@ static bool bind_text(sqlite3_stmt *statement, int index, const char *value, siz
 }
 
 bool hub_registration_open(void) {
-    if (sqlite3_open_v2(HUB_DB, &registry, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL)) return false;
+    if (!hub_open_database(&registry, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW)) return false;
     sqlite3_stmt *version = prepare("PRAGMA user_version");
     int schema = version && sqlite3_step(version) == SQLITE_ROW ? sqlite3_column_int(version, 0) : -1;
     sqlite3_finalize(version);

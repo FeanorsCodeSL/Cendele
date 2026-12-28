@@ -92,7 +92,7 @@ bool agent_connect(const char *fingerprint, size_t length, const char *token, si
 int32_t agent_post(const char *address, size_t length, const char *body, size_t size, uint64_t timeout_ms) {
     char url[384] = {0};
     received = 0;
-    if (length >= sizeof url || size > 65536 || !timeout_ms || timeout_ms > 1000) return 0;
+    if (length >= sizeof url || size > 65536 || !timeout_ms || timeout_ms > 4000) return 0;
     memcpy(url, address, length);
     if (curl_easy_setopt(connection, CURLOPT_URL, url) != CURLE_OK ||
         curl_easy_setopt(connection, CURLOPT_FRESH_CONNECT, (long)(time(NULL) >= expires)) != CURLE_OK ||

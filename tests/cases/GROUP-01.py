@@ -1,10 +1,12 @@
 import json
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from agents import report, require_private
 from history import HistoryCase
-from hub import native_arch
+from hub import hold_database_lock, native_arch
 from web import Client
 
 STORY = "STORY:GROUP-01"
@@ -227,6 +229,40 @@ class Membership(HistoryCase):
         self.group("confirmed", SOUTH)
         self.send(*PARTIAL)
         self.group("unresolved", NORTH, SOUTH)
+
+    def test_match_decision_waits_through_brief_database_lock(self) -> None:
+        self.send(*PARTIAL)
+        proposal = self.group("unresolved", NORTH, SOUTH)
+        csrf = self.admin.request("/matches").expect(200).csrf()
+        path = f"/api/v1/matches/{proposal['id']}/confirm"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with hold_database_lock(self.hub, "IMMEDIATE") as lock:
+                pending = pool.submit(
+                    self.admin.request, path, {"csrf": csrf, "revision": proposal["revision"]}
+                )
+                time.sleep(0.3)
+                self.assertFalse(pending.done())
+                lock.release()
+                reply = pending.result().expect(200)
+        require_private(reply)
+        confirmed = json.loads(reply.text)
+        self.assertEqual(confirmed["status"], "confirmed")
+        self.assertEqual(confirmed, self.group("confirmed", NORTH, SOUTH))
+        self.send(*PARTIAL, model="Cedar")
+        updated = self.group("unresolved", NORTH, SOUTH)
+        csrf_dismiss = self.admin.request("/matches").expect(200).csrf()
+        dismiss_path = f"/api/v1/matches/{updated['id']}/dismiss"
+        with hold_database_lock(self.hub, "IMMEDIATE") as lock:
+            self.admin.request(
+                dismiss_path, {"csrf": csrf_dismiss, "revision": updated["revision"]}
+            ).expect(503)
+            lock.release()
+        dismissed = json.loads(
+            self.admin.request(
+                dismiss_path, {"csrf": csrf_dismiss, "revision": updated["revision"]}
+            ).expect(200).text
+        )
+        self.assertEqual(dismissed["status"], "dismissed")
 
 
 if __name__ == "__main__":

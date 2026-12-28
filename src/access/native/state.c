@@ -8,6 +8,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 static sqlite3 *database;
@@ -126,12 +127,76 @@ static sqlite3_stmt *prepare(const char *sql) {
     return statement;
 }
 
+static uint64_t busy_budget_ms = HUB_DB_BUSY_TIMEOUT_MS;
+static uint64_t last_busy_ms;
+static bool busy_seen;
+static bool busy_exhausted;
+
+static bool monotonic_ms(uint64_t *out) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return false;
+    *out = (uint64_t)now.tv_sec * 1000ULL + (uint64_t)now.tv_nsec / 1000000ULL;
+    return true;
+}
+
+void hub_database_idle(uint64_t idle_ms) {
+    if (idle_ms < HUB_DB_BUSY_IDLE_MS || busy_exhausted) return;
+    busy_budget_ms = HUB_DB_BUSY_TIMEOUT_MS;
+}
+
+static int hub_busy_wait(void *unused, int prior_calls) {
+    static const uint32_t delays[] = {1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100};
+    (void)unused;
+    uint64_t now;
+    if (!monotonic_ms(&now)) return 0;
+    if (prior_calls == 0 && busy_seen && now >= last_busy_ms &&
+        now - last_busy_ms >= HUB_DB_BUSY_TIMEOUT_MS) {
+        busy_budget_ms = HUB_DB_BUSY_TIMEOUT_MS;
+        busy_exhausted = false;
+    }
+    if (busy_budget_ms == 0) {
+        busy_seen = true;
+        busy_exhausted = true;
+        last_busy_ms = now;
+        return 0;
+    }
+    size_t index = prior_calls < 0 ? 0 : (size_t)prior_calls;
+    if (index >= sizeof delays / sizeof delays[0]) index = sizeof delays / sizeof delays[0] - 1;
+    uint64_t step = delays[index];
+    if (step > busy_budget_ms) step = busy_budget_ms;
+    struct timespec pause = { .tv_sec = (time_t)(step / 1000), .tv_nsec = (long)((step % 1000) * 1000000ULL) };
+    nanosleep(&pause, NULL);
+    uint64_t after = 0;
+    bool measured = monotonic_ms(&after) && after > now;
+    uint64_t spent = measured ? after - now : step;
+    if (spent >= busy_budget_ms) {
+        busy_budget_ms = 0;
+        busy_exhausted = true;
+    } else {
+        busy_budget_ms -= spent;
+    }
+    busy_seen = true;
+    last_busy_ms = measured ? after : now + step;
+    return 1;
+}
+
+bool hub_open_database(sqlite3 **out, int flags) {
+    *out = NULL;
+    if (sqlite3_open_v2(HUB_DB, out, flags, NULL) != SQLITE_OK ||
+        sqlite3_busy_handler(*out, hub_busy_wait, NULL) != SQLITE_OK) {
+        sqlite3_close(*out);
+        *out = NULL;
+        return false;
+    }
+    return true;
+}
+
 static bool create_database(void) {
     strcpy(administrator.name, identity.name);
     strcpy(administrator.fingerprint, identity.fingerprint);
     unsigned char digest[32];
     if (!SHA256((void *)&administrator, sizeof administrator, digest) ||
-        sqlite3_open_v2(HUB_DB, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, NULL) ||
+        !hub_open_database(&database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW) ||
         !execute("BEGIN;"
                  "CREATE TABLE administrator(id INTEGER PRIMARY KEY CHECK(id=1), account BLOB NOT NULL, digest BLOB NOT NULL) STRICT;"
                  "CREATE TABLE sessions(verifier BLOB PRIMARY KEY CHECK(length(verifier)=32), expires INTEGER NOT NULL) STRICT;"
@@ -172,7 +237,7 @@ static bool healthy_database(void) {
 
 bool hub_open(void) {
     if (!storage_ready() || !secure_file(HUB_DB) ||
-        sqlite3_open_v2(HUB_DB, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL) ||
+        !hub_open_database(&database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW) ||
         !healthy_database()) return false;
     sqlite3_stmt *statement = prepare("SELECT account,digest FROM administrator WHERE id=1");
     bool ok = statement && sqlite3_step(statement) == SQLITE_ROW &&

@@ -1,9 +1,11 @@
 import hashlib
 import os
+import queue
 import secrets
 import socket
 import ssl
 import subprocess
+import threading
 import time
 from contextlib import contextmanager
 from typing import Callable, Iterator
@@ -142,6 +144,103 @@ class Hub:
         if self.server:
             docker("rm", "-fv", self.server)
             self.server = ""
+
+
+class DatabaseLock:
+    def __init__(self, holder: subprocess.Popen[str], name: str, out: queue.Queue[str]):
+        self._holder = holder
+        self._name = name
+        self._out = out
+        self._released = False
+
+    def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        if self._holder.stdin:
+            try:
+                self._holder.stdin.write("release\n")
+                self._holder.stdin.flush()
+                self._holder.stdin.close()
+            except OSError:
+                pass
+        try:
+            line = self._out.get(timeout=15)
+        except queue.Empty as exc:
+            raise TimeoutError("Timed out waiting for SQLite lock release") from exc
+        if line != "released":
+            raise RuntimeError(f"Unexpected SQLite lock release output: {line!r}")
+
+
+@contextmanager
+def hold_database_lock(hub: Hub, mode: str) -> Iterator[DatabaseLock]:
+    from chromium import IMAGE
+
+    if mode not in ("IMMEDIATE", "EXCLUSIVE"):
+        raise ValueError(f"Unsupported SQLite lock mode: {mode}")
+    name = f"cendele-lock-{secrets.token_hex(6)}"
+    script = (
+        "import sqlite3, sys; "
+        "conn = sqlite3.connect('/data/hub.db', isolation_level=None); "
+        f"conn.execute('BEGIN {mode}'); "
+        "print('locked', flush=True); "
+        "sys.stdin.readline(); "
+        "conn.execute('ROLLBACK'); "
+        "conn.close(); "
+        "print('released', flush=True)"
+    )
+    with subprocess.Popen(
+        [
+            "docker", "run", "--rm", "-i", "--name", name, "--network", "none",
+            "-v", f"{hub.volume}:/data",
+            "--user", hub.shell("id -u"),
+            "--entrypoint", "python3", IMAGE, "-u", "-c", script,
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    ) as holder:
+        lines: queue.Queue[str] = queue.Queue()
+
+        def pump() -> None:
+            if holder.stdout:
+                for raw in holder.stdout:
+                    lines.put(raw.strip())
+            lines.put("")
+
+        reader = threading.Thread(target=pump, daemon=True)
+        reader.start()
+        lock = DatabaseLock(holder, name, lines)
+        acquired = False
+        try:
+            try:
+                first = lines.get(timeout=15)
+            except queue.Empty as exc:
+                subprocess.run(["docker", "rm", "-fv", name], capture_output=True)
+                raise TimeoutError(f"Timed out waiting to acquire SQLite {mode} lock") from exc
+            if first != "locked":
+                detail = holder.stderr.read().strip() if holder.stderr else ""
+                raise RuntimeError(f"Could not acquire SQLite {mode} lock: {detail}")
+            acquired = True
+            yield lock
+        finally:
+            try:
+                if acquired and not lock._released:
+                    lock.release()
+                elif holder.stdin and not holder.stdin.closed:
+                    holder.stdin.close()
+                holder.wait(timeout=15)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                subprocess.run(["docker", "rm", "-fv", name], capture_output=True)
+                holder.kill()
+                holder.wait()
+                if acquired:
+                    raise
+            if acquired and holder.returncode != 0:
+                detail = holder.stderr.read().strip() if holder.stderr else ""
+                raise RuntimeError(f"SQLite lock holder exited {holder.returncode}: {detail}")
 
 
 @contextmanager

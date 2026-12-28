@@ -1,9 +1,11 @@
 import ssl
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPResponse
 
-from hub import Hub, installation, native_arch, wait_until
+from hub import Hub, docker, hold_database_lock, installation, native_arch, wait_until
 from web import Client
 
 STORY = "STORY:HUB-02"
@@ -91,6 +93,111 @@ class HubTrust(unittest.TestCase):
                     self.assertEqual(mismatch.exception.verify_code, 62)
                     with self.assertRaises(ssl.SSLCertVerificationError):
                         hub.connect(trust=other.trust)
+
+    def test_concurrent_database_lock_waits_for_renewal_login_and_startup(self) -> None:
+        with installation(native_arch()) as hub:
+            hub.init()
+            hub.start()
+            signed_in = Client(hub)
+            signed_in.sign_in()
+            before = hub.leaf_digest()
+            with hold_database_lock(hub, "EXCLUSIVE") as lock:
+                renew_cid = docker("run", "-d", *hub.common, hub.image, "hub", "renew")
+                try:
+                    wait_until(
+                        lambda: docker("inspect", "-f", "{{.State.Status}}", renew_cid) == "running",
+                        "Waiting for hub renew to start",
+                    )
+                    time.sleep(0.3)
+                    self.assertEqual(docker("inspect", "-f", "{{.State.Status}}", renew_cid), "running")
+                    lock.release()
+                    wait_until(
+                        lambda: docker("inspect", "-f", "{{.State.Status}}", renew_cid) == "exited",
+                        "Waiting for hub renew to finish after lock release",
+                    )
+                    self.assertEqual(docker("inspect", "-f", "{{.State.ExitCode}}", renew_cid), "0")
+                finally:
+                    docker("rm", "-fv", renew_cid)
+            wait_until(lambda: hub.leaf_digest() != before, "Serving the renewed certificate")
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                with hold_database_lock(hub, "EXCLUSIVE") as lock:
+                    pending_read = pool.submit(signed_in.request, "/api/v1/snapshot")
+                    time.sleep(0.3)
+                    self.assertFalse(pending_read.done())
+                    lock.release()
+                    pending_read.result().expect(200)
+                visitor = Client(hub)
+                csrf = visitor.request("/login").expect(200).csrf()
+                with hold_database_lock(hub, "IMMEDIATE") as lock:
+                    pending_login = pool.submit(
+                        visitor.request, "/login", {"csrf": csrf, "password": hub.password}
+                    )
+                    time.sleep(0.3)
+                    self.assertFalse(pending_login.done())
+                    lock.release()
+                    pending_login.result().expect(303, "/")
+                exhausted = Client(hub)
+                csrf_exhausted = exhausted.request("/login").expect(200).csrf()
+                with hold_database_lock(hub, "IMMEDIATE") as lock:
+                    exhausted.request("/login", {"csrf": csrf_exhausted, "password": hub.password}).expect(503)
+                    lock.release()
+                exhausted.request("/login", {"csrf": csrf_exhausted, "password": hub.password}).expect(303, "/")
+            hub.stop()
+            with hold_database_lock(hub, "EXCLUSIVE") as lock:
+                cid = docker("run", "-d", *hub.common, "-p", "127.0.0.1::8443", hub.image, "hub", "serve")
+                hub.server = cid
+                hub.network = cid
+                wait_until(
+                    lambda: docker("inspect", "-f", "{{.State.Status}}", cid) == "running",
+                    "Waiting for hub serve startup container",
+                )
+                time.sleep(0.3)
+                self.assertEqual(docker("inspect", "-f", "{{.State.Status}}", cid), "running")
+                lock.release()
+                hub.wait_ready()
+            Client(hub).sign_in()
+
+    def test_busy_budget_recovers_under_steady_traffic_after_exhaustion(self) -> None:
+        with installation(native_arch()) as hub:
+            hub.init()
+            hub.start()
+            signed_in = Client(hub)
+            signed_in.sign_in()
+            visitor = Client(hub)
+            csrf = visitor.request("/login").expect(200).csrf()
+            with hold_database_lock(hub, "IMMEDIATE") as lock:
+                visitor.request("/login", {"csrf": csrf, "password": hub.password}).expect(503)
+                lock.release()
+            stop_traffic = threading.Event()
+            traffic_errors: list[Exception] = []
+
+            def steady_traffic() -> None:
+                reader = Client(hub)
+                while not stop_traffic.is_set():
+                    try:
+                        reader.request("/assets/base.css").expect(200)
+                    except Exception as exc:
+                        traffic_errors.append(exc)
+                        return
+                    stop_traffic.wait(0.03)
+
+            driver = threading.Thread(target=steady_traffic, daemon=True)
+            driver.start()
+            try:
+                time.sleep(2.0)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    with hold_database_lock(hub, "EXCLUSIVE") as lock:
+                        stop_traffic.set()
+                        pending = pool.submit(signed_in.request, "/api/v1/snapshot")
+                        time.sleep(0.3)
+                        self.assertFalse(pending.done())
+                        lock.release()
+                        pending.result().expect(200)
+                driver.join(timeout=5)
+                self.assertEqual(traffic_errors, [])
+            finally:
+                stop_traffic.set()
+                driver.join(timeout=5)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ static sqlite3_stmt *prepare(const char *sql) {
 }
 
 bool hub_membership_open(void) {
-    if (sqlite3_open_v2(HUB_DB, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL)) return false;
+    if (!hub_open_database(&database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW)) return false;
     sqlite3_stmt *version = prepare("PRAGMA user_version");
     int schema = version && sqlite3_step(version) == SQLITE_ROW ? sqlite3_column_int(version, 0) : -1;
     sqlite3_finalize(version);
