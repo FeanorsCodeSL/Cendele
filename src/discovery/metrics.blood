@@ -104,7 +104,7 @@ priv fn record_series(mut series: Series, metric: str, labels: SeriesLabels, val
             series.value.waiting = .Some(count)
         },
         "vllm:time_to_first_token_seconds_count" => {
-            if series.value.first_count is .Some(old) && old != count { series.bad_buckets = true }
+            if series.value.first_count is .Some(old) && old != count { series.conflict = true }
             series.value.first_count = .Some(count)
         },
         _ => if !accept_bucket(mut series, labels.upper, count) { series.bad_buckets = true }
@@ -157,13 +157,21 @@ priv fn parse_metrics(body: str) -> ServiceMetrics {
         }
         record_series(mut series[index], metric, label, value)
     }
+    let conflicted = Vec.new<str>()
     for item in move series {
-        if item.conflict { continue }
+        if item.conflict {
+            conflicted.push(item.value.scope)
+            continue
+        }
         let engine = item.value
         if item.bad_buckets || !complete_buckets(mut engine) { engine.buckets.clear() }
         if engine.tokens.is_none() && engine.waiting.is_none() &&
            engine.cache.is_none() && engine.first_count.is_none() { continue }
         result.engines.push(engine)
+    }
+    if result.engines.is_empty() { return result }
+    for scope in move conflicted {
+        result.engines.push(Engine { scope })
     }
     result
 }
