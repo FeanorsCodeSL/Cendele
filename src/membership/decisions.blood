@@ -71,14 +71,47 @@ priv fn save_membership(mut state: MembershipState) needs { Hub } {
     Hub.membership_cache(std.json.encode(state))
 }
 
+priv fn filter_choices(choices: Vec<MatchChoice>, state: MembershipState,
+                       candidates: Vec<Candidate>, ms: u64) -> Vec<MatchChoice> {
+    let keep = Vec.new<MatchChoice>()
+    for choice in choices {
+        if retain_choice(choice, state, candidates, ms) { keep.push(choice.clone()) }
+    }
+    keep
+}
+
+priv fn prune_choices(mut state: MembershipState, candidates: Vec<Candidate>, ms: u64) {
+    let keep = filter_choices(state.choices, state, candidates, ms)
+    if keep.len() != state.choices.len() {
+        state.choices = keep
+        state.dirty = true
+    }
+}
+
+priv fn promote_membership(mut state: MembershipState, ms: u64) -> bool {
+    let now = ms / 1000
+    let slots = Vec.new<u64>()
+    for id in state.pending.keys_view() {
+        let .Some(source) = state.pending.get_view(id) else { continue }
+        if source.slot <= now && !slots.contains(source.slot) { slots.push(source.slot) }
+    }
+    slots.sort()
+    let promoted = !slots.is_empty()
+    for slot in slots {
+        advance_membership(mut state, slot)
+        let at = slot * 1000
+        let candidates = match_candidates(membership_sources(state), at)
+        prune_choices(mut state, candidates, at)
+    }
+    let previous = state.sources.len()
+    advance_membership(mut state, now)
+    promoted || previous != state.sources.len()
+}
+
 priv fn expire_membership(ms: u64) needs { Hub } {
     let state = membership_state()
-    let previous = state.sources.len()
-    let waiting = state.pending.len()
-    advance_membership(mut state, ms / 1000)
-    if state.dirty || previous != state.sources.len() || waiting != state.pending.len() {
-        save_membership(mut state)
-    }
+    let changed = promote_membership(mut state, ms)
+    if state.dirty || changed { save_membership(mut state) }
 }
 
 priv fn membership_sources(state: MembershipState) -> Vec<MatchSource> {
@@ -139,7 +172,8 @@ priv fn apply_choices(choices: Vec<MatchChoice>, mut candidates: Vec<Candidate>)
 
 priv fn current_matches(ms: u64) -> Vec<Candidate> needs { Hub } {
     let state = membership_state()
-    advance_membership(mut state, ms / 1000)
+    let changed = promote_membership(mut state, ms)
+    if changed { save_membership(mut state) }
     let candidates = match_candidates(membership_sources(state), ms)
     apply_choices(state.choices, mut candidates)
     candidates
@@ -148,26 +182,25 @@ priv fn current_matches(ms: u64) -> Vec<Candidate> needs { Hub } {
 priv fn admit_membership(id: str, sample: Observation, receipt_ms: u64, mut fields: str) needs { Hub } {
     let state = membership_state()
     let slot = anchor_time(contact(id), sample.generation, sample.tick, receipt_ms) / 1000
-    advance_membership(mut state, receipt_ms / 1000)
+    let _ = promote_membership(mut state, receipt_ms)
     let previous = state.pending.remove(id)
     if previous.is_none() { previous = state.sources.lookup(id) }
     let incoming = match_source(id, sample, slot, receipt_ms, previous)
-    if slot > receipt_ms / 1000 { state.pending.insert(id.clone(), incoming) }
+    let future = slot > receipt_ms / 1000
+    if future { state.pending.insert(id.clone(), incoming) }
     else { state.sources.insert(id.clone(), incoming) }
     let visible = state.clone()
     advance_membership(mut visible, slot)
     let sources = membership_sources(visible)
     let candidates = match_candidates(sources, receipt_ms)
-    let keep = Vec.new<MatchChoice>()
-    for choice in state.choices {
-        if retain_choice(choice, visible, candidates, receipt_ms) { keep.push(choice.clone()) }
-    }
-    if keep.len() != state.choices.len() {
-        state.choices = keep
-        state.dirty = true
+    let effective = if future {
+        filter_choices(state.choices, visible, candidates, receipt_ms)
+    } else {
+        prune_choices(mut state, candidates, receipt_ms)
+        state.choices.clone()
     }
     save_membership(mut state)
-    apply_choices(state.choices, mut candidates)
+    apply_choices(effective, mut candidates)
     for source in sources {
         if source.id == id || source.slot != slot { continue }
         history_revise(source.id, slot, "membership", membership_at(source.id, candidates))
