@@ -187,4 +187,116 @@ test "a missing half does not emit invalid_order or false non_alternating_order"
     let bad_single: Vec<Trial> = [inference_trial("a", 3, false), base[6].clone()]
     let r8 = compare(bad_single)
     assert r8.groups[0].pairs[0].reasons.contains("invalid_order")
+
+    let non_alt_after_incomplete: Vec<Trial> = [
+        base[0].clone(), base[1].clone(), inference_trial("b", 1, true),
+        inference_trial("c", 1, true), inference_trial("c", 2, false), base[6].clone()
+    ]
+    let r9 = compare(non_alt_after_incomplete)
+    assert r9.groups[0].pairs[1].reasons == ["missing_baseline"]
+    assert !r9.groups[0].reasons.contains("invalid_order")
+    assert r9.groups[0].reasons.contains("non_alternating_order")
+}
+
+priv layer FaultDisk(
+    fail_write: bool,
+    fail_close: bool,
+    fail_remove: bool,
+    race_target: str,
+    race_body: str,
+): std.sim.Disk {
+    let fs: std.sync.Shared<std.sync.Mutex<std.sim.SimFs>> =
+        std.sync.Shared.new_mutex<std.sim.SimFs>(std.sim.sim_fs(std.sim.SimFsFaults { eio_at: 0, space: 0 }))
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        if fail_write && (op is std.sim.SimOp.WriteFd { .. }) {
+            if !race_target.is_empty() {
+                let bytes = std.bytes.of_str(race_body)
+                std.sync.Shared.with_mutex<std.sim.SimFs, ()>(fs, |mut m: std.sim.SimFs| {
+                    let _ = try std.sim.sim_fs_run(mut m, std.sim.SimOp.Write { path: race_target.clone(), bytes: bytes.clone() })
+                })
+            }
+            fail std.sys.io(std.sys.IoKind.BrokenPipe, "write")
+        }
+        if fail_close && (op is std.sim.SimOp.Close { .. }) {
+            std.sync.Shared.with_mutex<std.sim.SimFs, ()>(fs, |mut m: std.sim.SimFs| {
+                let _ = try std.sim.sim_fs_run(mut m, op.clone())
+            })
+            fail std.sys.io(std.sys.IoKind.TimedOut, "close")
+        }
+        if fail_remove && (op is std.sim.SimOp.Remove { .. }) {
+            fail std.sys.io(std.sys.IoKind.NotPermitted, "remove")
+        }
+        if !fail_write && !race_target.is_empty() && (op is std.sim.SimOp.Link { .. }) {
+            let bytes = std.bytes.of_str(race_body)
+            std.sync.Shared.with_mutex<std.sim.SimFs, ()>(fs, |mut m: std.sim.SimFs| {
+                let _ = try std.sim.sim_fs_run(mut m, std.sim.SimOp.Write { path: race_target.clone(), bytes: bytes.clone() })
+            })
+        }
+        let got: std.Result<std.sim.SimOut, std.sys.IoError> = std.Result.Err(std.sys.io(std.sys.IoKind.Invalid, ""))
+        std.sync.Shared.with_mutex<std.sim.SimFs, ()>(fs, |mut m: std.sim.SimFs| {
+            got = try { std.Result.Ok(std.sim.sim_fs_run(mut m, op)?) } catch { e => std.Result.Err(e) }
+        })
+        match got { .Ok(v) => v, .Err(e) => fail e }
+    }
+    fn crash(_seed: u64) {}
+    fn crash_from(mut _t: std.Tape) {}
+    fn faults(_f: std.sim.SimFsFaults) {}
+    fn faults_from(mut _t: std.Tape, _max_eio_op: u64, _max_space: u64) {}
+}
+
+priv fn write_outcome(path: str, body: str) -> std.Option<std.sys.IoKind> needs { std.sys.Fs } {
+    write_report(path, body) catch { e => return .Some(e.kind) }
+    .None
+}
+
+test "write_report stages exclusively, preserves original errors and protects concurrent writers" {
+    provide { FaultDisk(true, false, false, "/out/report.json", "winner"), std.sys.SimFs } {
+        let _ = try std.sys.Fs.create_dir("/out")
+        assert write_outcome("/out/report.json", "loser") == .Some(std.sys.IoKind.BrokenPipe)
+        let saved = std.sys.Fs.read_text("/out/report.json") catch { _ => "" }
+        assert saved == "winner"
+        let entries = std.sys.Fs.list("/out") catch { _ => Vec.new<std.sys.DirEntry>() }
+        assert entries.len() == 1
+    }
+
+    provide { FaultDisk(true, true, true, "", ""), std.sys.SimFs } {
+        let _ = try std.sys.Fs.create_dir("/out")
+        assert write_outcome("/out/report.json", "payload") == .Some(std.sys.IoKind.BrokenPipe)
+        let present = std.sys.Fs.exists("/out/report.json") catch { _ => true }
+        assert !present
+    }
+
+    provide { FaultDisk(false, true, false, "", ""), std.sys.SimFs } {
+        let _ = try std.sys.Fs.create_dir("/out")
+        assert write_outcome("/out/report.json", "payload") == .Some(std.sys.IoKind.TimedOut)
+        let present = std.sys.Fs.exists("/out/report.json") catch { _ => true }
+        assert !present
+        let entries = std.sys.Fs.list("/out") catch { _ => Vec.new<std.sys.DirEntry>() }
+        assert entries.is_empty()
+    }
+
+    provide { FaultDisk(false, true, true, "", ""), std.sys.SimFs } {
+        let _ = try std.sys.Fs.create_dir("/out")
+        assert write_outcome("/out/report.json", "payload") == .Some(std.sys.IoKind.TimedOut)
+        let present = std.sys.Fs.exists("/out/report.json") catch { _ => true }
+        assert !present
+    }
+
+    provide { FaultDisk(false, false, false, "/out/report.json", "winner"), std.sys.SimFs } {
+        let _ = try std.sys.Fs.create_dir("/out")
+        assert write_outcome("/out/report.json", "loser") == .Some(std.sys.IoKind.Exists)
+        let saved = std.sys.Fs.read_text("/out/report.json") catch { _ => "" }
+        assert saved == "winner"
+        let entries = std.sys.Fs.list("/out") catch { _ => Vec.new<std.sys.DirEntry>() }
+        assert entries.len() == 1
+    }
+
+    provide { FaultDisk(false, false, false, "", ""), std.sys.SimFs } {
+        let _ = try std.sys.Fs.create_dir("/out")
+        assert write_outcome("/out/report.json", "complete") == .None
+        let saved = std.sys.Fs.read_text("/out/report.json") catch { _ => "" }
+        assert saved == "complete"
+        let entries = std.sys.Fs.list("/out") catch { _ => Vec.new<std.sys.DirEntry>() }
+        assert entries.len() == 1
+    }
 }

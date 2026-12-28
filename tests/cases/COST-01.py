@@ -118,11 +118,12 @@ class Comparison(unittest.TestCase):
                 "dd if=/dev/zero of=/out/filler bs=1024 count=60 2>/dev/null; "
                 "cendele measure compare --input /data/trials.json --output /out/report.json; "
                 "rc1=$?; "
-                "if [ -e /out/report.json ]; then left=exists; else left=absent; fi; "
+                "after_fail=$(ls -A /out | tr '\\n' ','); "
                 "rm -f /out/filler; "
                 "cendele measure compare --input /data/trials.json --output /out/report.json; "
                 "rc2=$?; "
-                "echo \"rc1=$rc1 left=$left rc2=$rc2\"; "
+                "after_retry=$(ls -A /out | tr '\\n' ','); "
+                "echo \"rc1=$rc1 after_fail=$after_fail rc2=$rc2 after_retry=$after_retry\"; "
                 "if [ \"$rc2\" = 0 ]; then cat /out/report.json; fi"
             )
             result = subprocess.run(
@@ -133,7 +134,7 @@ class Comparison(unittest.TestCase):
                 capture_output=True, text=True, encoding="utf-8", check=True,
             )
             status, _, payload = result.stdout.partition("\n")
-            self.assertEqual(status.strip(), "rc1=1 left=absent rc2=0")
+            self.assertEqual(status.strip(), "rc1=1 after_fail=filler, rc2=0 after_retry=report.json,")
             group, = json.loads(payload)["groups"]
             self.assertEqual((group["status"], group["matched"]), ("matched", 3))
 

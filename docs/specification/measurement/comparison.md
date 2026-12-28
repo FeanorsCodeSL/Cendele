@@ -10,7 +10,7 @@ Rules for the offline `cendele measure compare` CLI, input validation, resource 
 3. `main()` decodes the bytes as `Vec<Trial>` (`src/measurement/records.blood`), verifies `1 <= trials.len() <= 512`, and checks `valid_trial(trials[i])` for every trial in order. Any decode, count, or validation failure prints an error to stderr and exits `2` without opening `REPORT`.
 4. `compare(trials)` in `src/measurement/report.blood` runs `assess(trial)` (`src/measurement/resources.blood`) on each `Trial` in acquisition order to build `Report.trials`, appending `"duplicate_empty_hub"` when an `empty_hub` trial repeats an earlier `(placement, pair)` key.
 5. `compare(trials)` calls `summarize()` once per distinct `(placement, scenario)` among non-`empty_hub` trials in order of first appearance, pairing baseline and monitored halves via `find_halves()`, checking alternation, controlled conditions, scopes, minimum matched pairs, and placement `empty_hub` validity, and computing `Spread` values.
-6. `main()` serializes the `Report` with `std.json.encode_pretty` and writes `REPORT` via `write_report()`, opening the path with `std.sys.Fs.open_mode_os(..., .CreateNew, 384)` (exclusive creation, mode `0600`) and unlinking any newly created partial file on write or close failure. An existing path or write/close I/O error prints an error to stderr and exits `1`; success leaves stdout empty and exits `0`.
+6. `main()` serializes the `Report` with `std.json.encode_pretty` and writes `REPORT` via `write_report()`, which stages the complete JSON in a private mode-`0600` sibling temporary file (`std.sys.AtomicFile.create_os(..., 384)`), closes it, publishes it exclusively to `REPORT` with `std.sys.Fs.link_os` (failing without modifying an existing destination), and removes the temporary file on a best-effort basis. An existing path or staging/write/close/link I/O error prints an error to stderr and exits `1`; success leaves stdout empty and exits `0`.
 
 ## CLI and input validation
 
@@ -21,7 +21,7 @@ Exit codes from `src/measurement/main.blood`:
 | Exit code | Cause |
 |---|---|
 | `0` | Valid `Vec<Trial>` compared and pretty-printed `Report` written to new `REPORT` file (stdout empty). |
-| `1` | Input `TRIALS` read or 4 MiB bound error, or output `REPORT` creation (including existing path), write, or close I/O error. If `std.sys.Fs.write_all` or `std.sys.Fs.close` fails after `.CreateNew` succeeds, `write_report()` closes the descriptor, unlinks the partial file, and fails with the original I/O error without letting cleanup errors mask it. |
+| `1` | Input `TRIALS` read or 4 MiB bound error, or output `REPORT` staging, write, close, or exclusive link (including existing path) I/O error. Because `write_report()` stages and closes a private sibling temporary file before linking `REPORT`, `REPORT` is never created in a partial state and `write_report()` never unlinks `REPORT` itself; failed write, close, or link paths close the staging descriptor and perform best-effort removal of only the temporary file, discarding cleanup errors so the original I/O error is never masked. |
 | `2` | Invalid CLI token count or order, JSON decode error into `Vec<Trial>`, trial count outside `1`–`512`, or `valid_trial` failure (1-based trial index reported on stderr). |
 
 `src/measurement/records.blood` defines the input structs `Trial` and `Cost`:
@@ -128,7 +128,7 @@ Within `summarize()` for one `(placement, scenario)`:
 - Labels (`pair`, `hardware`, `model`, `workload`, `prompt_mix`, `warmup`, `Cost.name`): `1` to `256` UTF-8 bytes, trimmed, no control characters `< 32` or `127..=159`.
 - Present floating-point readings: finite and within `0.0` to `1e15`; valid `elapsed_s` for assessment and rate division is `>= 1e-6` seconds.
 - Minimum completed requests for steady and outage scenarios: `20`; minimum matched pairs per group: `3`.
-- Output creation: exclusive `.CreateNew` with mode `0600` (`384`); existing output paths exit `1`.
+- Output creation: exclusive staging in a private mode-`0600` (`384`) sibling temporary file followed by `std.sys.Fs.link_os` and best-effort temporary-file removal; existing output paths fail without overwriting and exit `1`.
 - Scope of evidence: a `"matched"` status confirms comparability of the supplied records only. It does not certify trial provenance or prove negligible inference impact, and missing scenarios require separate collection.
 
 ## Decision
