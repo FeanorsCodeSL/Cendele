@@ -184,6 +184,52 @@ class SharedTimeline(HistoryCase):
             view = selected(self.browser, f'{snapshot["boot"]}.{self.start + tick}', 1376)
             self.assert_metrics(view, rate, queue, partial)
 
+    def test_late_revision_after_decision_replacement_preserves_historical_totals(self) -> None:
+        duplicate = Reporter.register(self.admin, "Duplicate owner")
+        base = (self.viewer.snapshot(0)["now"] + 1000) * 1000
+        slot2 = base // 1000 + 2
+        head, worker, bystander = self.nodes
+        head_ip, worker_ip, bystander_ip = "10.1.9.1", "10.1.9.2", "10.1.9.3"
+        head_peer = {"local_ip": head_ip, "local_port": 29501,
+                     "remote_ip": worker_ip, "remote_port": 51000, "worker": False}
+        worker_peer = {"local_ip": worker_ip, "local_port": 51000,
+                       "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+        dup_sample = report(duplicate.generation, 1, tick=1)
+        dup_sample["addresses"] = [worker_ip]
+        self.sender.send(base + 50, duplicate.credential, dup_sample)
+        b1 = report(bystander.generation, slot2 + 10, tick=slot2 + 10,
+                    services=[service(26, 1, generation="bystander")])
+        b1["addresses"] = [bystander_ip]
+        self.sender.send(base + 1500, bystander.credential, b1)
+        for index, offset in ((1, 1500), (2, 2000)):
+            hs = report(head.generation, slot2 + 10 + index, tick=slot2 + 10 + index,
+                        services=[service(index * 42, 3, generation="gamma")], peers=[head_peer])
+            hs["addresses"] = [head_ip]
+            ws = report(worker.generation, slot2 + 10 + index, tick=slot2 + 10 + index, peers=[worker_peer])
+            ws["addresses"] = [worker_ip]
+            self.sender.send(base + offset, head.credential, hs)
+            self.sender.send(base + offset, worker.credential, ws)
+            if index == 1:
+                at_slot1 = self.viewer.snapshot(base + 1500)
+                proposal, = [group for group in at_slot1["membership"] if group["head"] == head.credential.id]
+                self.admin.request(f'/api/v1/matches/{proposal["id"]}/confirm', {
+                    "csrf": self.admin.request("/matches").expect(200).csrf(), "revision": proposal["revision"],
+                }).expect(200)
+        at_3060 = self.viewer.snapshot(base + 3060)
+        collecting, = [group for group in at_3060["membership"] if group["head"] == head.credential.id]
+        self.admin.request(f'/api/v1/matches/{collecting["id"]}/confirm', {
+            "csrf": self.admin.request("/matches").expect(200).csrf(), "revision": collecting["revision"],
+        }).expect(200)
+        b2 = report(bystander.generation, slot2 + 11, tick=slot2 + 11,
+                    services=[service(52, 1, generation="bystander")])
+        b2["addresses"] = [bystander_ip]
+        self.sender.send(base + 3100, bystander.credential, b2)
+        after = self.viewer.snapshot(base + 3100)
+        viewport(self.browser, 1376)
+        self.browser.visit(f'/?at={after["boot"]}.{slot2}')
+        view = selected(self.browser, f'{after["boot"]}.{slot2}', 1376)
+        self.assert_metrics(view, 68, 4, False)
+
     def assert_totals(self, tick: int, rate: int, queue: int, partial: bool) -> None:
         self.assertEqual(self.at(tick)["inference"]["totals"],
                          {"tokens_per_second": rate, "waiting": queue, "partial": partial})

@@ -390,6 +390,12 @@ class PendingMembership(HistoryCase):
         live_row, = [item for item in view["membership"] if item["head"] == head.id]
         self.assertEqual((live_row["status"], live_row["workers"], live_row["eligible"]), ("independent", [], True))
 
+
+class DecisionBoundaries(HistoryCase):
+    def setUp(self) -> None:
+        self.sender = self.channel(Client(self.hub))
+        self.viewer = self.channel(self.admin)
+
     def test_confirmation_after_slot_does_not_retroactively_change_earlier_slot(self) -> None:
         head = self.register("Confirm head")
         head_session = head.session(self.hub)
@@ -590,6 +596,153 @@ class PendingMembership(HistoryCase):
         self.assertEqual(len(head_point["membership"]), 1)
         row = head_point["membership"][0]
         self.assertEqual((row["status"], row["workers"], row["eligible"]), ("independent", [], True))
+
+    def test_overlapping_confirmation_is_rejected_while_retired_choice_is_still_effective(self) -> None:
+        head_a = self.register("Overlap head A")
+        session_a = head_a.session(self.hub)
+        head_b = self.register("Overlap head B")
+        session_b = head_b.session(self.hub)
+        worker = self.register("Overlap worker")
+        session_w = worker.session(self.hub)
+        initial = self.viewer.snapshot(0)
+        base = (initial["now"] + 1000) * 1000
+        ip_a, ip_b, ip_w = "10.1.135.1", "10.1.135.2", "10.1.135.3"
+        service_a = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Atlas"], "engines": [], "available": True}
+        service_a2 = {"endpoint": ENDPOINT, "generation": NEXT_RUN, "names": ["Atlas"], "engines": [], "available": True}
+        service_b = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Birch"], "engines": [], "available": True}
+        peers_w = [
+            {"local_ip": ip_w, "local_port": 50010, "remote_ip": ip_a, "remote_port": 29501, "worker": True},
+            {"local_ip": ip_w, "local_port": 50020, "remote_ip": ip_b, "remote_port": 29501, "worker": True},
+        ]
+        sample_a = report(session_a, 1, tick=1, services=[service_a], peers=[])
+        sample_a["addresses"] = [ip_a]
+        sample_b = report(session_b, 1, tick=1, services=[service_b], peers=[])
+        sample_b["addresses"] = [ip_b]
+        sample_w = report(session_w, 1, tick=1, services=[], peers=peers_w)
+        sample_w["addresses"] = [ip_w]
+        self.sender.send(base + 100, head_a, sample_a)
+        self.sender.send(base + 100, head_b, sample_b)
+        self.sender.send(base + 100, worker, sample_w)
+        at_100 = self.viewer.snapshot(base + 100)
+        row_a, = [item for item in at_100["membership"] if item["head"] == head_a.id]
+        csrf = self.admin.request("/matches").expect(200).csrf()
+        self.admin.request(
+            f"/api/v1/matches/{row_a['id']}/confirm",
+            {"csrf": csrf, "revision": row_a["revision"]},
+        ).expect(200)
+        future_a = report(session_a, 2, tick=2, services=[service_a2], peers=[])
+        future_a["addresses"] = [ip_a]
+        self.sender.send(base + 200, head_a, future_a)
+        at_300 = self.viewer.snapshot(base + 300)
+        row_a_live, = [item for item in at_300["membership"] if item["head"] == head_a.id]
+        row_b_live, = [item for item in at_300["membership"] if item["head"] == head_b.id]
+        self.assertEqual(row_a_live["status"], "confirmed")
+        self.assertEqual(row_b_live["status"], "unresolved")
+        csrf_b = self.admin.request("/matches").expect(200).csrf()
+        self.admin.request(
+            f"/api/v1/matches/{row_b_live['id']}/confirm",
+            {"csrf": csrf_b, "revision": row_b_live["revision"]},
+        ).expect(409)
+        after = self.viewer.snapshot(base + 300)
+        confirmed = [item for item in after["membership"] if item["head"] in (head_a.id, head_b.id) and item["status"] == "confirmed"]
+        self.assertEqual([item["head"] for item in confirmed], [head_a.id])
+
+    def test_replacing_confirmation_after_expiry_preserves_confirmed_earlier_slot(self) -> None:
+        head = self.register("Replace head")
+        head_session = head.session(self.hub)
+        worker = self.register("Replace worker")
+        worker_session = worker.session(self.hub)
+        duplicate = self.register("Replace duplicate")
+        duplicate_session = duplicate.session(self.hub)
+        bystander = self.register("Replace bystander")
+        bystander_session = bystander.session(self.hub)
+        initial = self.viewer.snapshot(0)
+        base = (initial["now"] + 1000) * 1000
+        slot2 = base // 1000 + 2
+        service = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Atlas"], "engines": [], "available": True}
+        head_ip, worker_ip = "10.1.136.1", "10.1.136.2"
+        head_peer = {"local_ip": head_ip, "local_port": 29501,
+                     "remote_ip": worker_ip, "remote_port": 50010, "worker": False}
+        worker_peer = {"local_ip": worker_ip, "local_port": 50010,
+                       "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+        dup_sample = report(duplicate_session, 1, tick=1)
+        dup_sample["addresses"] = [worker_ip]
+        self.sender.send(base + 50, duplicate, dup_sample)
+        self.sender.send(base + 1500, bystander, report(bystander_session, 1, tick=1))
+        for seq, tick, offset in ((1, 1, 1500), (2, 2, 2000)):
+            hs = report(head_session, seq, tick=tick, services=[service], peers=[head_peer])
+            hs["addresses"] = [head_ip]
+            ws = report(worker_session, seq, tick=tick, services=[], peers=[worker_peer])
+            ws["addresses"] = [worker_ip]
+            self.sender.send(base + offset, head, hs)
+            self.sender.send(base + offset, worker, ws)
+            if seq == 1:
+                at_slot1 = self.viewer.snapshot(base + 1500)
+                proposal, = [item for item in at_slot1["membership"] if item["head"] == head.id]
+                csrf = self.admin.request("/matches").expect(200).csrf()
+                self.admin.request(
+                    f"/api/v1/matches/{proposal['id']}/confirm",
+                    {"csrf": csrf, "revision": proposal["revision"]},
+                ).expect(200)
+        at_3060 = self.viewer.snapshot(base + 3060)
+        collecting, = [item for item in at_3060["membership"] if item["head"] == head.id]
+        self.assertEqual((collecting["status"], collecting["basis"], collecting["reviewable"]),
+                         ("unresolved", "collecting", True))
+        csrf2 = self.admin.request("/matches").expect(200).csrf()
+        self.admin.request(
+            f"/api/v1/matches/{collecting['id']}/confirm",
+            {"csrf": csrf2, "revision": collecting["revision"]},
+        ).expect(200)
+        self.sender.send(base + 3100, bystander, report(bystander_session, 2, tick=2))
+        view = self.viewer.snapshot(base + 3100)
+        head_node, = [row for row in view["agents"] if row["id"] == head.id]
+        worker_node, = [row for row in view["agents"] if row["id"] == worker.id]
+        head_point, = [point for point in head_node["points"] if point["slot"] == slot2]
+        worker_point, = [point for point in worker_node["points"] if point["slot"] == slot2]
+        self.assertEqual(head_point["membership"], worker_point["membership"])
+        self.assertEqual(len(head_point["membership"]), 1)
+        row = head_point["membership"][0]
+        self.assertEqual((row["status"], row["workers"], row["eligible"]), ("confirmed", [worker.id], True))
+
+    def test_pending_model_switch_clears_confirmation_on_promotion(self) -> None:
+        head = self.register("Switch head")
+        head_session = head.session(self.hub)
+        worker = self.register("Switch worker")
+        worker_session = worker.session(self.hub)
+        initial = self.viewer.snapshot(0)
+        base = (initial["now"] + 1000) * 1000
+        head_ip, worker_ip = "10.1.137.1", "10.1.137.2"
+        atlas = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Atlas"], "engines": [], "available": True}
+        birch = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Birch"], "engines": [], "available": True}
+        worker_peer = {"local_ip": worker_ip, "local_port": 50010,
+                       "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+        h1 = report(head_session, 1, tick=1, services=[atlas], peers=[])
+        h1["addresses"] = [head_ip]
+        w1 = report(worker_session, 1, tick=1, services=[], peers=[worker_peer])
+        w1["addresses"] = [worker_ip]
+        self.sender.send(base + 100, head, h1)
+        self.sender.send(base + 100, worker, w1)
+        h2 = report(head_session, 2, tick=2, services=[birch], peers=[])
+        h2["addresses"] = [head_ip]
+        self.sender.send(base + 200, head, h2)
+        at_300 = self.viewer.snapshot(base + 300)
+        proposal, = [item for item in at_300["membership"] if item["head"] == head.id]
+        self.assertEqual((proposal["model"], proposal["status"]), ("Atlas", "unresolved"))
+        csrf = self.admin.request("/matches").expect(200).csrf()
+        self.admin.request(
+            f"/api/v1/matches/{proposal['id']}/confirm",
+            {"csrf": csrf, "revision": proposal["revision"]},
+        ).expect(200)
+        at_1000 = self.viewer.snapshot(base + 1000)
+        promoted, = [item for item in at_1000["membership"] if item["head"] == head.id]
+        self.assertEqual((promoted["model"], promoted["status"]), ("Birch", "unresolved"))
+        h3 = report(head_session, 3, tick=3, services=[atlas], peers=[])
+        h3["addresses"] = [head_ip]
+        self.sender.send(base + 2100, head, h3)
+        at_2100 = self.viewer.snapshot(base + 2100)
+        returned, = [item for item in at_2100["membership"] if item["head"] == head.id]
+        self.assertEqual((returned["model"], returned["status"], returned["eligible"]),
+                         ("Atlas", "unresolved", False))
 
 
 if __name__ == "__main__":
