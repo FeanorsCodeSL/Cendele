@@ -15,6 +15,8 @@ struct source {
     uint64_t due;
     char cache[8192];
     size_t saved;
+    bool was_local;
+    bool observed;
     bool refresh;
     CURL *request;
     size_t limit;
@@ -109,17 +111,27 @@ static bool enqueue(CURLM *multi, struct source *s, struct binding *b, bool inve
 
 static void acquire(bool inventory, uint64_t until) {
     CURLM *multi = curl_multi_init();
+    if (!inventory) {
+        for (size_t i = 0; i < count; ++i) {
+            struct source *s = &sources[i];
+            struct binding *b = &bindings[i];
+            if (b->local && !s->was_local) s->due = 0;
+            s->was_local = b->local;
+            if (b->duplicate) {
+                if (s->observed && b->duplicate_of < count) sources[b->duplicate_of].due = 0;
+                if (s->saved) memset(s->cache, 0, s->saved);
+                s->saved = 0;
+                s->due = 0;
+                s->observed = false;
+            }
+        }
+    }
     for (size_t i = 0; i < count; ++i) {
         struct source *s = &sources[i];
         struct binding *b = &bindings[i];
         if (s->received) memset(s->body, 0, s->received);
         s->received = 0;
         s->accepted = false;
-        if (!inventory && b->duplicate) {
-            if (s->saved) memset(s->cache, 0, s->saved);
-            s->saved = 0;
-            s->due = 0;
-        }
         bool requested = inventory ? s->refresh : tick >= s->due;
         s->refresh = false;
         if (requested && multi && b->local && !b->duplicate && !enqueue(multi, s, b, inventory)) {
@@ -142,7 +154,10 @@ static void acquire(bool inventory, uint64_t until) {
         struct source *s;
         if (!curl_easy_getinfo(message->easy_handle, CURLINFO_PRIVATE, &s) &&
             !curl_easy_getinfo(message->easy_handle, CURLINFO_RESPONSE_CODE, &status) &&
-            status == 200) s->accepted = true;
+            status == 200) {
+            s->accepted = true;
+            if (!inventory) s->observed = true;
+        }
     }
     for (size_t i = 0; i < count; ++i) {
         CURL *r = sources[i].request;

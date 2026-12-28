@@ -229,11 +229,14 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
             agent.pair(issue_code(admin, "Switch host"), hub.issuer_digest())
             agent.start()
 
+            def agent_row() -> dict | None:
+                return next((r for r in snapshot(admin)["agents"] if r["name"] == "Switch host"), None)
+
             def latest_for() -> dict | None:
-                row = next((r for r in snapshot(admin)["agents"] if r["name"] == "Switch host"), None)
+                row = agent_row()
                 return row["latest"] if row else None
 
-            wait_until(lambda: bool((row := latest_for()) and row["tick"] >= 2 and row["services"]),
+            wait_until(lambda: bool((row := latest_for()) and row["tick"] >= 4 and row["services"]),
                        "Observing SO_REUSEPORT specific listener and initial loopback binding", timeout=22)
             before = latest_for()
             assert before is not None
@@ -260,7 +263,9 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
                             any(s["endpoint"] == f"{extra_ip}:8104" and s["available"] for s in row["services"]))
 
             wait_until(switched, "Switching preferred local binding without restarting the server", timeout=22)
-            after = latest_for()
+            row = agent_row()
+            assert row is not None
+            after = row["latest"]
             assert after is not None
             final = [(s["endpoint"], s["names"], s["available"]) for s in after["services"]]
             expected_final = [
@@ -270,6 +275,13 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
             ]
             if final != expected_final:
                 raise AssertionError(f"Deduplicated binding left stale evidence: got {final}, expected {expected_final}")
+            for point in row["points"]:
+                obs = point.get("observation")
+                if not obs or obs["tick"] < switch_tick or obs["tick"] > after["tick"]:
+                    continue
+                switch_rows = [s for s in obs["services"] if s["endpoint"] in ("127.0.0.1:8104", f"{extra_ip}:8104")]
+                if len(switch_rows) != 1 or not switch_rows[0]["available"] or switch_rows[0]["names"] != ["SwitchModel"]:
+                    raise AssertionError(f"Interface failover left a service gap or duplicate at tick {obs['tick']}: {switch_rows}")
             if "Service unavailable" in admin.request("/").expect(200).text:
                 raise AssertionError("Deduplicated binding produced a Service unavailable warning")
     finally:
@@ -278,6 +290,95 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
         if connected:
             docker("network", "disconnect", network, hub.network)
         docker("network", "rm", network)
+
+
+IPV6_OVERFLOW_FIXTURE = """
+import json
+import resource
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+if soft < 16384:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(16384, hard), hard))
+
+filler = []
+for _ in range(8200):
+    sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    sock.bind(("::1", 0))
+    sock.listen(1)
+    filler.append(sock)
+
+journal = threading.Lock()
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+    def do_GET(self):
+        dest = self.connection.getsockname()[0]
+        with journal:
+            print(json.dumps({"port": self.server.server_port, "dest": dest, "path": self.path}), flush=True)
+        if self.path == "/metrics":
+            body = (
+                "process_start_time_seconds 1.8e+09\\n"
+                'vllm:generation_tokens_total{model_name="IPv4Overflow",engine="0"} 42\\n'
+                'vllm:num_requests_waiting{engine="0"} 0\\n'
+            )
+        else:
+            body = json.dumps({"data": [{"id": "IPv4Overflow"}]})
+        payload = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+server = ThreadingHTTPServer(("0.0.0.0", 8105), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+print("ready", flush=True)
+threading.Event().wait()
+"""
+
+
+def verify_ipv4_dedup_on_ipv6_dump_overflow(hub: Hub, admin: Client) -> None:
+    eth0_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                     hub.network).strip()
+    fixture = docker("run", "-d", "--network", "container:" + hub.network, "--entrypoint", "python3",
+                     IMAGE, "-u", "-c", IPV6_OVERFLOW_FIXTURE)
+    try:
+        wait_until(lambda: "ready" in docker("logs", fixture), "Waiting for IPv6 overflow fixture")
+        config = {
+            "bindings": [
+                {"ip": "127.0.0.1", "port": 8105},
+                {"ip": eth0_ip, "port": 8105},
+            ],
+        }
+        OUTPUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUTPUT) as directory, native_agent(hub.network) as agent:
+            path = Path(directory).resolve() / "agent.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            agent.options.extend(["-v", f"{path}:/etc/cendele/agent.json:ro"])
+            agent.pair(issue_code(admin, "Overflow host"), hub.issuer_digest())
+            agent.start()
+
+            def ready() -> bool:
+                agent_row = next((row for row in snapshot(admin)["agents"] if row["name"] == "Overflow host"), None)
+                latest = agent_row["latest"] if agent_row else None
+                return bool(latest and latest["tick"] >= 2 and latest["services"])
+
+            wait_until(ready, "Observing IPv4 wildcard under IPv6 dump overflow", timeout=22)
+            agent_row = next(row for row in snapshot(admin)["agents"] if row["name"] == "Overflow host")
+            services = [(s["endpoint"], s["names"]) for s in agent_row["latest"]["services"]]
+            expected = [("127.0.0.1:8105", ["IPv4Overflow"])]
+            if services != expected:
+                raise AssertionError(f"IPv6 dump overflow broke IPv4 wildcard deduplication: got {services}, expected {expected}")
+            requests = [json.loads(line) for line in docker("logs", fixture).splitlines() if line != "ready"]
+            for req in requests:
+                if req["dest"] == eth0_ip:
+                    raise AssertionError(f"Duplicate scrape reached IPv4 wildcard alias during IPv6 overflow: {req}")
+    finally:
+        docker("rm", "-fv", fixture)
 
 
 def reading(admin: Client, check: Callable[[dict], bool], description: str, after: int = 0) -> dict:
@@ -383,6 +484,7 @@ def main() -> None:
                 raise AssertionError("Sensitive service data was logged")
         verify_dual_stack_dedup(hub, admin)
         verify_reuseport_and_interface_switch(hub, admin)
+        verify_ipv4_dedup_on_ipv6_dump_overflow(hub, admin)
     print(STORY, "verified local discovery, inventory changes, service isolation and bounded requests")
 
 

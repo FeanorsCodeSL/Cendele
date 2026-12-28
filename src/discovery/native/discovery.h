@@ -14,6 +14,7 @@ struct binding {
     int family;
     bool local;
     bool duplicate;
+    uint8_t duplicate_of;
 };
 
 uint64_t discovery_now(void);

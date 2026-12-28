@@ -82,6 +82,7 @@ static void interface_addresses(struct binding *bindings, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         bindings[i].local = false;
         bindings[i].duplicate = false;
+        bindings[i].duplicate_of = 0;
     }
     if (getifaddrs(&list) != 0) return;
     for (struct ifaddrs *it = list; it; it = it->ifa_next) {
@@ -131,7 +132,7 @@ static bool ipv6_dual_stack(const struct nlmsghdr *msg) {
     return false;
 }
 
-static void apply_wildcards(const struct inspection *scan) {
+static void apply_wildcards(const struct inspection *scan, bool v4_ok, bool v6_ok) {
     for (size_t i = 0; i < scan->count; ++i) {
         struct binding *a = &scan->bindings[i];
         if (!a->local || scan->specific[i] || !scan->wildcard[i]) continue;
@@ -139,11 +140,12 @@ static void apply_wildcards(const struct inspection *scan) {
         for (size_t j = 0; j < i; ++j) {
             struct binding *prev = &scan->bindings[j];
             if (!prev->local || scan->specific[j] || prev->port != a->port) continue;
-            bool dual = (flags & 4) != 0;
-            bool same_v4 = (flags & 1) != 0 && a->family == AF_INET && prev->family == AF_INET;
-            bool same_v6 = (flags & 2) != 0 && a->family == AF_INET6 && prev->family == AF_INET6;
+            bool dual = v4_ok && v6_ok && (flags & 4) != 0;
+            bool same_v4 = v4_ok && (flags & 1) != 0 && a->family == AF_INET && prev->family == AF_INET;
+            bool same_v6 = v6_ok && (flags & 6) != 0 && a->family == AF_INET6 && prev->family == AF_INET6;
             if (dual || same_v4 || same_v6) {
                 a->duplicate = true;
+                a->duplicate_of = (uint8_t)j;
                 break;
             }
         }
@@ -254,8 +256,16 @@ static bool sockets(struct inspection *scan, int family, uint32_t states, const 
 static bool check_links(struct inspection *scan, size_t previous, bool refresh) {
     uint32_t states = refresh ? 1U << TCP_ESTABLISHED : 0;
     if (scan->count > 1) states |= 1U << TCP_LISTEN;
-    if (states && (!sockets(scan, AF_INET, states, NULL) || !sockets(scan, AF_INET6, states, NULL))) return false;
-    if (states & (1U << TCP_LISTEN)) apply_wildcards(scan);
+    if (states) {
+        bool v4_ok = sockets(scan, AF_INET, states, NULL);
+        if (!v4_ok) {
+            close(scan->fd);
+            scan->fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
+        }
+        bool v6_ok = scan->fd >= 0 && discovery_now() < scan->deadline && sockets(scan, AF_INET6, states, NULL);
+        if (states & (1U << TCP_LISTEN)) apply_wildcards(scan, v4_ok, v6_ok);
+        if (!v4_ok || !v6_ok) return false;
+    }
     if (!refresh) {
         for (size_t i = 0; i < previous; ++i) {
             if (!sockets(scan, links[i].family, 1U << TCP_ESTABLISHED, &links[i])) return false;
@@ -274,8 +284,8 @@ void inspect_links(struct binding *bindings, size_t count, uint64_t deadline, ui
     peer_count = 0;
     int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
     struct inspection scan = {.fd = fd, .bindings = bindings, .count = count, .deadline = until};
-    bool complete = fd >= 0 && check_links(&scan, previous, refresh);
-    if (fd >= 0) close(fd);
+    bool complete = scan.fd >= 0 && check_links(&scan, previous, refresh);
+    if (scan.fd >= 0) close(scan.fd);
     if (!complete) {
         peer_count = 0;
         next_inventory = tick + 1;
