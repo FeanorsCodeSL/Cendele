@@ -1,6 +1,20 @@
 # Cendelë
 
-Watch three DGX Sparks from one private dashboard. See when a model slows down and compare the readings from each Spark at that second. Run the Hub in Docker on TrueNAS or on one of the Sparks. A native agent on each Spark sends one reading per second, however many browser tabs you open.
+**A DGX Spark dashboard under 10 MiB per Spark.**
+
+Watch your DGX Spark cluster from one private dashboard without stealing unified memory or CPU from your models. Built in [Blood](https://github.com/anomalyco/blood), Cendelë compiles down to compact ~1 MiB native binaries — one Dockerized Hub and one read-only agent per Spark — instead of a heavy stack of exporters, time-series databases and managed runtimes. Spot the exact second a model slows down and compare GPU activity, memory stalls, KV cache and RDMA traffic across every Spark, however many browser tabs you open.
+
+![Cluster overview showing three DGX Sparks and a selected slowdown on the 15-minute timeline](docs/images/overview.png)
+
+## Why Cendelë
+
+On a DGX Spark, the CPU and GPU share one unified memory pool, so every megabyte spent on monitoring competes directly with model weights and KV cache. General-purpose dashboards usually pair separate GPU and host exporters with a time-series database, a query server, a reverse proxy and a heavy web bundle. Cendelë replaces that whole stack with small native executables built in [Blood](https://github.com/anomalyco/blood):
+
+- **Minimal memory and CPU footprint.** Compiling with Blood avoids managed runtimes and garbage-collected servers, keeping the Hub and agent executables around 1 MiB each. Each Spark agent is built against strict overhead targets — under 10 MiB resident memory, under 0.5% of one CPU core and under 5 KiB/s on the wire — and an empty Hub targets under 30 MiB.
+- **Direct GPU telemetry without NVML or CUDA.** On DGX Spark with driver 580.196.07, the agent reads GPU counters straight from NVIDIA’s read-only shared telemetry page instead of loading NVML or CUDA, which alone uses more memory than the entire agent budget.
+- **One container, no database or reverse proxy.** The Hub runs in a single Docker container serving HTTPS directly with server-rendered HTML, inline SVG charts and lightweight browser scripts (~108 KiB of static assets). It holds the rolling 15-minute timeline in memory rather than writing continuous telemetry to disk, and each Spark sends one reading per second regardless of how many browser tabs are open.
+- **Locked down by default.** The agent opens no listening ports and runs under a dedicated unprivileged systemd service with strict filesystem and syscall restrictions. The Hub runs as a read-only container with all Linux capabilities dropped.
+- **Built-in overhead verification.** Rather than taking low overhead on faith, Cendelë includes an offline comparison tool (`cendele measure compare`) to verify whether monitoring measurably changes generation speed or first-token latency on your own hardware.
 
 ## Start the Hub
 
@@ -66,9 +80,13 @@ The agent can read permitted model names and counters. It never needs an inferen
 
 Start with the model’s generation rate and request queue. If tokens slow down as the queue grows, tap that moment on the 15-minute chart or focus the chart and use the arrow keys to move one second at a time. Open a Spark by name to compare its GPU activity, available memory, memory stalls, power, temperatures and network traffic. The overview keeps your place when you return. Choose **Back to live** to see the newest readings.
 
+![Spark detail view showing GPU activity, memory stalls, unified memory history, and Ethernet versus RDMA traffic at the selected second](docs/images/spark-detail.png)
+
 - **First token** estimates how long 95% of requests waited for the first output token. It needs a full minute of uninterrupted readings with at least 20 first tokens. A slow start can happen even when generation speed looks normal.
 - **KV cache** shows how full an inference engine’s cache is. Read it alongside available memory. The CPU and GPU share one memory pool on each Spark.
 - **Review match** shows uncertain workers. Confirm a group only if the listed machines serve that model together. The dashboard leaves uncertain contributions out of totals. Giving a model two names never doubles its speed.
+
+![Review match screen for confirming or dismissing uncertain multi-Spark workers](docs/images/review-match.png)
 
 Each card shows the busiest network port. Expand **Memory history & network** to see every port. Ethernet and RDMA can share a physical link, so compare them separately.
 
