@@ -123,7 +123,7 @@ test "compact conflict bitmasks isolate per-worker overlaps and stay within star
     assert limit == 7
     let rival_w1 = Membership {
         id: "r1", revision: "rev", head: "other", endpoint: "127.0.0.1:8000",
-        generation: "run", model: "Atlas", workers: ["w1"], status: "unresolved",
+        generation: "run", model: "Atlas", workers: ["w1", "w3"], status: "unresolved",
         basis: "competing", eligible: false, reviewable: true
     }
     let rival_w2 = Membership {
@@ -134,16 +134,33 @@ test "compact conflict bitmasks isolate per-worker overlaps and stay within star
     let rival_identity = match_digest("other|Atlas")
     let candidates: Vec<Candidate> = [Candidate { row: rival_w1.clone(), identity: rival_identity.clone(), evidence: "ev" }]
     let saved = choice_conflicts("self", "head", workers, candidates)
+    let saved_rivals = choice_rivals("self", "head", workers, candidates)
     assert saved.len() == 1
+    assert saved_rivals == ["other", "w3"]
     assert parse_conflict(saved[0], limit).is_some()
     assert known_conflict(saved, rival_identity, limit, overlap_mask("head", workers, rival_w1))
     assert !known_conflict(saved, rival_identity, limit, overlap_mask("head", workers, rival_w2))
     assert parse_conflict("not-hex:1", limit).is_none()
     assert parse_conflict("${conflict_tag(rival_identity)}:0", limit).is_none()
     assert parse_conflict("${conflict_tag(rival_identity)}:8", limit).is_none()
+    let empty_choice = MatchChoice {
+        id: match_digest("c0"), head: match_digest("h0"), identity: match_digest("i0"),
+        evidence: match_digest("e0"), workers: [match_digest("w0")],
+        status: "confirmed", conflicts: .Some([]), rivals: []
+    }
+    let .Ok(round_trip) = try std.json.decode<MatchChoice>(std.json.encode(empty_choice)) else { assert false }
+    assert round_trip.conflicts.is_some()
+    let legacy_json = "{\"id\":\"${match_digest("c1")}\",\"head\":\"${match_digest("h1")}\",\"identity\":\"${match_digest("i1")}\",\"evidence\":\"${match_digest("e1")}\",\"workers\":[\"${match_digest("w1")}\"],\"status\":\"confirmed\"}"
+    let .Ok(legacy_choice) = try std.json.decode<MatchChoice>(legacy_json) else { assert false }
+    assert legacy_choice.conflicts.is_none()
+    assert legacy_choice.rivals.is_empty()
     let dense_conflicts = Vec.new<str>()
     for k in 0..135 {
         dense_conflicts.push("${conflict_tag(match_digest("rival-$k"))}:7")
+    }
+    let dense_rivals = Vec.new<str>()
+    for r in 0..15 {
+        dense_rivals.push(match_digest("rival-head-$r"))
     }
     let dense = Vec.new<MatchChoice>()
     for i in 0..128 {
@@ -151,7 +168,7 @@ test "compact conflict bitmasks isolate per-worker overlaps and stay within star
         dense.push(MatchChoice {
             id: id.clone(), head: match_digest("head-$i"), identity: id.clone(), evidence: id,
             workers: [match_digest("worker-1"), match_digest("worker-2")],
-            status: "dismissed", conflicts: dense_conflicts.clone()
+            status: "dismissed", conflicts: .Some(dense_conflicts.clone()), rivals: dense_rivals.clone()
         })
     }
     assert std.json.encode(dense).len() < 1048576

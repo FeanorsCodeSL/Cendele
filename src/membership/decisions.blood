@@ -8,7 +8,8 @@ priv struct MatchChoice {
     evidence: str
     workers: Vec<str>
     status: str
-    conflicts: Vec<str> = Vec.new()
+    conflicts: Option<Vec<str>> = .None
+    rivals: Vec<str> = Vec.new()
 }
 
 @derive(std.Json)
@@ -104,6 +105,24 @@ priv fn choice_conflicts(id: str, head: str, workers: Vec<str>, candidates: Vec<
     entries
 }
 
+priv fn choice_rivals(id: str, head: str, workers: Vec<str>, candidates: Vec<Candidate>) -> Vec<str> {
+    let seen = Set.new<str>()
+    let rivals = Vec.new<str>()
+    for other in candidates {
+        if other.row.id == id || overlap_mask(head, workers, other.row) == 0 { continue }
+        if other.row.head != head && !workers.contains(other.row.head) && seen.insert(other.row.head.clone()) {
+            rivals.push(other.row.head.clone())
+        }
+        for worker in other.row.workers {
+            if worker != head && !workers.contains(worker) && seen.insert(worker.clone()) {
+                rivals.push(worker.clone())
+            }
+        }
+    }
+    rivals.sort()
+    rivals
+}
+
 priv fn known_conflict(conflicts: Vec<str>, identity: str, limit: u64, need: u64) -> bool {
     let tag = conflict_tag(identity)
     for entry in conflicts {
@@ -122,18 +141,26 @@ priv fn start_membership() -> bool needs { Hub } {
         if !is_hex(choice.id, 64) || !is_hex(choice.head, 64) || !seen.insert(choice.id.clone()) ||
                 !is_hex(choice.identity, 64) || !is_hex(choice.evidence, 64) ||
                 choice.workers.is_empty() || choice.workers.len() > 31 ||
-                choice.conflicts.len() > 255 ||
+                choice.rivals.len() > 31 ||
                 (choice.status != "confirmed" && choice.status != "dismissed") { return false }
         let seen_workers = Set.new<str>()
         for worker in choice.workers {
             if !is_hex(worker, 64) || worker == choice.head || !seen_workers.insert(worker.clone()) { return false }
         }
-        let limit = max_mask(choice.workers.len())
-        let seen_tags = Set.new<str>()
-        for conflict in choice.conflicts {
-            let .Some((tag, _)) = parse_conflict(conflict, limit) else { return false }
-            if !seen_tags.insert(tag) { return false }
+        let seen_rivals = Set.new<str>()
+        for rival in choice.rivals {
+            if !is_hex(rival, 64) || rival == choice.head || seen_workers.contains(rival) ||
+                    !seen_rivals.insert(rival.clone()) { return false }
         }
+        if choice.conflicts is .Some(conflicts) {
+            if conflicts.len() > 255 || (conflicts.is_empty() && !choice.rivals.is_empty()) { return false }
+            let limit = max_mask(choice.workers.len())
+            let seen_tags = Set.new<str>()
+            for conflict in conflicts {
+                let .Some((tag, _)) = parse_conflict(conflict, limit) else { return false }
+                if !seen_tags.insert(tag) { return false }
+            }
+        } else if !choice.rivals.is_empty() { return false }
     }
     Hub.membership_cache(std.json.encode(MembershipState { choices }))
     true
@@ -180,15 +207,18 @@ priv fn prune_choices(mut state: MembershipState, candidates: Vec<Candidate>, ms
         state.dirty = true
     }
     for i in 0..state.choices.len() {
-        if !state.choices[i].conflicts.is_empty() { continue }
+        if state.choices[i].conflicts.is_some() { continue }
         for candidate in candidates {
             if candidate.row.id != state.choices[i].id { continue }
             if !matching_choice(state.choices[i], candidate) { continue }
             let found = choice_conflicts(state.choices[i].id, state.choices[i].head,
                                          state.choices[i].workers, candidates)
-            if found.is_empty() { continue }
+            let rivals = choice_rivals(state.choices[i].id, state.choices[i].head,
+                                       state.choices[i].workers, candidates)
+            if found.len() > 255 || rivals.len() > 31 { continue }
             let trial = state.choices.clone()
-            trial[i].conflicts = found
+            trial[i].conflicts = .Some(found)
+            trial[i].rivals = rivals
             if std.json.encode(trial).len() <= 1048576 {
                 state.choices = trial
                 state.dirty = true
@@ -253,10 +283,12 @@ priv fn retain_choice(choice: MatchChoice, state: MembershipState, candidates: V
         if candidate.row.id != choice.id { continue }
         if matching_choice(choice, candidate) { return true }
         if candidate.identity != choice.identity { return false }
-        for other in candidates {
-            if other.row.id == choice.id { continue }
-            let mask = overlap_mask(choice.head, choice.workers, other.row)
-            if mask != 0 && !known_conflict(choice.conflicts, other.identity, limit, mask) { return false }
+        if choice.conflicts is .Some(known) {
+            for other in candidates {
+                if other.row.id == choice.id { continue }
+                let mask = overlap_mask(choice.head, choice.workers, other.row)
+                if mask != 0 && !known_conflict(known, other.identity, limit, mask) { return false }
+            }
         }
         for worker in candidate.row.workers {
             if !choice.workers.contains(worker) { return false }
@@ -265,11 +297,17 @@ priv fn retain_choice(choice: MatchChoice, state: MembershipState, candidates: V
             let .Some(source) = state.sources.lookup(worker) else { return true }
             if !match_fresh(source, ms) { return true }
         }
+        for rival in choice.rivals {
+            let .Some(source) = state.sources.lookup(rival) else { return true }
+            if !match_fresh(source, ms) { return true }
+        }
         return false
     }
     for candidate in candidates {
         let mask = overlap_mask(choice.head, choice.workers, candidate.row)
-        if mask != 0 && !known_conflict(choice.conflicts, candidate.identity, limit, mask) { return false }
+        if mask == 0 { continue }
+        let .Some(known) = choice.conflicts else { return false }
+        if !known_conflict(known, candidate.identity, limit, mask) { return false }
     }
     true
 }
@@ -385,6 +423,12 @@ priv fn decide_match(id: str, revision: str, status: str) needs { Hub } {
             }
             choices.push(choice.clone())
         }
+        let conflicts = choice_conflicts(row.id, row.head, row.workers, candidates)
+        let rivals = choice_rivals(row.id, row.head, row.workers, candidates)
+        if conflicts.len() > 255 || rivals.len() > 31 {
+            respond(503, "Cannot save match.")
+            return
+        }
         choices.push(MatchChoice {
             id: row.id.clone()
             head: row.head.clone()
@@ -392,7 +436,8 @@ priv fn decide_match(id: str, revision: str, status: str) needs { Hub } {
             evidence: candidate.evidence.clone()
             workers: row.workers.clone()
             status: status.clone()
-            conflicts: choice_conflicts(row.id, row.head, row.workers, candidates)
+            conflicts: .Some(conflicts)
+            rivals
         })
         let encoded = std.json.encode(choices)
         if choices.len() > 256 || encoded.len() > 1048576 || !Hub.membership_save(encoded) {

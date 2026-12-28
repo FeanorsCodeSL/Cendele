@@ -279,7 +279,9 @@ class Membership(HistoryCase):
         self.assertEqual(dismissed["status"], "dismissed")
 
 
-class PendingChoices(HistoryCase):
+class FourNodeMembershipCase(HistoryCase):
+    subnet_offset = 50
+
     def setUp(self) -> None:
         self.nodes = {name: self.register(name + " " + self.id().split(".")[-1]) for name in FOUR_NODES}
         self.connect()
@@ -290,7 +292,7 @@ class PendingChoices(HistoryCase):
         self.viewer = self.channel(self.admin)
         initial = self.viewer.snapshot(0)
         self.start = (initial["now"] + 1000) * 1000
-        self.subnet = len(initial["agents"]) + 50
+        self.subnet = len(initial["agents"]) + self.subnet_offset
         self.ticks = {name: 0 for name in FOUR_NODES}
 
     def send_at(self, offset_ms: int, *links: Link, heads: tuple[str, ...] = (HEAD,),
@@ -301,18 +303,22 @@ class PendingChoices(HistoryCase):
                                                heads=heads, model=model, generation=generation, order=order):
             self.sender.send(self.start + offset_ms, self.nodes[name], sample)
 
-    def decide(self, offset_ms: int, verb: str = "confirm", head: str = HEAD) -> dict:
+    def decide(self, offset_ms: int, verb: str = "confirm", head: str = HEAD, status: int = 200) -> dict | str:
         rows = self.viewer.snapshot(self.start + offset_ms)["membership"]
         match, = [item for item in rows if item["head"] == self.nodes[head].id]
         path = f"/api/v1/matches/{match['id']}/{verb}"
         csrf = self.admin.request("/matches").expect(200).csrf()
-        reply = self.admin.request(path, {"csrf": csrf, "revision": match["revision"]}).expect(200)
-        return json.loads(reply.text)
+        reply = self.admin.request(path, {"csrf": csrf, "revision": match["revision"]}).expect(status)
+        return json.loads(reply.text) if status == 200 else reply.text
 
     def head_row(self, offset_ms: int, head: str = HEAD) -> dict:
         rows = self.viewer.snapshot(self.start + offset_ms)["membership"]
         match, = [item for item in rows if item["head"] == self.nodes[head].id]
         return match
+
+
+class PendingChoices(FourNodeMembershipCase):
+    subnet_offset = 50
 
     def test_future_pending_model_change_keeps_live_choice_until_its_slot_and_survives_restart(self) -> None:
         for verb, expected_status in (("confirm", "confirmed"), ("dismiss", "dismissed")):
@@ -346,19 +352,23 @@ class PendingChoices(HistoryCase):
         self.send_at(1000, one_sided, heads=(HEAD,))
         self.assertEqual(self.decide(1000)["status"], "confirmed")
         self.send_at(1800, one_sided, Link(NORTH, head=SOUTH), heads=(HEAD, SOUTH), order=(NORTH, SOUTH))
-        before = self.head_row(1900)
+        before_snap = self.viewer.snapshot(self.start + 1900)
+        before, = [item for item in before_snap["membership"] if item["head"] == self.nodes[HEAD].id]
         self.assertEqual((before["status"], before["eligible"]), ("confirmed", True))
-        snap = self.viewer.snapshot(self.start + 2000)
-        by_head = {row["head"]: row for row in snap["membership"]}
+        slot1 = before_snap["now"]
+        delta = self.viewer.snapshot(self.start + 2000, before_snap["cursor"])
+        self.assertFalse(delta["reset"])
+        by_head = {row["head"]: row for row in delta["membership"]}
         self.assertEqual((by_head[self.nodes[HEAD].id]["status"], by_head[self.nodes[HEAD].id]["basis"],
                           by_head[self.nodes[HEAD].id]["reviewable"]), ("unresolved", "competing", True))
         self.assertEqual((by_head[self.nodes[SOUTH].id]["status"], by_head[self.nodes[SOUTH].id]["basis"],
                           by_head[self.nodes[SOUTH].id]["reviewable"]), ("unresolved", "competing", True))
-        north_agent, = [a for a in snap["agents"] if a["id"] == self.nodes[NORTH].id]
-        slot2, = [p for p in north_agent["points"] if p["slot"] == snap["now"]]
+        north_delta, = [a for a in delta["agents"] if a["id"] == self.nodes[NORTH].id]
+        slot2, = [p for p in north_delta["points"] if p["slot"] == delta["now"]]
         head_point_row, = [row for row in slot2["membership"] if row["head"] == self.nodes[HEAD].id]
         self.assertEqual((head_point_row["status"], head_point_row["basis"], head_point_row["reviewable"]),
                          ("unresolved", "competing", True))
+        self.assertFalse(any(p["slot"] == slot1 for p in north_delta["points"]))
         self.send_at(3000, one_sided, heads=(HEAD,))
         self.assertEqual(self.head_row(3000)["status"], "unresolved")
 
@@ -385,15 +395,18 @@ class PendingChoices(HistoryCase):
         self.assertEqual(self.decide(1000)["status"], "confirmed")
         self.send_at(1800, *links, heads=(HEAD,), order=(HEAD,))
         self.send_at(1900, *links, heads=(HEAD, SOUTH), order=(SOUTH,))
-        snap = self.viewer.snapshot(self.start + 2000)
-        head_live, = [row for row in snap["membership"] if row["head"] == self.nodes[HEAD].id]
+        before_snap = self.viewer.snapshot(self.start + 1900)
+        delta = self.viewer.snapshot(self.start + 2000, before_snap["cursor"])
+        self.assertFalse(delta["reset"])
+        head_live, = [row for row in delta["membership"] if row["head"] == self.nodes[HEAD].id]
         self.assertEqual((head_live["status"], head_live["basis"], head_live["eligible"]),
                          ("unresolved", "competing", False))
-        head_agent, = [a for a in snap["agents"] if a["id"] == self.nodes[HEAD].id]
-        slot2, = [p for p in head_agent["points"] if p["slot"] == snap["now"]]
+        head_agent, = [a for a in delta["agents"] if a["id"] == self.nodes[HEAD].id]
+        slot2, = [p for p in head_agent["points"] if p["slot"] == delta["now"]]
         point_row, = [row for row in slot2["membership"] if row["head"] == self.nodes[HEAD].id]
         self.assertEqual((point_row["status"], point_row["basis"], point_row["eligible"]),
                          ("unresolved", "competing", False))
+        self.assertFalse(any(p["slot"] == before_snap["now"] for p in head_agent["points"]))
 
     def test_pending_change_prunes_saved_choice_even_after_clock_jump(self) -> None:
         self.send_at(1000, *PARTIAL, model="Atlas")
@@ -407,90 +420,58 @@ class PendingChoices(HistoryCase):
 
     def test_choice_saved_while_competing_survives_subsequent_reports(self) -> None:
         links = (Link(NORTH, reciprocal=False), Link(NORTH, head=SOUTH, reciprocal=False))
-        for verb, expected_status in (("confirm", "confirmed"), ("dismiss", "dismissed")):
+        for verb, expected_status, model in (("confirm", "confirmed", "Atlas"), ("dismiss", "dismissed", "Cedar")):
             with self.subTest(verb=verb):
                 self.connect()
-                self.send_at(1000, *links, heads=(HEAD, SOUTH), order=(HEAD, NORTH, SOUTH))
+                self.send_at(1000, *links, heads=(HEAD, SOUTH), model=model, order=(HEAD, NORTH, SOUTH))
                 before = self.head_row(1000)
                 self.assertEqual((before["status"], before["basis"], before["reviewable"]),
                                  ("unresolved", "competing", True))
                 saved = self.decide(1000, verb)
                 self.assertEqual((saved["status"], saved["eligible"]), (expected_status, True))
-                self.send_at(1500, *links, heads=(HEAD, SOUTH), order=(OTHER,))
+                self.send_at(1500, *links, heads=(HEAD, SOUTH), model=model, order=(OTHER,))
                 after_other = self.head_row(1500)
                 self.assertEqual((after_other["status"], after_other["eligible"]), (expected_status, True))
-                self.send_at(2000, *links, heads=(HEAD, SOUTH), order=(HEAD, NORTH, SOUTH))
+                self.send_at(2000, *links, heads=(HEAD, SOUTH), model=model, order=(HEAD, NORTH, SOUTH))
                 after_refresh = self.head_row(2000)
                 self.assertEqual((after_refresh["status"], after_refresh["eligible"]), (expected_status, True))
 
     def test_choice_saved_while_competing_recovers_after_worker_lapse(self) -> None:
         links = (Link(NORTH, reciprocal=False), Link(NORTH, head=OTHER, reciprocal=False),
                  Link(SOUTH, reciprocal=False))
-        for verb, expected_status in (("confirm", "confirmed"), ("dismiss", "dismissed")):
+        for verb, expected_status, model in (("confirm", "confirmed", "Atlas"), ("dismiss", "dismissed", "Cedar")):
             with self.subTest(verb=verb):
                 self.connect()
-                self.send_at(1000, *links, heads=(HEAD, OTHER), order=FOUR_NODES)
+                self.send_at(1000, *links, heads=(HEAD, OTHER), model=model, order=FOUR_NODES)
                 before = self.head_row(1000)
                 self.assertEqual((before["status"], before["basis"], before["reviewable"]),
                                  ("unresolved", "competing", True))
                 self.assertEqual(self.decide(1000, verb)["status"], expected_status)
                 for ms in (2000, 3000):
-                    self.send_at(ms, *links, heads=(HEAD, OTHER), order=(HEAD, NORTH, OTHER))
-                self.send_at(3800, *links, heads=(HEAD, OTHER), order=(OTHER,))
+                    self.send_at(ms, *links, heads=(HEAD, OTHER), model=model, order=(HEAD, NORTH, OTHER))
+                self.send_at(3800, *links, heads=(HEAD, OTHER), model=model, order=(OTHER,))
                 during_pending = self.head_row(3900)
                 self.assertEqual((during_pending["status"], during_pending["eligible"]), (expected_status, True))
                 lapsed = self.head_row(4000)
                 self.assertEqual((lapsed["status"], lapsed["basis"], lapsed["eligible"], lapsed["reviewable"]),
                                  ("unresolved", "stale", False, False))
-                self.send_at(5000, *links, heads=(HEAD, OTHER), order=FOUR_NODES)
+                self.send_at(5000, *links, heads=(HEAD, OTHER), model=model, order=FOUR_NODES)
                 recovered = self.head_row(5000)
                 self.assertEqual((recovered["status"], recovered["eligible"]), (expected_status, True))
                 for ms in (6000, 7000):
-                    self.send_at(ms, *links, heads=(HEAD, OTHER), order=(HEAD, NORTH, OTHER))
+                    self.send_at(ms, *links, heads=(HEAD, OTHER), model=model, order=(HEAD, NORTH, OTHER))
                 self.send_at(7800, *links, heads=(HEAD, OTHER), model="Birch", order=(OTHER,))
                 self.assertEqual(self.head_row(7900)["status"], expected_status)
                 changed = self.head_row(8000)
                 self.assertEqual((changed["status"], changed["basis"], changed["eligible"]),
                                  ("unresolved", "competing", False))
-                self.send_at(9000, *links, heads=(HEAD, OTHER), order=FOUR_NODES)
+                self.send_at(9000, *links, heads=(HEAD, OTHER), model=model, order=FOUR_NODES)
                 after_changed = self.head_row(9000)
                 self.assertEqual((after_changed["status"], after_changed["eligible"]), ("unresolved", False))
 
 
-class ConflictRetention(HistoryCase):
-    def setUp(self) -> None:
-        self.nodes = {name: self.register(name + " " + self.id().split(".")[-1]) for name in FOUR_NODES}
-        self.connect()
-
-    def connect(self) -> None:
-        self.sessions = {name: node.session(self.hub) for name, node in self.nodes.items()}
-        self.sender = self.channel(Client(self.hub))
-        self.viewer = self.channel(self.admin)
-        initial = self.viewer.snapshot(0)
-        self.start = (initial["now"] + 1000) * 1000
-        self.subnet = len(initial["agents"]) + 100
-        self.ticks = {name: 0 for name in FOUR_NODES}
-
-    def send_at(self, offset_ms: int, *links: Link, heads: tuple[str, ...] = (HEAD,),
-                model: str = "Atlas", generation: str = RUN, order: tuple[str, ...] = FOUR_NODES) -> None:
-        for name in order:
-            self.ticks[name] += 1
-        for name, sample in build_observations(FOUR_NODES, self.subnet, self.sessions, self.ticks, links,
-                                               heads=heads, model=model, generation=generation, order=order):
-            self.sender.send(self.start + offset_ms, self.nodes[name], sample)
-
-    def decide(self, offset_ms: int, verb: str = "confirm", head: str = HEAD, status: int = 200) -> dict | str:
-        rows = self.viewer.snapshot(self.start + offset_ms)["membership"]
-        match, = [item for item in rows if item["head"] == self.nodes[head].id]
-        path = f"/api/v1/matches/{match['id']}/{verb}"
-        csrf = self.admin.request("/matches").expect(200).csrf()
-        reply = self.admin.request(path, {"csrf": csrf, "revision": match["revision"]}).expect(status)
-        return json.loads(reply.text) if status == 200 else reply.text
-
-    def head_row(self, offset_ms: int, head: str = HEAD) -> dict:
-        rows = self.viewer.snapshot(self.start + offset_ms)["membership"]
-        match, = [item for item in rows if item["head"] == self.nodes[head].id]
-        return match
+class ConflictRetention(FourNodeMembershipCase):
+    subnet_offset = 100
 
     def update_choices_db(self, script: str) -> None:
         from chromium import IMAGE
@@ -499,6 +480,36 @@ class ConflictRetention(HistoryCase):
         docker("run", "--rm", "--network", "none", "-v", f"{self.hub.volume}:/data",
                "--user", self.hub.shell("id -u"), "--entrypoint", "python3",
                IMAGE, "-c", script)
+
+    def test_competing_choice_survives_restart_in_either_report_order(self) -> None:
+        links = (Link(NORTH, reciprocal=False), Link(NORTH, head=SOUTH, reciprocal=False))
+        for verb, expected_status, model in (("confirm", "confirmed", "Atlas"), ("dismiss", "dismissed", "Cedar")):
+            with self.subTest(verb=verb):
+                self.connect()
+                self.send_at(1000, *links, heads=(HEAD, SOUTH), model=model, order=(HEAD, NORTH, SOUTH))
+                self.assertEqual(self.decide(1000, verb)["status"], expected_status)
+                self.hub.restart()
+                self.connect()
+                self.send_at(1000, *links, heads=(HEAD, SOUTH), model=model, order=(HEAD, NORTH))
+                waiting = self.head_row(1000)
+                self.assertEqual((waiting["status"], waiting["basis"], waiting["eligible"], waiting["reviewable"]),
+                                 ("unresolved", "stale", False, False))
+                self.send_at(1000, *links, heads=(HEAD, SOUTH), model=model, order=(SOUTH,))
+                restored = self.head_row(1000)
+                self.assertEqual((restored["status"], restored["eligible"]), (expected_status, True))
+                self.hub.restart()
+                self.connect()
+                self.send_at(1000, *links, heads=(HEAD, SOUTH), model=model, order=(SOUTH, NORTH))
+                before_head = self.viewer.snapshot(self.start + 1000)["membership"]
+                self.assertFalse(any(row["head"] == self.nodes[HEAD].id for row in before_head))
+                self.send_at(1000, *links, heads=(HEAD, SOUTH), model=model, order=(HEAD,))
+                restored_reverse = self.head_row(1000)
+                self.assertEqual((restored_reverse["status"], restored_reverse["eligible"]), (expected_status, True))
+                self.send_at(2000, Link(NORTH, reciprocal=False), heads=(HEAD,), model=model,
+                             order=(HEAD, NORTH, SOUTH))
+                cleared = self.head_row(2000)
+                self.assertEqual((cleared["status"], cleared["basis"], cleared["reviewable"]),
+                                 ("unresolved", "partial", True))
 
     def test_known_competitor_claiming_second_worker_during_lapse_revokes_choice(self) -> None:
         initial_links = (Link(NORTH, reciprocal=False), Link(SOUTH, reciprocal=False),
@@ -520,30 +531,46 @@ class ConflictRetention(HistoryCase):
     def test_legacy_persisted_choice_backfills_conflicts_on_exact_match(self) -> None:
         links = (Link(NORTH, reciprocal=False), Link(NORTH, head=OTHER, reciprocal=False),
                  Link(SOUTH, reciprocal=False))
-        self.send_at(1000, *links, heads=(HEAD, OTHER), order=FOUR_NODES)
-        self.assertEqual(self.decide(1000)["status"], "confirmed")
-        self.update_choices_db(
-            "import json, sqlite3\n"
-            "c = sqlite3.connect('/data/hub.db')\n"
-            "rows = json.loads(c.execute('SELECT choices FROM membership WHERE id=1').fetchone()[0])\n"
-            "for r in rows:\n"
-            "    r.pop('conflicts', None)\n"
-            "c.execute('UPDATE membership SET choices=? WHERE id=1', (json.dumps(rows),))\n"
-            "c.commit()\n"
-        )
-        self.hub.restart()
-        self.connect()
-        self.send_at(1000, *links, heads=(HEAD, OTHER), order=(HEAD, OTHER, SOUTH, NORTH))
-        matched = self.head_row(1000)
-        self.assertEqual((matched["status"], matched["eligible"]), ("confirmed", True))
-        for ms in (2000, 3000, 4000):
-            self.send_at(ms, *links, heads=(HEAD, OTHER), order=(HEAD, NORTH, OTHER))
-        lapsed = self.head_row(4000)
-        self.assertEqual((lapsed["status"], lapsed["basis"], lapsed["eligible"]),
-                         ("unresolved", "stale", False))
-        self.send_at(5000, *links, heads=(HEAD, OTHER), order=FOUR_NODES)
-        recovered = self.head_row(5000)
-        self.assertEqual((recovered["status"], recovered["eligible"]), ("confirmed", True))
+        for verb, expected_status, model in (("confirm", "confirmed", "Atlas"), ("dismiss", "dismissed", "Cedar")):
+            with self.subTest(verb=verb):
+                self.connect()
+                self.send_at(1000, *links, heads=(HEAD, OTHER), model=model, order=FOUR_NODES)
+                self.assertEqual(self.decide(1000, verb)["status"], expected_status)
+                self.update_choices_db(
+                    "import json, sqlite3\n"
+                    "c = sqlite3.connect('/data/hub.db')\n"
+                    "rows = json.loads(c.execute('SELECT choices FROM membership WHERE id=1').fetchone()[0])\n"
+                    "for r in rows:\n"
+                    "    r.pop('conflicts', None)\n"
+                    "    r.pop('rivals', None)\n"
+                    "c.execute('UPDATE membership SET choices=? WHERE id=1', (json.dumps(rows),))\n"
+                    "c.commit()\n"
+                )
+                self.hub.restart()
+                self.connect()
+                self.send_at(1000, *links, heads=(HEAD, OTHER), model=model, order=(HEAD, OTHER, NORTH, SOUTH))
+                matched = self.head_row(1000)
+                self.assertEqual((matched["status"], matched["eligible"]), (expected_status, True))
+                self.hub.restart()
+                self.connect()
+                self.send_at(1000, *links, heads=(HEAD, OTHER), model=model, order=(HEAD, NORTH, SOUTH, OTHER))
+                restarted = self.head_row(1000)
+                self.assertEqual((restarted["status"], restarted["eligible"]), (expected_status, True))
+                for ms in (2000, 3000, 4000):
+                    self.send_at(ms, *links, heads=(HEAD, OTHER), model=model, order=(HEAD, NORTH, OTHER))
+                lapsed = self.head_row(4000)
+                self.assertEqual((lapsed["status"], lapsed["basis"], lapsed["eligible"]),
+                                 ("unresolved", "stale", False))
+                self.send_at(5000, *links, heads=(HEAD, OTHER), model=model, order=FOUR_NODES)
+                recovered = self.head_row(5000)
+                self.assertEqual((recovered["status"], recovered["eligible"]), (expected_status, True))
+                for ms in (6000, 7000):
+                    self.send_at(ms, *links, heads=(HEAD, OTHER), model=model, order=(HEAD, NORTH, OTHER))
+                self.send_at(8000, *links, heads=(HEAD, OTHER), model="Birch", order=(OTHER,))
+                self.send_at(8000, *links, heads=(HEAD, OTHER), model=model, order=(HEAD, NORTH))
+                revoked = self.head_row(8000)
+                self.assertEqual((revoked["status"], revoked["basis"], revoked["eligible"]),
+                                 ("unresolved", "competing", False))
 
     def test_persisted_choices_enforces_one_mib_startup_budget(self) -> None:
         self.addCleanup(
