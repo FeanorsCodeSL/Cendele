@@ -31,14 +31,25 @@ bool hub_membership_open(void) {
     sqlite3_stmt *version = prepare("PRAGMA user_version");
     int schema = version && sqlite3_step(version) == SQLITE_ROW ? sqlite3_column_int(version, 0) : -1;
     sqlite3_finalize(version);
-    if (schema != 1 && schema != 2) return false;
+    if (schema != 1 && schema != 2 && schema != 3) return false;
     if (schema == 1 && sqlite3_exec(database,
             "BEGIN IMMEDIATE;"
             "CREATE TABLE membership(id INTEGER PRIMARY KEY CHECK(id=1), "
                 "choices TEXT NOT NULL CHECK(json_valid(choices))) STRICT;"
             "INSERT INTO membership VALUES(1,'[]');"
-            "PRAGMA user_version=2;"
-            "COMMIT;", NULL, NULL, NULL)) return false;
+            "PRAGMA user_version=3;"
+            "COMMIT;", NULL, NULL, NULL)) {
+        sqlite3_exec(database, "ROLLBACK;", NULL, NULL, NULL);
+        return false;
+    }
+    if (schema == 2 && sqlite3_exec(database,
+            "BEGIN IMMEDIATE;"
+            "UPDATE membership SET choices='[]' WHERE id=1;"
+            "PRAGMA user_version=3;"
+            "COMMIT;", NULL, NULL, NULL)) {
+        sqlite3_exec(database, "ROLLBACK;", NULL, NULL, NULL);
+        return false;
+    }
     sqlite3_stmt *settings = prepare("SELECT choices FROM membership WHERE id=1");
     bool valid = settings && sqlite3_step(settings) == SQLITE_ROW;
     if (valid) {
@@ -52,6 +63,7 @@ bool hub_membership_open(void) {
 }
 
 bool hub_membership_save(const char *choices, size_t size) {
+    if (!size || size > 1048576) return false;
     sqlite3_stmt *statement = prepare("UPDATE membership SET choices=? WHERE id=1");
     bool saved = statement && !sqlite3_bind_text(statement, 1, choices, (int)size, SQLITE_STATIC) &&
                  sqlite3_step(statement) == SQLITE_DONE && sqlite3_changes(database) == 1;

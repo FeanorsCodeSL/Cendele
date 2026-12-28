@@ -39,6 +39,7 @@ Read this for the shared JSON wire structs in `contracts.blood`, the agent and H
 - `snapshot_view(latest: str, query: str) -> str`: transforms the base `Snapshot` JSON served by `GET /api/v1/snapshot`; defaults to returning `latest` unchanged (`history`).
 - `initial_reading(id: str, value: str) -> str`: overrides the initial server-rendered available-memory label inside `spark_card` in `src/registration/roster.blood`; defaults to returning `value` (`history`).
 - `contact_lapsed(id: str) -> bool`: reports whether a Spark's contact has lapsed during server rendering; defaults to `false` (`history`).
+- `history_advanced(now_ms: u64)`: reconciles derived pending state immediately after `advance_history` promotes due slots (`membership`).
 - `derive_history(id: str, sample: Observation, receipt_ms: u64, mut fields: str)`: computes per-observation derived fields during history admission (`inference`, `membership`).
 - `project_history(roster: Snapshot, now_ms: u64, mut fields: str)`: appends top-level derived fields to a history snapshot (`inference`, `membership`).
 - `history_eligible(now_ms: u64, mut ids: Vec<str>)`: supplies eligible deployment identifiers for cluster aggregation (`membership`).

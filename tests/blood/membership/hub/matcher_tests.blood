@@ -102,10 +102,10 @@ test "a pending model cannot affect the deployment until its assigned second" {
     incoming.admitted = 2
     state.sources.insert("head", head)
     state.pending.insert("head|4", incoming)
-    advance_membership(mut state, 3)
+    let _ = advance_membership(mut state, 3)
     let current = match_candidates(membership_sources(state), 3999)
     assert current[0].row.generation == "run"
-    advance_membership(mut state, 4)
+    let _ = advance_membership(mut state, 4)
     let next = match_candidates(membership_sources(state), 4000)
     assert next[0].row.generation == "incoming"
 }
@@ -113,9 +113,9 @@ test "a pending model cannot affect the deployment until its assigned second" {
 test "the volatile membership cache drops an expired source even without further reports" {
     let state = MembershipState { choices: [] }
     state.sources.insert("head", steady_peer("head", match_reading(3, true)))
-    advance_membership(mut state, 902)
+    let _ = advance_membership(mut state, 902)
     assert state.sources.contains("head")
-    advance_membership(mut state, 903)
+    let _ = advance_membership(mut state, 903)
     assert state.sources.is_empty()
 }
 
@@ -129,7 +129,7 @@ test "a re-anchored live source preserves an older held future slot without rewi
     live.admitted = 3
     state.sources.insert("head", live)
     state.pending.insert("head|4", held)
-    advance_membership(mut state, 4)
+    let _ = advance_membership(mut state, 4)
     assert match_candidates(membership_sources(state), 4000).is_empty()
     let (at_slot, overridden) = slot_sources(state, 4)
     assert overridden
@@ -137,7 +137,7 @@ test "a re-anchored live source preserves an older held future slot without rewi
     assert slot_rows.len() == 1
     assert slot_rows[0].row.head == "head"
     assert slot_rows[0].row.model == "Model"
-    advance_membership(mut state, 6)
+    let _ = advance_membership(mut state, 6)
     assert state.preserved.is_empty()
 }
 
@@ -185,6 +185,52 @@ test "slot_sources excludes later-slot sources and choices_at respects decision 
     let detached_at_4: Vec<MatchSource> = [head, match_source("worker", detached, 4, 4950, .None)]
     let detached_rows = match_candidates(detached_at_4, 4950)
     assert choices_at(state, 4, source_map(detached_at_4), detached_rows, 4950).is_empty()
-    advance_membership(mut state, 6)
+    let _ = advance_membership(mut state, 6)
     assert state.retired.is_empty()
+}
+
+test "compact conflict bitmasks isolate per-worker overlaps and stay within startup budget" {
+    let workers: Vec<str> = ["w1", "w2"]
+    let limit = max_mask(workers.len())
+    assert limit == 7
+    let rival_w1 = Membership {
+        id: "r1", revision: "rev", head: "other", endpoint: "127.0.0.1:8000",
+        generation: "run", model: "Atlas", workers: ["w1", "w3"], status: "unresolved",
+        basis: "competing", eligible: false, reviewable: true
+    }
+    let rival_w2 = Membership {
+        id: "r1", revision: "rev", head: "other", endpoint: "127.0.0.1:8000",
+        generation: "run", model: "Atlas", workers: ["w2"], status: "unresolved",
+        basis: "competing", eligible: false, reviewable: true
+    }
+    let rival_identity = match_digest("other|Atlas")
+    let candidates: Vec<Candidate> = [Candidate { row: rival_w1.clone(), identity: rival_identity.clone(), evidence: "ev" }]
+    let saved = choice_conflicts("self", "head", workers, candidates)
+    let saved_rivals = choice_rivals("self", "head", workers, candidates)
+    assert saved.len() == 1
+    assert saved_rivals == ["other", "w3"]
+    assert parse_conflict(saved[0], limit).is_some()
+    assert known_conflict(saved, rival_identity, limit, overlap_mask("head", workers, rival_w1))
+    assert !known_conflict(saved, rival_identity, limit, overlap_mask("head", workers, rival_w2))
+    assert parse_conflict("not-hex:1", limit).is_none()
+    assert parse_conflict("${conflict_tag(rival_identity)}:0", limit).is_none()
+    assert parse_conflict("${conflict_tag(rival_identity)}:8", limit).is_none()
+    let dense_conflicts = Vec.new<str>()
+    for k in 0..135 {
+        dense_conflicts.push("${conflict_tag(match_digest("rival-$k"))}:7")
+    }
+    let dense_rivals = Vec.new<str>()
+    for r in 0..15 {
+        dense_rivals.push(match_digest("rival-head-$r"))
+    }
+    let dense = Vec.new<MatchChoice>()
+    for i in 0..128 {
+        let id = match_digest("choice-$i")
+        dense.push(MatchChoice {
+            id: id.clone(), head: match_digest("head-$i"), identity: id.clone(), evidence: id,
+            workers: [match_digest("worker-1"), match_digest("worker-2")],
+            status: "dismissed", conflicts: dense_conflicts.clone(), rivals: dense_rivals.clone()
+        })
+    }
+    assert std.json.encode(dense).len() < 1048576
 }
