@@ -42,6 +42,7 @@ priv struct Candidate {
     row: Membership
     identity: str
     evidence: str
+    conflicts: Vec<str> = Vec.new()
 }
 
 priv fn match_digest(text: str) -> str {
@@ -215,13 +216,17 @@ priv fn match_candidates(sources: Vec<MatchSource>, ms: u64) -> Vec<Candidate> {
     let proposed = rows.clone()
     for i in 0..rows.len() {
         let conflicts = Vec.new<str>()
+        let conflict_ids = Vec.new<str>()
         for other in proposed {
             if overlapping_matches(rows[i].row, other.row) {
                 conflicts.push("${other.identity}|${other.evidence}")
+                if !conflict_ids.contains(other.identity) { conflict_ids.push(other.identity.clone()) }
             }
         }
         if conflicts.is_empty() { continue }
         conflicts.sort()
+        conflict_ids.sort()
+        rows[i].conflicts = conflict_ids
         rows[i].evidence.push(std.text.join(conflicts, ""))
         rows[i].evidence = match_digest(rows[i].evidence)
         rows[i].row.status = "unresolved"

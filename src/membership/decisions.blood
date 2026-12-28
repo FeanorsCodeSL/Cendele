@@ -8,6 +8,7 @@ priv struct MatchChoice {
     evidence: str
     workers: Vec<str>
     status: str
+    conflicts: Vec<str> = Vec.new()
 }
 
 @derive(std.Json)
@@ -37,9 +38,13 @@ priv fn start_membership() -> bool needs { Hub } {
         if !is_hex(choice.id, 64) || !is_hex(choice.head, 64) || !seen.insert(choice.id.clone()) ||
                 !is_hex(choice.identity, 64) || !is_hex(choice.evidence, 64) ||
                 choice.workers.is_empty() || choice.workers.len() > 31 ||
+                choice.conflicts.len() > 256 ||
                 (choice.status != "confirmed" && choice.status != "dismissed") { return false }
         for worker in choice.workers {
             if !is_hex(worker, 64) || worker == choice.head { return false }
+        }
+        for conflict in choice.conflicts {
+            if !is_hex(conflict, 64) { return false }
         }
     }
     Hub.membership_cache(std.json.encode(MembershipState { choices }))
@@ -142,7 +147,10 @@ priv fn retain_choice(choice: MatchChoice, state: MembershipState, candidates: V
     for candidate in candidates {
         if candidate.row.id != choice.id { continue }
         if matching_choice(choice, candidate) { return true }
-        if candidate.identity != choice.identity || candidate.row.basis == "competing" { return false }
+        if candidate.identity != choice.identity { return false }
+        for conflict in candidate.conflicts {
+            if !choice.conflicts.contains(conflict) { return false }
+        }
         for worker in candidate.row.workers {
             if !choice.workers.contains(worker) { return false }
         }
@@ -153,6 +161,7 @@ priv fn retain_choice(choice: MatchChoice, state: MembershipState, candidates: V
         return false
     }
     for candidate in candidates {
+        if choice.conflicts.contains(candidate.identity) { continue }
         for worker in candidate.row.workers {
             if choice.workers.contains(worker) { return false }
         }
@@ -278,6 +287,7 @@ priv fn decide_match(id: str, revision: str, status: str) needs { Hub } {
             evidence: candidate.evidence.clone()
             workers: row.workers.clone()
             status: status.clone()
+            conflicts: candidate.conflicts.clone()
         })
         if choices.len() > 256 || !Hub.membership_save(std.json.encode(choices)) {
             respond(503, "Cannot save match.")

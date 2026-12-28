@@ -423,6 +423,39 @@ class PendingChoices(HistoryCase):
                 after_refresh = self.head_row(2000)
                 self.assertEqual((after_refresh["status"], after_refresh["eligible"]), (expected_status, True))
 
+    def test_choice_saved_while_competing_recovers_after_worker_lapse(self) -> None:
+        links = (Link(NORTH, reciprocal=False), Link(NORTH, head=OTHER, reciprocal=False),
+                 Link(SOUTH, reciprocal=False))
+        for verb, expected_status in (("confirm", "confirmed"), ("dismiss", "dismissed")):
+            with self.subTest(verb=verb):
+                self.connect()
+                self.send_at(1000, *links, heads=(HEAD, OTHER), order=FOUR_NODES)
+                before = self.head_row(1000)
+                self.assertEqual((before["status"], before["basis"], before["reviewable"]),
+                                 ("unresolved", "competing", True))
+                self.assertEqual(self.decide(1000, verb)["status"], expected_status)
+                for ms in (2000, 3000):
+                    self.send_at(ms, *links, heads=(HEAD, OTHER), order=(HEAD, NORTH, OTHER))
+                self.send_at(3800, *links, heads=(HEAD, OTHER), order=(OTHER,))
+                during_pending = self.head_row(3900)
+                self.assertEqual((during_pending["status"], during_pending["eligible"]), (expected_status, True))
+                lapsed = self.head_row(4000)
+                self.assertEqual((lapsed["status"], lapsed["basis"], lapsed["eligible"], lapsed["reviewable"]),
+                                 ("unresolved", "stale", False, False))
+                self.send_at(5000, *links, heads=(HEAD, OTHER), order=FOUR_NODES)
+                recovered = self.head_row(5000)
+                self.assertEqual((recovered["status"], recovered["eligible"]), (expected_status, True))
+                for ms in (6000, 7000):
+                    self.send_at(ms, *links, heads=(HEAD, OTHER), order=(HEAD, NORTH, OTHER))
+                self.send_at(7800, *links, heads=(HEAD, OTHER), model="Birch", order=(OTHER,))
+                self.assertEqual(self.head_row(7900)["status"], expected_status)
+                changed = self.head_row(8000)
+                self.assertEqual((changed["status"], changed["basis"], changed["eligible"]),
+                                 ("unresolved", "competing", False))
+                self.send_at(9000, *links, heads=(HEAD, OTHER), order=FOUR_NODES)
+                after_changed = self.head_row(9000)
+                self.assertEqual((after_changed["status"], after_changed["eligible"]), ("unresolved", False))
+
 
 if __name__ == "__main__":
     print(f"{STORY} on linux/{native_arch()}")
