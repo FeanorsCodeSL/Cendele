@@ -102,16 +102,14 @@ static void interface_addresses(struct binding *bindings, size_t count) {
     freeifaddrs(list);
 }
 
-static void shared_listener(struct binding *bindings, size_t count, int family, unsigned port, bool dual_stack) {
-    bool first = true;
-    for (size_t i = 0; i < count; ++i) {
-        struct binding *b = &bindings[i];
-        if ((dual_stack || b->family == family) && b->port == port && b->local) {
-            if (!first) b->duplicate = true;
-            first = false;
-        }
-    }
-}
+struct inspection {
+    int fd;
+    struct binding *bindings;
+    size_t count;
+    uint64_t deadline;
+    bool specific[MAX_SERVICES];
+    uint8_t wildcard[MAX_SERVICES];
+};
 
 static bool ipv6_dual_stack(const struct nlmsghdr *msg) {
     size_t offset = NLMSG_ALIGN(NLMSG_LENGTH(sizeof(struct inet_diag_msg)));
@@ -133,6 +131,25 @@ static bool ipv6_dual_stack(const struct nlmsghdr *msg) {
     return false;
 }
 
+static void apply_wildcards(const struct inspection *scan) {
+    for (size_t i = 0; i < scan->count; ++i) {
+        struct binding *a = &scan->bindings[i];
+        if (!a->local || scan->specific[i] || !scan->wildcard[i]) continue;
+        uint8_t flags = scan->wildcard[i];
+        for (size_t j = 0; j < i; ++j) {
+            struct binding *prev = &scan->bindings[j];
+            if (!prev->local || scan->specific[j] || prev->port != a->port) continue;
+            bool dual = (flags & 4) != 0;
+            bool same_v4 = (flags & 1) != 0 && a->family == AF_INET && prev->family == AF_INET;
+            bool same_v6 = (flags & 2) != 0 && a->family == AF_INET6 && prev->family == AF_INET6;
+            if (dual || same_v4 || same_v6) {
+                a->duplicate = true;
+                break;
+            }
+        }
+    }
+}
+
 static bool ip_address(const void *raw, int family, char *out) {
     struct in6_addr v6;
     if (family == AF_INET6) {
@@ -144,8 +161,8 @@ static bool ip_address(const void *raw, int family, char *out) {
     return inet_ntop(family, raw, out, INET6_ADDRSTRLEN) != NULL;
 }
 
-static void observe_socket(const struct nlmsghdr *msg, const struct inet_diag_msg *row,
-                           struct binding *bindings, size_t count) {
+static void observe_socket(struct inspection *scan, const struct nlmsghdr *msg,
+                           const struct inet_diag_msg *row) {
     int family = row->idiag_family;
     if (family != AF_INET && family != AF_INET6) return;
     unsigned a = ntohs(row->id.idiag_sport), b = ntohs(row->id.idiag_dport);
@@ -153,7 +170,26 @@ static void observe_socket(const struct nlmsghdr *msg, const struct inet_diag_ms
         const uint32_t zero[4] = {0};
         size_t bytes = family == AF_INET ? 4 : 16;
         if (!memcmp(row->id.idiag_src, zero, bytes)) {
-            shared_listener(bindings, count, family, a, family == AF_INET6 && ipv6_dual_stack(msg));
+            uint8_t bit = family == AF_INET ? 1 : (ipv6_dual_stack(msg) ? 4 : 2);
+            for (size_t i = 0; i < scan->count; ++i) {
+                if (scan->bindings[i].port == a) scan->wildcard[i] |= bit;
+            }
+        } else {
+            char ip[INET6_ADDRSTRLEN];
+            int match_family = family;
+            if (family == AF_INET6) {
+                struct in6_addr v6;
+                memcpy(&v6, row->id.idiag_src, sizeof v6);
+                if (IN6_IS_ADDR_V4MAPPED(&v6)) match_family = AF_INET;
+            }
+            if (ip_address(row->id.idiag_src, family, ip)) {
+                for (size_t i = 0; i < scan->count; ++i) {
+                    struct binding *entry = &scan->bindings[i];
+                    if (entry->family == match_family && entry->port == a && !strcmp(entry->ip, ip)) {
+                        scan->specific[i] = true;
+                    }
+                }
+            }
         }
         return;
     }
@@ -166,14 +202,7 @@ static void observe_socket(const struct nlmsghdr *msg, const struct inet_diag_ms
     snprintf(peers[peer_count++], sizeof peers[0], "%s %u %s %u", local, a, remote, b);
 }
 
-struct inspection {
-    int fd;
-    struct binding *bindings;
-    size_t count;
-    uint64_t deadline;
-};
-
-static bool sockets(const struct inspection *scan, int family, uint32_t states, const struct connection *known) {
+static bool sockets(struct inspection *scan, int family, uint32_t states, const struct connection *known) {
     struct {
         struct nlmsghdr header;
         struct inet_diag_req_v2 filter;
@@ -215,17 +244,18 @@ static bool sockets(const struct inspection *scan, int family, uint32_t states, 
             if (known && (row->idiag_family != family || row->idiag_state != TCP_ESTABLISHED ||
                           memcmp(&row->id, &request.filter.id, sizeof row->id))) return false;
             size_t before = peer_count;
-            observe_socket(msg, row, scan->bindings, scan->count);
+            observe_socket(scan, msg, row);
             if (known) return peer_count == before + 1;
         }
         if (remaining) return false;
     }
 }
 
-static bool check_links(const struct inspection *scan, size_t previous, bool refresh) {
+static bool check_links(struct inspection *scan, size_t previous, bool refresh) {
     uint32_t states = refresh ? 1U << TCP_ESTABLISHED : 0;
     if (scan->count > 1) states |= 1U << TCP_LISTEN;
     if (states && (!sockets(scan, AF_INET, states, NULL) || !sockets(scan, AF_INET6, states, NULL))) return false;
+    if (states & (1U << TCP_LISTEN)) apply_wildcards(scan);
     if (!refresh) {
         for (size_t i = 0; i < previous; ++i) {
             if (!sockets(scan, links[i].family, 1U << TCP_ESTABLISHED, &links[i])) return false;
@@ -243,7 +273,7 @@ void inspect_links(struct binding *bindings, size_t count, uint64_t deadline, ui
     size_t previous = peer_count;
     peer_count = 0;
     int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
-    struct inspection scan = {fd, bindings, count, until};
+    struct inspection scan = {.fd = fd, .bindings = bindings, .count = count, .deadline = until};
     bool complete = fd >= 0 && check_links(&scan, previous, refresh);
     if (fd >= 0) close(fd);
     if (!complete) {

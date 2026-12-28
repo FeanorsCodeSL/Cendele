@@ -1,5 +1,7 @@
 from collections.abc import Callable
+import ipaddress
 import json
+import secrets
 import tempfile
 from pathlib import Path
 
@@ -39,8 +41,11 @@ def make_handler(model_name):
         def log_message(self, fmt, *args):
             pass
         def do_GET(self):
+            dest = self.connection.getsockname()[0]
+            if dest.startswith("::ffff:"):
+                dest = dest[7:]
             with journal:
-                print(json.dumps({"port": self.server.server_port, "client": self.client_address[0],
+                print(json.dumps({"port": self.server.server_port, "dest": dest,
                                   "path": self.path, "model": model_name}), flush=True)
             if self.path == "/metrics":
                 body = (
@@ -117,12 +122,162 @@ def verify_dual_stack_dedup(hub: Hub, admin: Client) -> None:
                 raise AssertionError(f"Unexpected dual-stack deduplication: got {services}, expected {expected}")
             requests = [json.loads(line) for line in docker("logs", fixture).splitlines() if line != "ready"]
             for req in requests:
-                if req["port"] == 8100 and eth0_ip in req["client"]:
+                if req["port"] == 8100 and req["dest"] == eth0_ip:
                     raise AssertionError(f"Duplicate scrape reached dual-stack IPv4 binding: {req}")
-                if req["port"] == 8102 and "127.0.0.1" in req["client"]:
+                if req["port"] == 8102 and req["dest"] == "127.0.0.1":
                     raise AssertionError(f"Duplicate scrape reached dual-stack IPv4 binding behind IPv6: {req}")
     finally:
         docker("rm", "-fv", fixture)
+
+
+REUSEPORT_AND_SWITCH_FIXTURE = """
+import json
+import socket
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class DualStackReuseServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+    def server_bind(self):
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+class SpecificReuseServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET
+    def server_bind(self):
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        super().server_bind()
+
+class DualStackServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+    def server_bind(self):
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+journal = threading.Lock()
+
+def make_handler(model_name):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+        def do_GET(self):
+            dest = self.connection.getsockname()[0]
+            if dest.startswith("::ffff:"):
+                dest = dest[7:]
+            with journal:
+                print(json.dumps({"port": self.server.server_port, "dest": dest,
+                                  "path": self.path, "model": model_name}), flush=True)
+            if self.path == "/metrics":
+                body = (
+                    "process_start_time_seconds 1.8e+09\\n"
+                    f'vllm:generation_tokens_total{{model_name="{model_name}",engine="0"}} 42\\n'
+                    'vllm:num_requests_waiting{engine="0"} 0\\n'
+                )
+            else:
+                body = json.dumps({"data": [{"id": model_name}]})
+            payload = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+    return Handler
+
+eth0_ip = sys.argv[1]
+servers = [
+    DualStackReuseServer(("::", 8103), make_handler("DualStackShared")),
+    SpecificReuseServer((eth0_ip, 8103), make_handler("SpecificIPv4")),
+    DualStackServer(("::", 8104), make_handler("SwitchModel")),
+]
+for server in servers:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+print("ready", flush=True)
+threading.Event().wait()
+"""
+
+
+def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
+    eth0_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                     hub.network).strip()
+    network = docker("network", "create", "--internal", "cendele-dedup-" + secrets.token_hex(6))
+    connected = False
+    fixture = ""
+    try:
+        subnet = docker("network", "inspect", "-f", "{{(index .IPAM.Config 0).Subnet}}", network).strip()
+        extra_ip = str(ipaddress.ip_network(subnet)[50])
+        fixture = docker("run", "-d", "--network", "container:" + hub.network, "--entrypoint", "python3",
+                         IMAGE, "-u", "-c", REUSEPORT_AND_SWITCH_FIXTURE, eth0_ip)
+        wait_until(lambda: "ready" in docker("logs", fixture), "Waiting for reuseport and switch fixture")
+        config = {
+            "bindings": [
+                {"ip": "127.0.0.1", "port": 8103},
+                {"ip": "::1", "port": 8103},
+                {"ip": eth0_ip, "port": 8103},
+                {"ip": extra_ip, "port": 8104},
+                {"ip": "127.0.0.1", "port": 8104},
+            ],
+        }
+        OUTPUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUTPUT) as directory, native_agent(hub.network) as agent:
+            path = Path(directory).resolve() / "agent.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            agent.options.extend(["-v", f"{path}:/etc/cendele/agent.json:ro"])
+            agent.pair(issue_code(admin, "Switch host"), hub.issuer_digest())
+            agent.start()
+
+            def latest_for() -> dict | None:
+                row = next((r for r in snapshot(admin)["agents"] if r["name"] == "Switch host"), None)
+                return row["latest"] if row else None
+
+            wait_until(lambda: bool((row := latest_for()) and row["tick"] >= 2 and row["services"]),
+                       "Observing SO_REUSEPORT specific listener and initial loopback binding", timeout=22)
+            before = latest_for()
+            assert before is not None
+            initial = [(s["endpoint"], s["names"], s["available"]) for s in before["services"]]
+            expected_initial = [
+                ("127.0.0.1:8103", ["DualStackShared"], True),
+                (f"{eth0_ip}:8103", ["SpecificIPv4"], True),
+                ("127.0.0.1:8104", ["SwitchModel"], True),
+            ]
+            if initial != expected_initial:
+                raise AssertionError(f"Unexpected SO_REUSEPORT discovery: got {initial}, expected {expected_initial}")
+            requests = [json.loads(line) for line in docker("logs", fixture).splitlines() if line != "ready"]
+            for req in requests:
+                if req["port"] == 8103 and req["dest"] == "::1":
+                    raise AssertionError(f"Duplicate scrape reached IPv6 wildcard alias: {req}")
+
+            docker("network", "connect", "--ip", extra_ip, network, hub.network)
+            connected = True
+            switch_tick = before["tick"]
+
+            def switched() -> bool:
+                row = latest_for()
+                return bool(row and row["tick"] >= switch_tick + 5 and
+                            any(s["endpoint"] == f"{extra_ip}:8104" and s["available"] for s in row["services"]))
+
+            wait_until(switched, "Switching preferred local binding without restarting the server", timeout=22)
+            after = latest_for()
+            assert after is not None
+            final = [(s["endpoint"], s["names"], s["available"]) for s in after["services"]]
+            expected_final = [
+                ("127.0.0.1:8103", ["DualStackShared"], True),
+                (f"{eth0_ip}:8103", ["SpecificIPv4"], True),
+                (f"{extra_ip}:8104", ["SwitchModel"], True),
+            ]
+            if final != expected_final:
+                raise AssertionError(f"Deduplicated binding left stale evidence: got {final}, expected {expected_final}")
+            if "Service unavailable" in admin.request("/").expect(200).text:
+                raise AssertionError("Deduplicated binding produced a Service unavailable warning")
+    finally:
+        if fixture:
+            docker("rm", "-fv", fixture)
+        if connected:
+            docker("network", "disconnect", network, hub.network)
+        docker("network", "rm", network)
 
 
 def reading(admin: Client, check: Callable[[dict], bool], description: str, after: int = 0) -> dict:
@@ -227,6 +382,7 @@ def main() -> None:
             if "private" in agent.logs() or "private" in hub.logs():
                 raise AssertionError("Sensitive service data was logged")
         verify_dual_stack_dedup(hub, admin)
+        verify_reuseport_and_interface_switch(hub, admin)
     print(STORY, "verified local discovery, inventory changes, service isolation and bounded requests")
 
 

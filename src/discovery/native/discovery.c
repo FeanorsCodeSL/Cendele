@@ -115,6 +115,11 @@ static void acquire(bool inventory, uint64_t until) {
         if (s->received) memset(s->body, 0, s->received);
         s->received = 0;
         s->accepted = false;
+        if (!inventory && b->duplicate) {
+            if (s->saved) memset(s->cache, 0, s->saved);
+            s->saved = 0;
+            s->due = 0;
+        }
         bool requested = inventory ? s->refresh : tick >= s->due;
         s->refresh = false;
         if (requested && multi && b->local && !b->duplicate && !enqueue(multi, s, b, inventory)) {
