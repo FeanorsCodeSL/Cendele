@@ -26,7 +26,7 @@ Read this for issuing and cancelling one-time pairing codes, display-name valida
 6. Over the verified connection, `agent_post` sends `POST <hub>/api/v1/pair` with `Content-Type: application/json`, suppressed `Expect:`, body `{"code":"<32-hex>"}`, and a `4000` ms timeout (above the Hub's `1500` ms SQLite busy timeout so a busy Hub returns HTTP `503` without consuming the code before the agent gives up).
 7. On the Hub, `src/access/session.blood` dispatches `POST /api/v1/*` to `agent_request` only when `Host` matches the configured authority and the `Origin` header is absent (cross-origin `Origin` returns `403`).
 8. `pair_agent` in `src/registration/pairing.blood` enforces `limited("pair")` (five failed `"pair"` attempts from the client address within the preceding 60 seconds, sharing the `failures` table in [Browser requests and sessions](../access/sessions.md) independently of `"login"`). When throttled, it responds `429` with `Retry-After: 60`.
-9. `pair_agent` reads up to 65,536 bytes of body, decodes `PairRequest`, generates a 64-lowercase-hex random `token`, and—when `request.code` passes `is_hex(code, 32)` (lowercase hex only)—calls `hub_consume_pairing`. Because `main.blood` accepts uppercase hex while `pairing.blood` requires lowercase hex, uppercase codes fail with `401` and count against the `"pair"` rate limit.
+9. `pair_agent` reads up to 65,536 bytes of body, decodes `PairRequest`, generates a 64-lowercase-hex random `token`, normalizes `request.code` via `pairing_code` (converting 32 uppercase or lowercase ASCII hex characters to lowercase), and—when valid—calls `hub_consume_pairing`.
 10. Inside `BEGIN IMMEDIATE`, `hub_consume_pairing` SHA-256 hashes both `code` and `token`, runs `UPDATE agents SET verifier=?, pending=NULL, expires=NULL WHERE pending=? AND expires>? RETURNING id`, and on a match deletes any existing `live` row for that `id` and deletes `"pair"` failure rows for the peer address before committing.
 11. Invalid, cancelled, used, or expired (`now >= expires`) codes record a `"pair"` failure and return the identical `401` body `"Invalid pairing code."`. Storage or RNG failures return `503`. Success returns `201` `application/json` with `{"id":"<64-hex>","token":"<64-hex>"}`.
 
@@ -48,7 +48,7 @@ Read this for issuing and cancelling one-time pairing codes, display-name valida
 
 - Roster size: at most 32 rows in `agents` (paired Sparks plus pending codes).
 - Display name: raw form field max 1,024 bytes; trimmed length `1..96` characters; control code points `< 32` and `127..159` rejected; unique under `COLLATE NOCASE`.
-- Pairing code: 32 lowercase hex characters on the Hub; expires strictly at `now >= expires` (`+600` s).
+- Pairing code: 32 hex characters (generated lowercase, accepted case-insensitively on both the agent CLI and Hub); expires strictly at `now >= expires` (`+600` s).
 - Agent ID, bearer token, and issuer fingerprint: 64 hex characters (32 decoded bytes); Hub persists only SHA-256 digests (`verifier`, `pending`).
 - Hub URL: `https://HOST:PORT`, length `9..270`, port `1..65535`.
 - TLS chain: verified chain length must equal `2` (leaf plus pinned issuer).

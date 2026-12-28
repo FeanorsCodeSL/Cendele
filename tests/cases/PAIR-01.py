@@ -99,6 +99,13 @@ class Registration(unittest.TestCase):
         self.hub.set_time(self.now + 660)
         pair(self.hub, new_code)
 
+    def test_uppercase_pairing_code_redeems_cleanly(self) -> None:
+        code = issue_code(self.admin, "Uppercase Spark")
+        credential = pair(self.hub, code.upper())
+        self.assertEqual(self.row("Uppercase Spark")["id"], credential.id)
+        api(self.hub, PAIR, {"code": code.upper()}).expect(401)
+        api(self.hub, SESSION, {}, credential.token).expect(201)
+
     def test_pairing_waits_through_brief_database_lock(self) -> None:
         csrf = self.admin.request(NEW_SPARK).expect(200).csrf()
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -248,8 +255,9 @@ class NativeService(unittest.TestCase):
             admin.sign_in()
             names = ["Local Hub", "Compute", "Storage"]
             agents = [stack.enter_context(native_agent(hub.network)) for _ in names]
-            for agent, name in zip(agents, names):
-                agent.pair(issue_code(admin, name), hub.issuer_digest())
+            for index, (agent, name) in enumerate(zip(agents, names)):
+                code = issue_code(admin, name)
+                agent.pair(code.upper() if index == 1 else code, hub.issuer_digest())
                 agent.start()
             before = readings(lambda: snapshot(admin), names)
             first = agents[0]
