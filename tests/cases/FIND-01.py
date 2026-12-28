@@ -446,6 +446,235 @@ def verify_ipv4_dedup_on_ipv6_dump_overflow(hub: Hub, admin: Client) -> None:
         docker("rm", "-fv", fixture)
 
 
+FAULT_ISOLATION_FIXTURE = """
+import json
+import resource
+import socket
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+if soft < 16384:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(16384, hard), hard))
+
+class DualStackServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+    allow_reuse_address = True
+    def server_bind(self):
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+class V6OnlyServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+    allow_reuse_address = True
+    def server_bind(self):
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        super().server_bind()
+
+class SpecificV4Server(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+eth0_ip = sys.argv[1]
+state = {"malformed_8109": False, "fail_8108_wildcard": True}
+filler = []
+holder = {}
+
+def make_handler(model_name, mode="normal"):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+        def do_GET(self):
+            if mode == "control":
+                if self.path == "/overflow-on":
+                    while len(filler) < 8200:
+                        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+                        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                        sock.bind(("::1", 0))
+                        sock.listen(1)
+                        filler.append(sock)
+                elif self.path == "/overflow-off":
+                    while filler:
+                        filler.pop().close()
+                elif self.path == "/malformed-8109":
+                    state["malformed_8109"] = True
+                elif self.path == "/replace-8108":
+                    holder["spec_8108"].shutdown()
+                    holder["spec_8108"].server_close()
+                    srv = DualStackServer(("::", 8108), make_handler("WildcardNew", mode="wild8108"))
+                    holder["wild_8108"] = srv
+                    threading.Thread(target=srv.serve_forever, daemon=True).start()
+                elif self.path == "/heal-8108":
+                    state["fail_8108_wildcard"] = False
+                self.send_response(204)
+                self.end_headers()
+                return
+            if mode == "wild8108" and state["fail_8108_wildcard"]:
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if mode == "mal8109" and state["malformed_8109"]:
+                payload = b"not valid metrics\\n"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if self.path == "/metrics":
+                start_time = "1.9e+09" if mode == "wild8108" else "1.8e+09"
+                body = (
+                    f"process_start_time_seconds {start_time}\\n"
+                    f'vllm:generation_tokens_total{{model_name="{model_name}",engine="0"}} 42\\n'
+                    'vllm:num_requests_waiting{engine="0"} 0\\n'
+                )
+            else:
+                body = json.dumps({"data": [{"id": model_name}]})
+            payload = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+    return Handler
+
+spec_8108 = SpecificV4Server((eth0_ip, 8108), make_handler("SpecificOld"))
+holder["spec_8108"] = spec_8108
+servers = [
+    SpecificV4Server(("127.0.0.1", 8199), make_handler("Control", mode="control")),
+    V6OnlyServer(("::", 8000), make_handler("V6OnlyAlone")),
+    spec_8108,
+    DualStackServer(("::", 8109), make_handler("MalModel", mode="mal8109")),
+    DualStackServer(("::", 8110), make_handler("DumpWildcard")),
+]
+for server in servers:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+print("ready", flush=True)
+threading.Event().wait()
+"""
+
+
+def verify_failover_fault_isolation(hub: Hub, admin: Client) -> None:
+    eth0_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                     hub.network).strip()
+    network = docker("network", "create", "--internal", "cendele-fault-" + secrets.token_hex(6))
+    connected = False
+    fixture = ""
+    try:
+        subnet = docker("network", "inspect", "-f", "{{(index .IPAM.Config 0).Subnet}}", network).strip()
+        extra_ip = str(ipaddress.ip_network(subnet)[51])
+        fixture = docker("run", "-d", "--network", "container:" + hub.network, "--entrypoint", "python3",
+                         IMAGE, "-u", "-c", FAULT_ISOLATION_FIXTURE, eth0_ip)
+        wait_until(lambda: "ready" in docker("logs", fixture), "Waiting for fault isolation fixture")
+
+        def control(path: str) -> None:
+            docker("exec", fixture, "python3", "-c",
+                   f"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8199{path}').read()")
+
+        config = {
+            "bindings": [
+                {"ip": "::1", "port": 8000},
+                {"ip": "127.0.0.1", "port": 8108},
+                {"ip": eth0_ip, "port": 8108},
+                {"ip": extra_ip, "port": 8109},
+                {"ip": "127.0.0.1", "port": 8109},
+                {"ip": extra_ip, "port": 8110},
+                {"ip": "127.0.0.1", "port": 8110},
+            ],
+        }
+        OUTPUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUTPUT) as directory, native_agent(hub.network) as agent:
+            path = Path(directory).resolve() / "agent.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            agent.options.extend(["-v", f"{path}:/etc/cendele/agent.json:ro"])
+            agent.pair(issue_code(admin, "Fault isolation host"), hub.issuer_digest())
+            agent.start()
+
+            def latest_for() -> dict | None:
+                row = next((r for r in snapshot(admin)["agents"] if r["name"] == "Fault isolation host"), None)
+                return row["latest"] if row else None
+
+            wait_until(lambda: bool((row := latest_for()) and row["tick"] >= 3 and
+                                    len(row["services"]) == 4),
+                       "Observing initial V6-only, specific, and dual-stack services", timeout=22)
+            initial = latest_for()
+            assert initial is not None
+            initial_map = {s["endpoint"]: (s["names"], s["available"], s["generation"]) for s in initial["services"]}
+            if initial_map.get("[::1]:8000", (None, None, None))[:2] != (["V6OnlyAlone"], True):
+                raise AssertionError(f"IPv6-only listener behind IPv4 binding failed: {initial_map}")
+            if initial_map.get(f"{eth0_ip}:8108", (None, None, None))[:2] != (["SpecificOld"], True):
+                raise AssertionError(f"Specific IPv4 listener missing: {initial_map}")
+            old_gen_8108 = initial_map[f"{eth0_ip}:8108"][2]
+
+            control("/replace-8108")
+            replace_tick = initial["tick"]
+            wait_until(lambda: bool((row := latest_for()) and row["tick"] >= replace_tick + 3),
+                       "Observing local specific-to-wildcard replacement", timeout=22)
+            replaced = latest_for()
+            assert replaced is not None
+            for svc in replaced["services"]:
+                if svc["endpoint"] in ("127.0.0.1:8108", f"{eth0_ip}:8108"):
+                    raise AssertionError(f"Specific listener cache transferred or stuck on wildcard replacement: {svc}")
+            control("/heal-8108")
+            wait_until(lambda: bool((row := latest_for()) and
+                                    any(s["endpoint"] == "127.0.0.1:8108" and s["names"] == ["WildcardNew"]
+                                        and s["generation"] != old_gen_8108 for s in row["services"])),
+                       "Observing healthy replacement wildcard on port 8108", timeout=22)
+
+            docker("network", "connect", "--ip", extra_ip, network, hub.network)
+            connected = True
+            wait_until(lambda: bool((row := latest_for()) and
+                                    any(s["endpoint"] == f"{extra_ip}:8110" and s["available"] for s in row["services"]) and
+                                    any(s["endpoint"] == f"{extra_ip}:8109" and s["available"] for s in row["services"])),
+                       "Observing dual-stack services on extra_ip", timeout=22)
+
+            docker("network", "disconnect", network, hub.network)
+            connected = False
+            wait_until(lambda: bool((row := latest_for()) and
+                                    any(s["endpoint"] == "127.0.0.1:8109" and s["available"] for s in row["services"]) and
+                                    not any(s["endpoint"] == f"{extra_ip}:8109" for s in row["services"])),
+                       "Returning port 8109 to loopback before malformed dump-failure failover", timeout=22)
+
+            control("/overflow-on")
+            control("/malformed-8109")
+            docker("network", "connect", "--ip", extra_ip, network, hub.network)
+            connected = True
+            overflow_tick = (latest_for() or {})["tick"]
+            wait_until(lambda: bool((row := latest_for()) and row["tick"] >= overflow_tick + 3),
+                       "Scraping healthy 8110 and malformed 8109 during IPv6 dump overflow", timeout=22)
+
+            control("/overflow-off")
+            recover_tick = (latest_for() or {})["tick"]
+            wait_until(lambda: bool((row := latest_for()) and row["tick"] >= recover_tick + 3 and
+                                    any(s["endpoint"] == f"{extra_ip}:8109" and not s["available"]
+                                        and (s.get("missing_seconds") or 0) >= 3 for s in row["services"])),
+                       "Handing off 8109 outage after malformed HTTP 200 during IPv6 dump overflow", timeout=22)
+
+            control("/overflow-on")
+            pre_remove_tick = (latest_for() or {})["tick"]
+            wait_until(lambda: bool((row := latest_for()) and row["tick"] >= pre_remove_tick + 3 and
+                                    any(s["endpoint"] == f"{extra_ip}:8110" and s["available"] for s in row["services"])),
+                       "Keeping 8110 healthy during IPv6 dump overflow", timeout=22)
+            control("/overflow-off")
+            docker("network", "disconnect", network, hub.network)
+            connected = False
+            remove_tick = (latest_for() or {})["tick"]
+            wait_until(lambda: bool((row := latest_for()) and row["tick"] >= remove_tick + 4 and
+                                    any(s["endpoint"] == "127.0.0.1:8110" and s["available"] for s in row["services"])),
+                       "Failing over 8110 cleanly after IPv6 dump overflow and interface removal", timeout=22)
+            final = latest_for()
+            assert final is not None
+            if any(s["endpoint"] == f"{extra_ip}:8110" for s in final["services"]):
+                raise AssertionError(f"Removed 8110 interface left stale warning after IPv6 dump overflow: {final['services']}")
+    finally:
+        if fixture:
+            docker("rm", "-fv", fixture)
+        if connected:
+            docker("network", "disconnect", network, hub.network)
+        docker("network", "rm", network)
+
+
 def reading(admin: Client, check: Callable[[dict], bool], description: str, after: int = 0) -> dict:
     result = {}
 
@@ -550,6 +779,7 @@ def main() -> None:
         verify_dual_stack_dedup(hub, admin)
         verify_reuseport_and_interface_switch(hub, admin)
         verify_ipv4_dedup_on_ipv6_dump_overflow(hub, admin)
+        verify_failover_fault_isolation(hub, admin)
     print(STORY, "verified local discovery, inventory changes, service isolation and bounded requests")
 
 

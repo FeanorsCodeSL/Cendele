@@ -120,14 +120,18 @@ static void acquire(bool inventory, uint64_t until) {
             s->was_local = b->local;
             if (!b->duplicate) continue;
             if (!b->local && !s->was_wildcard) continue;
-            if (s->observed && b->duplicate_of < count) {
+            if (b->duplicate_of < count) {
                 struct source *rep = &sources[b->duplicate_of];
-                rep->due = 0;
-                if (!rep->observed && s->saved) {
-                    memcpy(rep->cache, s->cache, s->saved);
-                    rep->saved = s->saved;
-                    rep->observed = true;
-                    rep->was_wildcard = true;
+                if (s->observed && s->was_wildcard) {
+                    rep->due = 0;
+                    if (!rep->observed && s->saved) {
+                        memcpy(rep->cache, s->cache, s->saved);
+                        rep->saved = s->saved;
+                        rep->observed = true;
+                        rep->was_wildcard = true;
+                    }
+                } else if (!rep->observed) {
+                    rep->due = 0;
                 }
             }
             if (s->saved) memset(s->cache, 0, s->saved);
@@ -166,12 +170,7 @@ static void acquire(bool inventory, uint64_t until) {
         if (!curl_easy_getinfo(message->easy_handle, CURLINFO_PRIVATE, &s) &&
             !curl_easy_getinfo(message->easy_handle, CURLINFO_RESPONSE_CODE, &status) &&
             status == 200) {
-            size_t idx = (size_t)(s - sources);
             s->accepted = true;
-            if (!inventory) {
-                s->observed = true;
-                s->was_wildcard = bindings[idx].wildcard;
-            }
         }
     }
     for (size_t i = 0; i < count; ++i) {
@@ -227,11 +226,15 @@ uint64_t agent_service_cache(uint64_t index, char *out, size_t capacity) {
     return sources[index].saved;
 }
 
-void agent_save_service(uint64_t index, const char *data, size_t length, uint64_t due) {
+void agent_save_service(uint64_t index, const char *data, size_t length, uint64_t due,
+                        bool observed, bool available) {
     if (index >= count || length > sizeof sources[index].cache) return;
     struct source *s = &sources[index];
     memcpy(s->cache, data, length);
     s->saved = length;
+    s->observed = observed;
+    if (available && bindings[index].wildcard_known) s->was_wildcard = bindings[index].wildcard;
+    else if (!observed) s->was_wildcard = false;
     if (s->due <= tick) s->due = due;
 }
 

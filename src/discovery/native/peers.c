@@ -83,6 +83,7 @@ static void interface_addresses(struct binding *bindings, size_t count) {
         bindings[i].local = false;
         bindings[i].duplicate = false;
         bindings[i].wildcard = false;
+        bindings[i].wildcard_known = false;
         bindings[i].duplicate_of = 0;
     }
     if (getifaddrs(&list) != 0) return;
@@ -147,12 +148,26 @@ static bool same_wildcard(const struct binding *a, const struct binding *b,
 static void apply_wildcards(const struct inspection *scan, bool v4_ok, bool v6_ok) {
     for (size_t i = 0; i < scan->count; ++i) {
         struct binding *a = &scan->bindings[i];
-        if (scan->specific[i] || !scan->wildcard[i]) continue;
         uint8_t flags = scan->wildcard[i];
-        a->wildcard = (v4_ok && (flags & 1) != 0 && a->family == AF_INET) ||
-            (v6_ok && (flags & 6) != 0 && a->family == AF_INET6) ||
-            (v4_ok && v6_ok && (flags & 4) != 0 && a->family == AF_INET);
-        if (!a->local) continue;
+        if (scan->specific[i]) {
+            a->wildcard = false;
+            a->wildcard_known = true;
+            continue;
+        }
+        if (a->family == AF_INET6) {
+            a->wildcard_known = v6_ok;
+            a->wildcard = v6_ok && (flags & 6) != 0;
+        } else if (v4_ok && (flags & 1) != 0) {
+            a->wildcard_known = true;
+            a->wildcard = true;
+        } else if (v4_ok && v6_ok) {
+            a->wildcard_known = true;
+            a->wildcard = (flags & 4) != 0;
+        } else {
+            a->wildcard_known = false;
+            a->wildcard = false;
+        }
+        if (!flags || !a->local) continue;
         for (size_t j = 0; j < i; ++j) {
             struct binding *prev = &scan->bindings[j];
             if (!prev->local || scan->specific[j]) continue;

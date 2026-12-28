@@ -112,7 +112,7 @@ priv fn evidence(index: u64, tick: u64, mut read: ServiceRead) -> Option<Service
             if read.state.backoff < 4 { read.state.backoff *= 2 }
         }
     }
-    Agent.save_service(index, std.json.encode(read.state), due)
+    Agent.save_service(index, std.json.encode(read.state), due, !read.state.generation.is_empty(), available)
     if read.state.generation.is_empty() { return .None }
     let missing: Option<u64> = .None
     if !available { missing = .Some(tick - read.state.last_seen) }

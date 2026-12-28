@@ -15,6 +15,7 @@ struct binding {
     bool local;
     bool duplicate;
     bool wildcard;
+    bool wildcard_known;
     uint8_t duplicate_of;
 };
 
