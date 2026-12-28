@@ -96,7 +96,9 @@ priv fn add_spark(csrf: str, status: i32, message: str) needs { Hub } {
 
 priv fn show_pairing_code(csrf: str, id: str, name: str, code: str) needs { Hub } {
     let fingerprint = field("fingerprint", 64)
-    let host = escape_text(field("host", 272))
+    let authority = field("host", 272)
+    if authority == field("name", 256) { authority.push(":443") }
+    let host = escape_text(authority)
     let label = escape_text(name)
     let html = pairing_page(csrf)
     html.push("<p>On <strong>$label</strong>, run this command as the agent user.</p>")
