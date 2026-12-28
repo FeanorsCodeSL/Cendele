@@ -51,6 +51,28 @@ class RollingWindow(HistoryCase):
         self.assertEqual(self.at(5520)["latest"]["sequence"], 1)
         self.assertTrue(self.viewer.snapshot(self.start + 5520, "invalid")["reset"])
 
+    def test_reanchored_report_preserves_held_future_slot(self) -> None:
+        self.observe(1, 750)
+        first = self.viewer.snapshot(self.start + 750)
+        self.observe(2, 880)
+        self.observe(3, 920, tick=5)
+        before = self.at(920)
+        self.assertEqual([(point["slot"] - first["now"], point["observation"]["sequence"])
+                          for point in before["points"]], [(0, 3)])
+        promoted = self.at(1000)
+        self.assertEqual([(point["slot"] - first["now"], point["observation"]["sequence"])
+                          for point in promoted["points"]], [(0, 3), (1, 2)])
+        self.assertEqual(promoted["freshness"]["memory_available"], 80)
+
+        self.observe(4, 2750, tick=10)
+        self.observe(5, 2880, tick=11)
+        self.observe(6, 2920, tick=20)
+        self.observe(7, 2960, tick=21)
+        replaced = self.at(3000)
+        tail = [(point["slot"] - first["now"], point["observation"]["sequence"])
+                for point in replaced["points"] if point["slot"] >= first["now"] + 2]
+        self.assertEqual(tail, [(2, 6), (3, 7)])
+
     def test_rolling_window_is_shared_bounded_and_volatile(self) -> None:
         self.register("Awaiting")
         before = self.hub.shell("sha256sum /data/*")

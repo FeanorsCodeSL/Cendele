@@ -58,7 +58,7 @@ bool hub_history_start(const char *identity, size_t size) {
         "CREATE TABLE source(id TEXT, slot INTEGER, observation TEXT);"
         "CREATE INDEX source_agent ON source(id);"
         "CREATE INDEX source_slot ON source(slot);"
-        "CREATE TABLE pending(id TEXT PRIMARY KEY, slot INTEGER, ms INTEGER, keys TEXT, point TEXT);"
+        "CREATE TABLE pending(id TEXT, slot INTEGER, ms INTEGER, keys TEXT, point TEXT, PRIMARY KEY(id,slot));"
         "CREATE TABLE points(revision INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, slot INTEGER, point TEXT,"
             "UNIQUE(id,slot));"
         "CREATE INDEX point_expiry ON points(slot);"
@@ -116,9 +116,11 @@ static void advance(const char *sql, uint64_t slot) {
 }
 
 void hub_history_advance(uint64_t now, uint64_t oldest) {
-    advance("INSERT OR REPLACE INTO points(id,slot,point) SELECT id,slot,point FROM pending WHERE slot<=?", now);
-    advance("INSERT OR REPLACE INTO seen SELECT p.id,j.value,p.slot,p.ms FROM pending p,json_each(p.keys) j "
-            "WHERE p.slot<=?", now);
+    advance("INSERT OR REPLACE INTO points(id,slot,point) SELECT id,slot,point FROM pending "
+            "WHERE slot<=? ORDER BY slot", now);
+    advance("INSERT INTO seen SELECT p.id,j.value,p.slot,p.ms FROM pending p,json_each(p.keys) j "
+            "WHERE p.slot<=? ORDER BY p.slot,p.ms "
+            "ON CONFLICT(id,name) DO UPDATE SET slot=max(seen.slot,excluded.slot),ms=max(seen.ms,excluded.ms)", now);
     advance("DELETE FROM pending WHERE slot<=?", now);
     advance("DELETE FROM points WHERE slot<?", oldest);
     advance("DELETE FROM source WHERE slot<?", oldest);
