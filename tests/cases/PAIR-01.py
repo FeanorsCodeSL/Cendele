@@ -114,6 +114,31 @@ class Registration(unittest.TestCase):
         self.assertEqual(self.row("Mixed Case Spark")["id"], second.id)
         api(self.hub, SESSION, {}, second.token).expect(201)
 
+    def test_pairing_command_includes_default_https_port(self) -> None:
+        csrf = self.admin.request(NEW_SPARK).expect(200).csrf()
+        fingerprint = self.hub.issuer_digest()
+        bare = self.admin.request(
+            NEW_SPARK, {"name": "Port443Bare", "csrf": csrf}, host=self.hub.name
+        ).expect(200)
+        self.assertIn(
+            f"<code>cendele agent pair --hub https://{self.hub.name}:443 --fingerprint {fingerprint}</code>",
+            bare.text,
+        )
+        explicit_443 = self.admin.request(
+            NEW_SPARK, {"name": "Port443Explicit", "csrf": csrf}, host=f"{self.hub.name}:443"
+        ).expect(200)
+        self.assertIn(
+            f"<code>cendele agent pair --hub https://{self.hub.name}:443 --fingerprint {fingerprint}</code>",
+            explicit_443.text,
+        )
+        custom = self.admin.request(
+            NEW_SPARK, {"name": "PortCustom", "csrf": csrf}, host=f"{self.hub.name}:{self.hub.port}"
+        ).expect(200)
+        self.assertIn(
+            f"<code>cendele agent pair --hub https://{self.hub.name}:{self.hub.port} --fingerprint {fingerprint}</code>",
+            custom.text,
+        )
+
     def test_pairing_waits_through_brief_database_lock(self) -> None:
         csrf = self.admin.request(NEW_SPARK).expect(200).csrf()
         with ThreadPoolExecutor(max_workers=2) as pool:
