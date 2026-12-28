@@ -496,6 +496,101 @@ class PendingMembership(HistoryCase):
         row = head_point["membership"][0]
         self.assertEqual((row["status"], row["workers"], row["eligible"]), ("confirmed", [worker.id], True))
 
+    def test_late_report_after_owner_expiry_preserves_confirmed_earlier_slot(self) -> None:
+        head = self.register("Expiry head")
+        head_session = head.session(self.hub)
+        worker = self.register("Expiry worker")
+        worker_session = worker.session(self.hub)
+        duplicate = self.register("Expiry duplicate")
+        duplicate_session = duplicate.session(self.hub)
+        bystander = self.register("Expiry bystander")
+        bystander_session = bystander.session(self.hub)
+        initial = self.viewer.snapshot(0)
+        base = (initial["now"] + 1000) * 1000
+        slot2 = base // 1000 + 2
+        service = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Atlas"], "engines": [], "available": True}
+        head_ip = "10.1.133.1"
+        worker_ip = "10.1.133.2"
+        head_peer = {"local_ip": head_ip, "local_port": 29501,
+                     "remote_ip": worker_ip, "remote_port": 50010, "worker": False}
+        worker_peer = {"local_ip": worker_ip, "local_port": 50010,
+                       "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+        dup_sample = report(duplicate_session, 1, tick=1)
+        dup_sample["addresses"] = [worker_ip]
+        self.sender.send(base + 50, duplicate, dup_sample)
+        self.sender.send(base + 1500, bystander, report(bystander_session, 1, tick=1))
+        for seq, tick, offset in ((1, 1, 1500), (2, 2, 2000)):
+            hs = report(head_session, seq, tick=tick, services=[service], peers=[head_peer])
+            hs["addresses"] = [head_ip]
+            ws = report(worker_session, seq, tick=tick, services=[], peers=[worker_peer])
+            ws["addresses"] = [worker_ip]
+            self.sender.send(base + offset, head, hs)
+            self.sender.send(base + offset, worker, ws)
+            if seq == 1:
+                at_slot1 = self.viewer.snapshot(base + 1500)
+                proposal, = [item for item in at_slot1["membership"] if item["head"] == head.id]
+                self.assertEqual((proposal["status"], proposal["basis"]), ("unresolved", "partial"))
+                csrf = self.admin.request("/matches").expect(200).csrf()
+                self.admin.request(
+                    f"/api/v1/matches/{proposal['id']}/confirm",
+                    {"csrf": csrf, "revision": proposal["revision"]},
+                ).expect(200)
+        self.sender.send(base + 3100, bystander, report(bystander_session, 2, tick=2))
+        view = self.viewer.snapshot(base + 3100)
+        head_node, = [row for row in view["agents"] if row["id"] == head.id]
+        worker_node, = [row for row in view["agents"] if row["id"] == worker.id]
+        head_point, = [point for point in head_node["points"] if point["slot"] == slot2]
+        worker_point, = [point for point in worker_node["points"] if point["slot"] == slot2]
+        self.assertEqual(head_point["membership"], worker_point["membership"])
+        self.assertEqual(len(head_point["membership"]), 1)
+        row = head_point["membership"][0]
+        self.assertEqual((row["status"], row["workers"], row["eligible"]), ("confirmed", [worker.id], True))
+
+    def test_retired_confirmation_does_not_downgrade_reanchored_independent_slot(self) -> None:
+        head = self.register("Retire head")
+        head_session = head.session(self.hub)
+        worker = self.register("Retire worker")
+        worker_session = worker.session(self.hub)
+        initial = self.viewer.snapshot(0)
+        base = (initial["now"] + 1000) * 1000
+        slot1 = base // 1000 + 1
+        service = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Atlas"], "engines": [], "available": True}
+        head_ip = "10.1.134.1"
+        worker_ip = "10.1.134.2"
+        head_peer = {"local_ip": head_ip, "local_port": 29501,
+                     "remote_ip": worker_ip, "remote_port": 50010, "worker": False}
+        worker_peer = {"local_ip": worker_ip, "local_port": 50010,
+                       "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+        for seq, tick, offset in ((1, 1, 500), (2, 2, 1000)):
+            hs = report(head_session, seq, tick=tick, services=[service], peers=[head_peer])
+            hs["addresses"] = [head_ip]
+            ws = report(worker_session, seq, tick=tick, services=[], peers=[worker_peer])
+            ws["addresses"] = [worker_ip]
+            self.sender.send(base + offset, head, hs)
+            self.sender.send(base + offset, worker, ws)
+            if seq == 1:
+                at_slot0 = self.viewer.snapshot(base + 500)
+                proposal, = [item for item in at_slot0["membership"] if item["head"] == head.id]
+                csrf = self.admin.request("/matches").expect(200).csrf()
+                self.admin.request(
+                    f"/api/v1/matches/{proposal['id']}/confirm",
+                    {"csrf": csrf, "revision": proposal["revision"]},
+                ).expect(200)
+        future_disconnect = report(worker_session, 3, tick=3, services=[], peers=[])
+        future_disconnect["addresses"] = [worker_ip]
+        self.sender.send(base + 1680, worker, future_disconnect)
+        reanchored_disconnect = report(worker_session, 4, tick=5, services=[], peers=[])
+        reanchored_disconnect["addresses"] = [worker_ip]
+        self.sender.send(base + 1950, worker, reanchored_disconnect)
+        view = self.viewer.snapshot(base + 1950)
+        live_row, = [item for item in view["membership"] if item["head"] == head.id]
+        self.assertEqual((live_row["status"], live_row["workers"], live_row["eligible"]), ("independent", [], True))
+        head_node, = [row for row in view["agents"] if row["id"] == head.id]
+        head_point, = [point for point in head_node["points"] if point["slot"] == slot1]
+        self.assertEqual(len(head_point["membership"]), 1)
+        row = head_point["membership"][0]
+        self.assertEqual((row["status"], row["workers"], row["eligible"]), ("independent", [], True))
+
 
 if __name__ == "__main__":
     print(f"{STORY} on linux/{native_arch()}")

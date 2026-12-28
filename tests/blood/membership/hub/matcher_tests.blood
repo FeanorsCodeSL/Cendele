@@ -172,15 +172,19 @@ test "slot_sources excludes later-slot sources and choices_at respects decision 
         workers: ["worker"]
         status: "confirmed"
     }
+    let at_4_map = source_map(at_4)
     state.choices.push(choice.clone())
     state.decided.insert(choice.id.clone(), 5)
-    assert choices_at(state, 4).is_empty()
-    assert choices_at(state, 5).len() == 1
+    assert choices_at(state, 4, at_4_map, rows, 4999).is_empty()
+    assert choices_at(state, 5, at_4_map, rows, 4999).len() == 1
     state.choices.clear()
     let _ = state.decided.remove(choice.id)
     state.retired.push(RetiredChoice { choice, since: 3, until: 5 })
-    assert choices_at(state, 4).len() == 1
-    assert choices_at(state, 5).is_empty()
+    assert choices_at(state, 4, at_4_map, rows, 4999).len() == 1
+    assert choices_at(state, 5, at_4_map, rows, 4999).is_empty()
+    let detached_at_4: Vec<MatchSource> = [head, match_source("worker", detached, 4, 4950, .None)]
+    let detached_rows = match_candidates(detached_at_4, 4950)
+    assert choices_at(state, 4, source_map(detached_at_4), detached_rows, 4950).is_empty()
     advance_membership(mut state, 6)
     assert state.retired.is_empty()
 }

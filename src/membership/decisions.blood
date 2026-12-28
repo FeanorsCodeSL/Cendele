@@ -215,15 +215,24 @@ priv fn slot_sources(state: MembershipState, slot: u64) -> (Vec<MatchSource>, bo
     (sources, overridden)
 }
 
-priv fn choices_at(state: MembershipState, slot: u64) -> Vec<MatchChoice> {
+priv fn source_map(sources: Vec<MatchSource>) -> Map<str, MatchSource> {
+    let by_id = Map.new<str, MatchSource>()
+    for source in sources { by_id.insert(source.id.clone(), source.clone()) }
+    by_id
+}
+
+priv fn choices_at(state: MembershipState, slot: u64, sources: Map<str, MatchSource>,
+        candidates: Vec<Candidate>, ms: u64) -> Vec<MatchChoice> {
     let active = Vec.new<MatchChoice>()
     let seen = Set.new<str>()
     for choice in state.choices {
         if state.decided.lookup(choice.id) is .Some(since) && slot < since { continue }
+        if !retain_choice(choice, sources, candidates, ms) { continue }
         if seen.insert(choice.id.clone()) { active.push(choice.clone()) }
     }
     for entry in state.retired {
         if slot < entry.since || slot >= entry.until { continue }
+        if !retain_choice(entry.choice, sources, candidates, ms) { continue }
         if seen.insert(entry.choice.id.clone()) { active.push(entry.choice.clone()) }
     }
     active
@@ -234,7 +243,7 @@ priv fn matching_choice(choice: MatchChoice, candidate: Candidate) -> bool {
         choice.workers == candidate.row.workers && candidate.row.reviewable
 }
 
-priv fn retain_choice(choice: MatchChoice, state: MembershipState, candidates: Vec<Candidate>, ms: u64) -> bool {
+priv fn retain_choice(choice: MatchChoice, sources: Map<str, MatchSource>, candidates: Vec<Candidate>, ms: u64) -> bool {
     for candidate in candidates {
         if candidate.row.id != choice.id { continue }
         if candidate.identity != choice.identity { return false }
@@ -243,7 +252,7 @@ priv fn retain_choice(choice: MatchChoice, state: MembershipState, candidates: V
             if !choice.workers.contains(worker) { return false }
         }
         for worker in choice.workers {
-            let .Some(source) = state.sources.lookup(worker) else { return true }
+            let .Some(source) = sources.lookup(worker) else { return true }
             if !match_fresh(source, ms) { return true }
         }
         return false
@@ -279,9 +288,10 @@ priv fn apply_choices(choices: Vec<MatchChoice>, mut candidates: Vec<Candidate>)
 
 priv fn current_matches(ms: u64) -> Vec<Candidate> needs { Hub } {
     let state = membership_state()
-    advance_membership(mut state, ms / 1000)
+    let now = ms / 1000
+    advance_membership(mut state, now)
     let candidates = match_candidates(membership_sources(state), ms)
-    apply_choices(state.choices, mut candidates)
+    apply_choices(choices_at(state, now, state.sources, candidates, ms), mut candidates)
     candidates
 }
 
@@ -310,13 +320,14 @@ priv fn admit_membership(id: str, sample: Observation, receipt_ms: u64, mut fiel
     let live_sources = membership_sources(visible)
     let live_candidates = match_candidates(live_sources, receipt_ms)
     let keep = Vec.new<MatchChoice>()
+    let retire_until = std.num.max(now, slot)
     for choice in state.choices {
-        if retain_choice(choice, visible, live_candidates, receipt_ms) {
+        if retain_choice(choice, visible.sources, live_candidates, receipt_ms) {
             keep.push(choice.clone())
         } else {
             let since = state.decided.lookup(choice.id) ?? 0
-            if since < slot {
-                state.retired.push(RetiredChoice { choice: choice.clone(), since, until: slot })
+            if since < retire_until {
+                state.retired.push(RetiredChoice { choice: choice.clone(), since, until: retire_until })
             }
             let _ = state.decided.remove(choice.id)
         }
@@ -325,7 +336,6 @@ priv fn admit_membership(id: str, sample: Observation, receipt_ms: u64, mut fiel
         state.choices = keep
         state.dirty = true
     }
-    save_membership(mut state)
     let (sources, overridden) = slot_sources(visible, slot)
     let eval_ms = std.num.min(receipt_ms, slot * 1000 + 999)
     let candidates = if overridden || eval_ms != receipt_ms {
@@ -333,7 +343,21 @@ priv fn admit_membership(id: str, sample: Observation, receipt_ms: u64, mut fiel
     } else {
         live_candidates
     }
-    apply_choices(choices_at(state, slot), mut candidates)
+    let by_id = source_map(sources)
+    let valid_retired = Vec.new<RetiredChoice>()
+    for entry in state.retired {
+        let updated = entry.clone()
+        if slot >= updated.since && slot < updated.until &&
+                !retain_choice(updated.choice, by_id, candidates, eval_ms) {
+            updated.until = slot
+        }
+        if updated.until > updated.since && updated.until > floor {
+            valid_retired.push(updated)
+        }
+    }
+    state.retired = valid_retired
+    save_membership(mut state)
+    apply_choices(choices_at(state, slot, by_id, candidates, eval_ms), mut candidates)
     for source in sources {
         if source.id == id || source.slot != slot { continue }
         history_revise(source.id, slot, "membership", membership_at(source.id, candidates))
