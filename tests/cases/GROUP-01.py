@@ -265,6 +265,38 @@ class Membership(HistoryCase):
         self.assertEqual(dismissed["status"], "dismissed")
 
 
+class PendingMembership(HistoryCase):
+    def test_reanchored_head_revises_held_future_slot_membership(self) -> None:
+        head = self.agent
+        head_session = self.generation
+        worker = self.register("Held worker")
+        worker_session = worker.session(self.hub)
+        service = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Atlas"], "engines": [], "available": True}
+        head_ip = "10.1.99.1"
+        worker_ip = "10.1.99.2"
+        head_peer = {"local_ip": head_ip, "local_port": 29501,
+                     "remote_ip": worker_ip, "remote_port": 50010, "worker": False}
+        worker_peer = {"local_ip": worker_ip, "local_port": 50010,
+                       "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+        for seq, tick, offset in ((1, 1, 750), (2, 2, 880), (3, 5, 920)):
+            sample = report(head_session, seq, tick=tick, services=[service], peers=[head_peer])
+            sample["addresses"] = [head_ip]
+            self.sender.send(self.start + offset, head, sample)
+        worker_sample = report(worker_session, 1, tick=1, services=[], peers=[worker_peer])
+        worker_sample["addresses"] = [worker_ip]
+        self.sender.send(self.start + 1000, worker, worker_sample)
+        view = self.viewer.snapshot(self.start + 1000)
+        expected, = [item for item in view["membership"] if item["head"] == head.id]
+        self.assertEqual(expected["status"], "unresolved")
+        self.assertFalse(expected["eligible"])
+        slot1 = self.start // 1000 + 1
+        for label, agent in ((HEAD, head), (NORTH, worker)):
+            node, = [row for row in view["agents"] if row["id"] == agent.id]
+            points = [point for point in node["points"] if point["slot"] == slot1]
+            self.assertEqual(len(points), 1, label)
+            self.assertEqual(points[0]["membership"], [expected], label)
+
+
 if __name__ == "__main__":
     print(f"{STORY} on linux/{native_arch()}")
     unittest.main(verbosity=2)

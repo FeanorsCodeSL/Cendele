@@ -169,7 +169,7 @@ priv fn admit_membership(id: str, sample: Observation, receipt_ms: u64, mut fiel
     save_membership(mut state)
     apply_choices(state.choices, mut candidates)
     for source in sources {
-        if source.id == id || source.slot != slot { continue }
+        if source.id == id || source.slot > slot { continue }
         history_revise(source.id, slot, "membership", membership_at(source.id, candidates))
     }
     fields.push(",\"membership\":")

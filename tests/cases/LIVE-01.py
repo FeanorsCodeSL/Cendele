@@ -52,26 +52,42 @@ class RollingWindow(HistoryCase):
         self.assertTrue(self.viewer.snapshot(self.start + 5520, "invalid")["reset"])
 
     def test_reanchored_report_preserves_held_future_slot(self) -> None:
-        self.observe(1, 750)
+        self.observe(1, 750, measurements={"memory_total": 8 << 30, "memory_available": 4 << 30})
         first = self.viewer.snapshot(self.start + 750)
-        self.observe(2, 880)
-        self.observe(3, 920, tick=5)
+        self.observe(2, 880, measurements={"memory_total": 8 << 30, "memory_available": 3 << 30})
+        self.observe(3, 920, tick=5, measurements={"memory_total": 8 << 30, "memory_available": 0})
         before = self.at(920)
         self.assertEqual([(point["slot"] - first["now"], point["observation"]["sequence"])
                           for point in before["points"]], [(0, 3)])
         promoted = self.at(1000)
         self.assertEqual([(point["slot"] - first["now"], point["observation"]["sequence"])
                           for point in promoted["points"]], [(0, 3), (1, 2)])
+        self.assertEqual(promoted["latest"]["sequence"], 3)
+        self.assertEqual(promoted["latest"]["measurements"]["memory_available"], 0)
+        self.assertEqual(promoted["memory_status"], "fresh")
         self.assertEqual(promoted["freshness"]["memory_available"], 80)
 
-        self.observe(4, 2750, tick=10)
-        self.observe(5, 2880, tick=11)
-        self.observe(6, 2920, tick=20)
-        self.observe(7, 2960, tick=21)
-        replaced = self.at(3000)
+        self.observe(4, 2750, tick=10, measurements={"memory_total": 8 << 30, "memory_available": 3 << 30})
+        self.observe(5, 2880, tick=11, measurements={"memory_total": 8 << 30, "memory_available": 3 << 30})
+        restarted = self.agent.session(self.hub)
+        self.sender.send(self.start + 2880, self.agent, report(
+            restarted, 1, tick=1, measurements={"memory_total": 8 << 30},
+        ))
+        after_restart = self.at(3000)
+        self.assertEqual(after_restart["latest"]["generation"], restarted)
+        self.assertEqual(after_restart["latest"]["sequence"], 1)
+        self.assertNotIn("memory_available", after_restart["latest"]["measurements"])
+        self.assertEqual(after_restart["memory_status"], "missing")
+        self.assertEqual(after_restart["freshness"]["memory_available"], 120)
+
+        self.sender.send(self.start + 4750, self.agent, report(restarted, 2, tick=10))
+        self.sender.send(self.start + 4880, self.agent, report(restarted, 3, tick=11))
+        self.sender.send(self.start + 4920, self.agent, report(restarted, 4, tick=20))
+        self.sender.send(self.start + 4960, self.agent, report(restarted, 5, tick=21))
+        replaced = self.at(5000)
         tail = [(point["slot"] - first["now"], point["observation"]["sequence"])
-                for point in replaced["points"] if point["slot"] >= first["now"] + 2]
-        self.assertEqual(tail, [(2, 6), (3, 7)])
+                for point in replaced["points"] if point["slot"] >= first["now"] + 4]
+        self.assertEqual(tail, [(4, 4), (5, 5)])
 
     def test_rolling_window_is_shared_bounded_and_volatile(self) -> None:
         self.register("Awaiting")
