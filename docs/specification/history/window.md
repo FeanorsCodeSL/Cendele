@@ -24,7 +24,7 @@ This topic owns volatile Hub history initialization, monotonic receipt-time anch
 ## Retention, promotion, and eviction
 
 1. `oldest_slot(now)` returns `0` when `now < 899` and `now - 899` otherwise, defining the inclusive 900-second window `[oldest_slot(now), now]`.
-2. `advance_history(ms)` computes `now = ms / 1000` and `oldest = oldest_slot(now)` and runs on every 1-second Hub timer tick (`tick_features`), twice inside `record_history`, on `history_snapshot`, and on `history_reading`, so eviction proceeds by elapsed monotonic time even with zero connected viewers.
+2. `advance_history(ms)` computes `now = ms / 1000` and `oldest = oldest_slot(now)`, invokes `Hub.history_advance(now, oldest)`, `Hub.expire_latest(oldest)`, and `history_advanced(ms)`, and runs on every 1-second Hub timer tick (`tick_features`), twice inside `record_history`, on `history_snapshot`, and on `history_reading`, so eviction and pending-slot reconciliation proceed by elapsed monotonic time even with zero connected viewers.
 3. `Hub.history_advance(now, oldest)` promotes every `pending` row with `slot <= now` into `points` using `INSERT OR REPLACE` (replacing same-slot collisions with the newest valid observation and allocating a fresh `revision`), upserts each promoted row's `keys` into `seen`, deletes promoted rows from `pending`, and deletes expired rows with `slot < oldest` from `points`, `source`, and `seen`. A report anchored to a future slot (`slot > now`) remains hidden in `pending` until `now >= slot`.
 4. `Hub.expire_latest(oldest)` (`src/registration/native/hub_registration.c`) clears `live.latest` and `live.latest_slot` to `NULL` for agents with `latest_slot < oldest` whenever `oldest` advances, preserving session generation and replay sequence tracking.
 

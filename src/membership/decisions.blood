@@ -88,7 +88,7 @@ priv fn prune_choices(mut state: MembershipState, candidates: Vec<Candidate>, ms
     }
 }
 
-priv fn promote_membership(mut state: MembershipState, ms: u64) -> bool {
+priv fn promote_membership(mut state: MembershipState, ms: u64) -> bool needs { Hub } {
     let now = ms / 1000
     let slots = Vec.new<u64>()
     for id in state.pending.keys_view() {
@@ -100,12 +100,23 @@ priv fn promote_membership(mut state: MembershipState, ms: u64) -> bool {
     for slot in slots {
         advance_membership(mut state, slot)
         let at = slot * 1000
-        let candidates = match_candidates(membership_sources(state), at)
+        let sources = membership_sources(state)
+        let candidates = match_candidates(sources, at)
         prune_choices(mut state, candidates, at)
+        apply_choices(state.choices, mut candidates)
+        for source in sources {
+            if source.slot != slot { continue }
+            history_revise(source.id, slot, "membership", membership_at(source.id, candidates))
+        }
     }
     let previous = state.sources.len()
     advance_membership(mut state, now)
     promoted || previous != state.sources.len()
+}
+
+priv fn sync_membership(ms: u64) needs { Hub } {
+    let state = membership_state()
+    if promote_membership(mut state, ms) { save_membership(mut state) }
 }
 
 priv fn expire_membership(ms: u64) needs { Hub } {
@@ -130,7 +141,7 @@ priv fn matching_choice(choice: MatchChoice, candidate: Candidate) -> bool {
 priv fn retain_choice(choice: MatchChoice, state: MembershipState, candidates: Vec<Candidate>, ms: u64) -> bool {
     for candidate in candidates {
         if candidate.row.id != choice.id { continue }
-        if candidate.identity != choice.identity { return false }
+        if candidate.identity != choice.identity || candidate.row.basis == "competing" { return false }
         if matching_choice(choice, candidate) { return true }
         for worker in candidate.row.workers {
             if !choice.workers.contains(worker) { return false }
