@@ -93,3 +93,4 @@ The [input and report guide](docs/specification/measurement/comparison.md) expla
 - [Build and verification](docs/agents/verify.md)
 - [The words Cendelë uses](GLOSSARY.md)
 - [Design decisions](docs/adr/README.md)
+- [License](LICENSE)
