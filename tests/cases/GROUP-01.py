@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from agents import report, require_private
 from history import HistoryCase
-from hub import native_arch
+from hub import hold_database_lock, native_arch
 from web import Client
 
 STORY = "STORY:GROUP-01"
@@ -227,6 +227,18 @@ class Membership(HistoryCase):
         self.group("confirmed", SOUTH)
         self.send(*PARTIAL)
         self.group("unresolved", NORTH, SOUTH)
+
+    def test_match_decision_waits_through_brief_database_lock(self) -> None:
+        self.send(*PARTIAL)
+        proposal = self.group("unresolved", NORTH, SOUTH)
+        csrf = self.admin.request("/matches").expect(200).csrf()
+        path = f"/api/v1/matches/{proposal['id']}/confirm"
+        with hold_database_lock(self.hub, "IMMEDIATE"):
+            reply = self.admin.request(path, {"csrf": csrf, "revision": proposal["revision"]}).expect(200)
+        require_private(reply)
+        confirmed = json.loads(reply.text)
+        self.assertEqual(confirmed["status"], "confirmed")
+        self.assertEqual(confirmed, self.group("confirmed", NORTH, SOUTH))
 
 
 if __name__ == "__main__":

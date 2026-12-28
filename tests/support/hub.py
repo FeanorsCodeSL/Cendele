@@ -145,6 +145,51 @@ class Hub:
 
 
 @contextmanager
+def hold_database_lock(hub: Hub, mode: str, seconds: float = 0.6) -> Iterator[None]:
+    from chromium import IMAGE
+
+    if mode not in ("IMMEDIATE", "EXCLUSIVE"):
+        raise ValueError(f"Unsupported SQLite lock mode: {mode}")
+    script = (
+        "import sqlite3, time; "
+        "conn = sqlite3.connect('/data/hub.db', isolation_level=None); "
+        f"conn.execute('BEGIN {mode}'); "
+        "print('locked', flush=True); "
+        f"time.sleep({seconds!r}); "
+        "conn.execute('ROLLBACK'); "
+        "conn.close()"
+    )
+    with subprocess.Popen(
+        [
+            "docker", "run", "--rm", "--network", "none",
+            "-v", f"{hub.volume}:/data",
+            "--user", hub.shell("id -u"),
+            "--entrypoint", "python3", IMAGE, "-u", "-c", script,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    ) as holder:
+        try:
+            line = holder.stdout.readline().strip() if holder.stdout else ""
+            if line != "locked":
+                detail = holder.stderr.read().strip() if holder.stderr else ""
+                raise RuntimeError(f"Could not acquire SQLite {mode} lock: {detail}")
+            yield
+        finally:
+            try:
+                holder.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                holder.kill()
+                holder.wait()
+                raise
+            if holder.returncode != 0:
+                detail = holder.stderr.read().strip() if holder.stderr else ""
+                raise RuntimeError(f"SQLite lock holder exited {holder.returncode}: {detail}")
+
+
+@contextmanager
 def installation(arch: str) -> Iterator[Hub]:
     volume = docker("volume", "create")
     try:

@@ -15,7 +15,7 @@ from agents import (
     pair, readings, report, snapshot,
 )
 from chromium import IMAGE
-from hub import Hub, docker, installation, native_arch, wait_until
+from hub import Hub, docker, hold_database_lock, installation, native_arch, wait_until
 from web import Client, Reply
 
 STORY = "STORY:PAIR-01"
@@ -98,6 +98,16 @@ class Registration(unittest.TestCase):
         Client(self.hub).sign_in()
         self.hub.set_time(self.now + 660)
         pair(self.hub, new_code)
+
+    def test_pairing_waits_through_brief_database_lock(self) -> None:
+        csrf = self.admin.request(NEW_SPARK).expect(200).csrf()
+        with hold_database_lock(self.hub, "IMMEDIATE"):
+            reply = self.admin.request(NEW_SPARK, {"name": "BusyLockSpark", "csrf": csrf}).expect(200)
+        code = re.search(r'<code id="pair-code">([0-9a-f]{32})</code>', reply.text)
+        self.assertIsNotNone(code)
+        with hold_database_lock(self.hub, "IMMEDIATE"):
+            credential = pair(self.hub, code[1])
+        self.assertEqual(self.row("BusyLockSpark")["id"], credential.id)
 
     def test_two_simultaneous_uses_have_one_winner(self) -> None:
         name = "Shared code"

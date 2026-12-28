@@ -3,7 +3,7 @@ import time
 import unittest
 from http.client import HTTPResponse
 
-from hub import Hub, installation, native_arch, wait_until
+from hub import Hub, hold_database_lock, installation, native_arch, wait_until
 from web import Client
 
 STORY = "STORY:HUB-02"
@@ -91,6 +91,27 @@ class HubTrust(unittest.TestCase):
                     self.assertEqual(mismatch.exception.verify_code, 62)
                     with self.assertRaises(ssl.SSLCertVerificationError):
                         hub.connect(trust=other.trust)
+
+    def test_concurrent_database_lock_waits_for_renewal_login_and_startup(self) -> None:
+        with installation(native_arch()) as hub:
+            hub.init()
+            hub.start()
+            signed_in = Client(hub)
+            signed_in.sign_in()
+            before = hub.leaf_digest()
+            with hold_database_lock(hub, "EXCLUSIVE", seconds=1.0):
+                hub.console("hub", "renew")
+            wait_until(lambda: hub.leaf_digest() != before, "Serving the renewed certificate")
+            with hold_database_lock(hub, "EXCLUSIVE"):
+                signed_in.request("/api/v1/snapshot").expect(200)
+            visitor = Client(hub)
+            csrf = visitor.request("/login").expect(200).csrf()
+            with hold_database_lock(hub, "IMMEDIATE"):
+                visitor.request("/login", {"csrf": csrf, "password": hub.password}).expect(303, "/")
+            hub.stop()
+            with hold_database_lock(hub, "EXCLUSIVE", seconds=1.0):
+                hub.start()
+            Client(hub).sign_in()
 
 
 if __name__ == "__main__":

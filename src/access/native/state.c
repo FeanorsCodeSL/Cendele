@@ -126,12 +126,23 @@ static sqlite3_stmt *prepare(const char *sql) {
     return statement;
 }
 
+bool hub_open_database(sqlite3 **out, int flags) {
+    *out = NULL;
+    if (sqlite3_open_v2(HUB_DB, out, flags, NULL) != SQLITE_OK ||
+        sqlite3_busy_timeout(*out, HUB_DB_BUSY_TIMEOUT_MS) != SQLITE_OK) {
+        sqlite3_close(*out);
+        *out = NULL;
+        return false;
+    }
+    return true;
+}
+
 static bool create_database(void) {
     strcpy(administrator.name, identity.name);
     strcpy(administrator.fingerprint, identity.fingerprint);
     unsigned char digest[32];
     if (!SHA256((void *)&administrator, sizeof administrator, digest) ||
-        sqlite3_open_v2(HUB_DB, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, NULL) ||
+        !hub_open_database(&database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW) ||
         !execute("BEGIN;"
                  "CREATE TABLE administrator(id INTEGER PRIMARY KEY CHECK(id=1), account BLOB NOT NULL, digest BLOB NOT NULL) STRICT;"
                  "CREATE TABLE sessions(verifier BLOB PRIMARY KEY CHECK(length(verifier)=32), expires INTEGER NOT NULL) STRICT;"
@@ -172,7 +183,7 @@ static bool healthy_database(void) {
 
 bool hub_open(void) {
     if (!storage_ready() || !secure_file(HUB_DB) ||
-        sqlite3_open_v2(HUB_DB, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL) ||
+        !hub_open_database(&database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW) ||
         !healthy_database()) return false;
     sqlite3_stmt *statement = prepare("SELECT account,digest FROM administrator WHERE id=1");
     bool ok = statement && sqlite3_step(statement) == SQLITE_ROW &&

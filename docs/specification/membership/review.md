@@ -46,7 +46,7 @@ Owns the overview `#membership` summary panel, the `/matches` review screen, HTT
 
 ## Persistence and startup validation
 
-1. At Hub startup (`start_features` hook), `start_membership()` calls `hub_membership_open()` (`src/membership/native/membership.c`), which opens `/data/hub.db` with `SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW` (shared with `access` and `registration`).
+1. At Hub startup (`start_features` hook), `start_membership()` calls `hub_membership_open()` (`src/membership/native/membership.c`), which opens `/data/hub.db` through `hub_open_database()` (`SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW`, sharing the SQLite busy timeout in [Hub trust and renewal](../access/hub.md#limits)).
 2. `hub_membership_open()` reads `PRAGMA user_version` and fails closed unless the version is `1` or `2`. At version `1`, it runs one `BEGIN IMMEDIATE ... COMMIT` transaction creating `membership(id INTEGER PRIMARY KEY CHECK(id=1), choices TEXT NOT NULL CHECK(json_valid(choices))) STRICT`, inserting `(1, '[]')`, and advancing `PRAGMA user_version=2`.
 3. `hub_membership_open()` reads `SELECT choices FROM membership WHERE id=1`, verifies `1 <= bytes <= 1048576` (`1 MiB`), and copies the JSON array into the volatile C heap buffer (`hub_membership_cache`).
 4. `start_membership()` decodes `Vec<MatchChoice>` and fails closed (aborting Hub startup) if `choices.len() > 256`, any `choice.id` repeats, any of `id`, `head`, `identity`, or `evidence` is not 64 lowercase hex characters, `workers.len()` is outside `1..=31`, any worker is not 64 lowercase hex or equals `choice.head`, or `choice.status` is neither `"confirmed"` nor `"dismissed"`.
