@@ -28,6 +28,12 @@ static struct connection links[32];
 static size_t peer_count;
 static bool worker;
 static uint64_t next_inventory;
+static bool cached_v4_valid;
+static bool cached_v4_specific[MAX_SERVICES];
+static uint8_t cached_v4_wildcard[MAX_SERVICES];
+static bool cached_v6_valid;
+static bool cached_v6_specific[MAX_SERVICES];
+static uint8_t cached_v6_wildcard[MAX_SERVICES];
 
 void agent_coordination(uint64_t port) {
     if (port > 0 && port <= 65535) coordination = port;
@@ -113,6 +119,10 @@ struct inspection {
     struct binding *bindings;
     size_t count;
     uint64_t deadline;
+    bool specific_v4[MAX_SERVICES];
+    bool specific_v6[MAX_SERVICES];
+    uint8_t wildcard_v4[MAX_SERVICES];
+    uint8_t wildcard_v6[MAX_SERVICES];
     bool specific[MAX_SERVICES];
     uint8_t wildcard[MAX_SERVICES];
 };
@@ -231,7 +241,10 @@ static void observe_socket(struct inspection *scan, const struct nlmsghdr *msg,
         if (!memcmp(row->id.idiag_src, zero, bytes)) {
             uint8_t bit = family == AF_INET ? 1 : (ipv6_dual_stack(msg) ? 4 : 2);
             for (size_t i = 0; i < scan->count; ++i) {
-                if (scan->bindings[i].port == a) scan->wildcard[i] |= bit;
+                if (scan->bindings[i].port == a) {
+                    if (family == AF_INET) scan->wildcard_v4[i] |= bit;
+                    else scan->wildcard_v6[i] |= bit;
+                }
             }
         } else {
             char ip[INET6_ADDRSTRLEN];
@@ -245,7 +258,8 @@ static void observe_socket(struct inspection *scan, const struct nlmsghdr *msg,
                 for (size_t i = 0; i < scan->count; ++i) {
                     struct binding *entry = &scan->bindings[i];
                     if (entry->family == match_family && entry->port == a && !strcmp(entry->ip, ip)) {
-                        scan->specific[i] = true;
+                        if (family == AF_INET) scan->specific_v4[i] = true;
+                        else scan->specific_v6[i] = true;
                     }
                 }
             }
@@ -381,7 +395,33 @@ static bool check_links(struct inspection *scan, size_t previous, bool refresh) 
         if (!v4_ok) reopen_netlink(scan);
         bool v6_ok = sockets(scan, AF_INET6, 1U << TCP_LISTEN, NULL, bc, bc_len);
         if (!v6_ok) reopen_netlink(scan);
-        apply_wildcards(scan, v4_ok, v6_ok);
+        if (v4_ok) {
+            memcpy(cached_v4_specific, scan->specific_v4, sizeof cached_v4_specific);
+            memcpy(cached_v4_wildcard, scan->wildcard_v4, sizeof cached_v4_wildcard);
+            cached_v4_valid = true;
+        } else if (cached_v4_valid) {
+            memcpy(scan->specific_v4, cached_v4_specific, sizeof scan->specific_v4);
+            memcpy(scan->wildcard_v4, cached_v4_wildcard, sizeof scan->wildcard_v4);
+        } else {
+            memset(scan->specific_v4, 0, sizeof scan->specific_v4);
+            memset(scan->wildcard_v4, 0, sizeof scan->wildcard_v4);
+        }
+        if (v6_ok) {
+            memcpy(cached_v6_specific, scan->specific_v6, sizeof cached_v6_specific);
+            memcpy(cached_v6_wildcard, scan->wildcard_v6, sizeof cached_v6_wildcard);
+            cached_v6_valid = true;
+        } else if (cached_v6_valid) {
+            memcpy(scan->specific_v6, cached_v6_specific, sizeof scan->specific_v6);
+            memcpy(scan->wildcard_v6, cached_v6_wildcard, sizeof scan->wildcard_v6);
+        } else {
+            memset(scan->specific_v6, 0, sizeof scan->specific_v6);
+            memset(scan->wildcard_v6, 0, sizeof scan->wildcard_v6);
+        }
+        for (size_t i = 0; i < scan->count; ++i) {
+            scan->specific[i] = scan->specific_v4[i] || scan->specific_v6[i];
+            scan->wildcard[i] = scan->wildcard_v4[i] | scan->wildcard_v6[i];
+        }
+        apply_wildcards(scan, v4_ok || cached_v4_valid, v6_ok || cached_v6_valid);
         if (!v4_ok || !v6_ok) complete = false;
     }
     if (refresh) {

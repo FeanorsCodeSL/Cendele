@@ -735,7 +735,9 @@ def make_handler(kind):
                     state["wild_8112_step"] = True
                 elif self.path == "/fail-8113":
                     state["fail_8113"] = True
-                elif self.path == "/add-spec-8113":
+                elif self.path == "/move-spec-8113":
+                    holder["spec_8113"].shutdown()
+                    holder["spec_8113"].server_close()
                     srv = SpecificReuseServer((eth0_ip, 8113), make_handler("spec8113"))
                     holder["spec_8113"] = srv
                     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -762,11 +764,12 @@ def make_handler(kind):
             elif kind == "spec8112":
                 if self.path == "/metrics":
                     body = (
-                        'vllm:generation_tokens_total{model_name="SharedName",engine="0"} 100\\n'
+                        "process_start_time_seconds 1.8e+09\\n"
+                        'vllm:generation_tokens_total{model_name="SpecificOld",engine="0"} 100\\n'
                         'vllm:num_requests_waiting{engine="0"} 0\\n'
                     )
                 else:
-                    body = json.dumps({"data": [{"id": "SharedName"}]})
+                    body = json.dumps({"data": [{"id": "SpecificOld"}]})
             elif kind == "wild8112":
                 if self.path == "/metrics":
                     with journal:
@@ -774,11 +777,12 @@ def make_handler(kind):
                             state["t8112_wild"] += 42
                         val = state["t8112_wild"]
                     body = (
-                        f'vllm:generation_tokens_total{{model_name="SharedName",engine="0"}} {val}\\n'
+                        "process_start_time_seconds 1.8e+09\\n"
+                        f'vllm:generation_tokens_total{{model_name="WildcardNew",engine="0"}} {val}\\n'
                         'vllm:num_requests_waiting{engine="0"} 0\\n'
                     )
                 else:
-                    body = json.dumps({"data": [{"id": "SharedName"}]})
+                    body = json.dumps({"data": [{"id": "WildcardNew"}]})
             elif kind == "wild8113":
                 model = "OutageWild"
                 if self.path == "/metrics":
@@ -808,6 +812,8 @@ def make_handler(kind):
 
 spec_8112 = SpecificReuseServer((eth0_ip, 8112), make_handler("spec8112"))
 holder["spec_8112"] = spec_8112
+spec_8113 = SpecificReuseServer(("127.0.0.1", 8113), make_handler("spec8113"))
+holder["spec_8113"] = spec_8113
 servers = [
     SpecificReuseServer(("127.0.0.1", 8198), make_handler("control")),
     SpecificReuseServer(("0.0.0.0", 8000), make_handler("f8000")),
@@ -815,6 +821,7 @@ servers = [
     spec_8112,
     DualStackReuseServer(("::", 8112), make_handler("wild8112")),
     DualStackReuseServer(("::", 8113), make_handler("wild8113")),
+    spec_8113,
 ]
 for server in servers:
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -859,32 +866,47 @@ def verify_listener_transitions_and_backoff(hub: Hub, admin: Client) -> None:
                 row = next((r for r in view["agents"] if r["name"] == "Transition host"), None)
                 return view, (row["latest"] if row else None)
 
-            wait_until(lambda: bool((row := snap_for()[1]) and row["tick"] >= 4 and len(row["services"]) == 4),
+            wait_until(lambda: bool((row := snap_for()[1]) and row["tick"] >= 4 and len(row["services"]) == 5),
                        "Observing dual-stack rate under 8200 IPv6 sockets and specific listeners", timeout=22)
             view, before = snap_for()
             assert before is not None
             by_ep = {s["endpoint"]: s for s in before["services"]}
-            if set(by_ep) != {"127.0.0.1:8111", f"{eth0_ip}:8112", "127.0.0.1:8112", f"{eth0_ip}:8113"}:
+            if set(by_ep) != {
+                "127.0.0.1:8111", f"{eth0_ip}:8112", "127.0.0.1:8112",
+                f"{eth0_ip}:8113", "127.0.0.1:8113",
+            }:
                 raise AssertionError(f"Unexpected endpoints under 8200 IPv6 sockets: {sorted(by_ep)}")
             rate_8111 = view["inference"]["totals"]["tokens_per_second"]
             if rate_8111 != 42:
                 raise AssertionError(f"Expected 42 tok/s for deduplicated dual-stack service, got {rate_8111}")
             old_spec_gen = by_ep[f"{eth0_ip}:8112"]["generation"]
             old_wild_gen = by_ep["127.0.0.1:8112"]["generation"]
+            if old_spec_gen != old_wild_gen:
+                raise AssertionError(f"Expected matching start generations before drop: {old_spec_gen} vs {old_wild_gen}")
 
             control("/drop-spec-8112")
             drop_tick = before["tick"]
             wait_until(lambda: bool((row := snap_for()[1]) and row["tick"] >= drop_tick + 3 and
                                     "127.0.0.1:8112" not in {s["endpoint"] for s in row["services"]}),
-                       "Replacing specific binding with wildcard in reversed binding order", timeout=22)
+                       "Replacing specific binding with wildcard sharing identical start timestamp", timeout=22)
             view_after_drop, after_drop = snap_for()
             assert after_drop is not None
             ep_after = {s["endpoint"]: s for s in after_drop["services"]}
-            if ep_after[f"{eth0_ip}:8112"]["generation"] != old_wild_gen:
+            if ep_after[f"{eth0_ip}:8112"]["generation"] == old_spec_gen:
                 raise AssertionError(
-                    f"Specific-to-wildcard takeover kept wrong generation: got {ep_after[f'{eth0_ip}:8112']['generation']}, "
-                    f"expected wildcard {old_wild_gen} (specific was {old_spec_gen})"
+                    f"Specific-to-wildcard takeover reused previous specific generation {old_spec_gen}"
                 )
+            host_agent = next(r for r in view_after_drop["agents"] if r["name"] == "Transition host")
+            for point in host_agent["points"]:
+                obs = point.get("observation") or {}
+                if obs.get("tick", 0) < drop_tick:
+                    continue
+                for svc in (point.get("inference") or {}).get("services") or []:
+                    tps = svc.get("tokens_per_second")
+                    if tps is not None and tps > 120:
+                        raise AssertionError(
+                            f"False throughput spike on transition tick {obs.get('tick')}: {svc}"
+                        )
             total_rate = view_after_drop["inference"]["totals"]["tokens_per_second"]
             if total_rate is None or total_rate > 120:
                 raise AssertionError(f"False throughput spike on specific-to-wildcard replacement: {total_rate}")
@@ -892,15 +914,18 @@ def verify_listener_transitions_and_backoff(hub: Hub, admin: Client) -> None:
             control("/fail-8113")
             wait_until(lambda: bool((row := snap_for()[1]) and
                                     any(s["endpoint"] == f"{eth0_ip}:8113" and not s["available"]
-                                        and (s.get("missing_seconds") or 0) >= 3 for s in row["services"])),
-                       "Observing wildcard outage on port 8113", timeout=22)
-            control("/add-spec-8113")
+                                        and (s.get("missing_seconds") or 0) >= 3 for s in row["services"]) and
+                                    any(s["endpoint"] == "127.0.0.1:8113" and s["available"]
+                                        and s["names"] == ["SpecificAdded"] for s in row["services"])),
+                       "Observing wildcard outage alongside specific listener on port 8113", timeout=22)
+            control("/move-spec-8113")
             wait_until(lambda: bool((row := snap_for()[1]) and
                                     any(s["endpoint"] == f"{eth0_ip}:8113" and s["available"]
                                         and s["names"] == ["SpecificAdded"] for s in row["services"]) and
                                     any(s["endpoint"] == "127.0.0.1:8113" and not s["available"]
                                         and (s.get("missing_seconds") or 0) >= 3 for s in row["services"])),
-                       "Preserving wildcard outage on fallback when specific listener starts on port 8113", timeout=22)
+                       "Preserving wildcard outage on fallback when specific listener moves from B to A on port 8113",
+                       timeout=22)
 
             final_latest = snap_for()[1]
             assert final_latest is not None

@@ -23,27 +23,29 @@ test "aliases keep a generation, model change, reset, restart and gaps rotate it
     let state = ServiceState {}
     let metrics = parse_metrics(r#"vllm:generation_tokens_total{model_name="A"} 42"#)
     assert due_inventory(state, metrics, 1)
-    update_inventory(mut state, metrics, 1, .Some(r#"{"data":[{"id":"A"}]}"#), "one")
+    update_inventory(mut state, metrics, 1, .Some(r#"{"data":[{"id":"A"}]}"#), "one", false)
     for tick in 2..16 {
         assert !due_inventory(state, metrics, tick)
-        update_inventory(mut state, metrics, tick, .None, "")
+        update_inventory(mut state, metrics, tick, .None, "", false)
     }
     assert due_inventory(state, metrics, 16)
-    update_inventory(mut state, metrics, 16, .Some(r#"{"data":[{"id":"A"},{"id":"B"}]}"#), "two")
+    update_inventory(mut state, metrics, 16, .Some(r#"{"data":[{"id":"A"},{"id":"B"}]}"#), "two", false)
     assert state.generation == "one"
     assert state.names.len() == 2
     metrics.model = "B"
     assert due_inventory(state, metrics, 17)
-    update_inventory(mut state, metrics, 17, .Some(""), "three")
+    update_inventory(mut state, metrics, 17, .Some(""), "three", false)
     assert state.generation == "three"
     assert state.names.len() == 1
     metrics.engines[0].tokens = .Some(1)
     assert due_inventory(state, metrics, 18)
-    update_inventory(mut state, metrics, 18, .Some(""), "four")
+    update_inventory(mut state, metrics, 18, .Some(""), "four", false)
     assert state.generation == "four"
     metrics.start = "1000"
-    update_inventory(mut state, metrics, 19, .Some(""), "five")
+    update_inventory(mut state, metrics, 19, .Some(""), "five", false)
     assert state.generation == "start-1000"
-    update_inventory(mut state, metrics, 21, .Some(""), "six")
+    update_inventory(mut state, metrics, 20, .Some(""), "rotated", true)
+    assert state.generation == "rotated"
+    update_inventory(mut state, metrics, 22, .Some(""), "six", false)
     assert state.generation == "six"
 }

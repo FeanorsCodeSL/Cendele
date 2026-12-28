@@ -14,6 +14,7 @@ priv struct ServiceRead {
     state: ServiceState
     metrics: ServiceMetrics
     refresh: bool
+    rotated: bool
 }
 
 priv fn configure_discovery() needs { Agent } {
@@ -71,12 +72,13 @@ priv fn read_services(tick: u64, deadline: u64) -> Vec<ServiceRead> needs { Agen
             n = Agent.local_read(i, mut buffer)
         }
         let metrics = parse_metrics(std.text.from_utf8_slice(buffer[0..n]) ?? "")
-        let refresh = due_inventory(state, metrics, tick)
+        let rotated = Agent.service_rotated(i)
+        let refresh = !metrics.engines.is_empty() && (rotated || due_inventory(state, metrics, tick))
         if refresh {
             Agent.request_models(i)
             refresh_any = true
         }
-        reads.push(ServiceRead { endpoint, state, metrics, refresh })
+        reads.push(ServiceRead { endpoint, state, metrics, refresh, rotated })
     }
     if refresh_any { Agent.refresh_models(discovery_budget(deadline)) }
     reads
@@ -104,7 +106,7 @@ priv fn evidence(index: u64, tick: u64, mut read: ServiceRead) -> Option<Service
             inventory = .Some(service_inventory(index))
             run_id = next_run()
         }
-        update_inventory(mut read.state, read.metrics, tick, inventory, run_id)
+        update_inventory(mut read.state, read.metrics, tick, inventory, run_id, read.rotated)
     } else {
         read.state.names.clear()
         if read.state.last_seen == 0 {

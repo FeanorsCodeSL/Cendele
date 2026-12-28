@@ -23,6 +23,7 @@ struct source {
     size_t saved;
     bool was_local;
     bool observed;
+    bool rotated;
     uint8_t listener_kind;
     bool refresh;
     CURL *request;
@@ -117,6 +118,7 @@ static bool enqueue(CURLM *multi, struct source *s, struct binding *b, bool inve
 }
 
 static void clear_source(struct source *s) {
+    if (s->observed) s->rotated = true;
     if (s->saved) memset(s->cache, 0, s->saved);
     s->saved = 0;
     s->due = 0;
@@ -143,9 +145,13 @@ static void acquire(bool inventory, uint64_t until) {
             if (b->local && !s->was_local) s->due = 0;
             s->was_local = b->local;
             if (b->duplicate || !b->local || !b->wildcard_known) continue;
-            if (s->listener_kind == LISTENER_SPECIFIC && b->wildcard) {
-                clear_source(s);
-            } else if (s->listener_kind == LISTENER_WILDCARD && b->specific) {
+            if (s->listener_kind == LISTENER_SPECIFIC && b->wildcard) clear_source(s);
+        }
+        for (size_t i = 0; i < count; ++i) {
+            struct source *s = &sources[i];
+            struct binding *b = &bindings[i];
+            if (b->duplicate || !b->local || !b->wildcard_known) continue;
+            if (s->listener_kind == LISTENER_WILDCARD && b->specific) {
                 if (s->observed && b->handoff_to < count) handoff_wildcard(s, &sources[b->handoff_to]);
                 clear_source(s);
             }
@@ -157,7 +163,7 @@ static void acquire(bool inventory, uint64_t until) {
             if (!b->local && s->listener_kind == LISTENER_SPECIFIC) continue;
             if (s->observed && b->duplicate_of < count) {
                 struct source *rep = &sources[b->duplicate_of];
-                if (s->listener_kind == LISTENER_WILDCARD) handoff_wildcard(s, rep);
+                if (s->listener_kind != LISTENER_SPECIFIC) handoff_wildcard(s, rep);
                 else if (!rep->observed) rep->due = 0;
             }
             clear_source(s);
@@ -248,6 +254,10 @@ uint64_t agent_service_cache(uint64_t index, char *out, size_t capacity) {
     return sources[index].saved;
 }
 
+bool agent_service_rotated(uint64_t index) {
+    return index < count && sources[index].rotated;
+}
+
 void agent_save_service(uint64_t index, const char *data, size_t length, uint64_t due,
                         bool observed, bool available) {
     if (index >= count || length > sizeof sources[index].cache) return;
@@ -255,10 +265,13 @@ void agent_save_service(uint64_t index, const char *data, size_t length, uint64_
     memcpy(s->cache, data, length);
     s->saved = length;
     s->observed = observed;
-    if (available && bindings[index].wildcard_known) {
-        s->listener_kind = bindings[index].wildcard ? LISTENER_WILDCARD : LISTENER_SPECIFIC;
-    } else if (!observed) {
+    if (available) s->rotated = false;
+    if (!observed) {
         s->listener_kind = LISTENER_UNKNOWN;
+    } else if (bindings[index].wildcard_known &&
+               (available || s->listener_kind == LISTENER_UNKNOWN)) {
+        if (bindings[index].wildcard) s->listener_kind = LISTENER_WILDCARD;
+        else if (bindings[index].specific) s->listener_kind = LISTENER_SPECIFIC;
     }
     if (s->due <= tick) s->due = due;
 }
