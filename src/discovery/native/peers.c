@@ -6,6 +6,7 @@
 #include <ifaddrs.h>
 #include <linux/inet_diag.h>
 #include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <linux/sock_diag.h>
 #include <net/if.h>
 #include <netinet/tcp.h>
@@ -101,15 +102,35 @@ static void interface_addresses(struct binding *bindings, size_t count) {
     freeifaddrs(list);
 }
 
-static void shared_listener(struct binding *bindings, size_t count, int family, unsigned port) {
+static void shared_listener(struct binding *bindings, size_t count, int family, unsigned port, bool dual_stack) {
     bool first = true;
     for (size_t i = 0; i < count; ++i) {
         struct binding *b = &bindings[i];
-        if (b->family == family && b->port == port && b->local) {
-            b->duplicate = !first;
+        if ((dual_stack || b->family == family) && b->port == port && b->local) {
+            if (!first) b->duplicate = true;
             first = false;
         }
     }
+}
+
+static bool ipv6_dual_stack(const struct nlmsghdr *msg) {
+    size_t offset = NLMSG_ALIGN(NLMSG_LENGTH(sizeof(struct inet_diag_msg)));
+    if (msg->nlmsg_len < offset) return false;
+    const unsigned char *cursor = (const unsigned char *)msg + offset;
+    size_t remaining = msg->nlmsg_len - offset;
+    while (remaining >= sizeof(struct rtattr)) {
+        struct rtattr attr;
+        memcpy(&attr, cursor, sizeof attr);
+        if (attr.rta_len < sizeof(struct rtattr) || attr.rta_len > remaining) break;
+        if (attr.rta_type == INET_DIAG_SKV6ONLY && attr.rta_len == RTA_LENGTH(1)) {
+            return cursor[RTA_LENGTH(0)] == 0;
+        }
+        size_t step = RTA_ALIGN(attr.rta_len);
+        if (step > remaining) break;
+        cursor += step;
+        remaining -= step;
+    }
+    return false;
 }
 
 static bool ip_address(const void *raw, int family, char *out) {
@@ -123,14 +144,17 @@ static bool ip_address(const void *raw, int family, char *out) {
     return inet_ntop(family, raw, out, INET6_ADDRSTRLEN) != NULL;
 }
 
-static void observe_socket(const struct inet_diag_msg *row, struct binding *bindings, size_t count) {
+static void observe_socket(const struct nlmsghdr *msg, const struct inet_diag_msg *row,
+                           struct binding *bindings, size_t count) {
     int family = row->idiag_family;
     if (family != AF_INET && family != AF_INET6) return;
     unsigned a = ntohs(row->id.idiag_sport), b = ntohs(row->id.idiag_dport);
     if (row->idiag_state == TCP_LISTEN) {
         const uint32_t zero[4] = {0};
         size_t bytes = family == AF_INET ? 4 : 16;
-        if (!memcmp(row->id.idiag_src, zero, bytes)) shared_listener(bindings, count, family, a);
+        if (!memcmp(row->id.idiag_src, zero, bytes)) {
+            shared_listener(bindings, count, family, a, family == AF_INET6 && ipv6_dual_stack(msg));
+        }
         return;
     }
     char local[INET6_ADDRSTRLEN], remote[INET6_ADDRSTRLEN];
@@ -191,7 +215,7 @@ static bool sockets(const struct inspection *scan, int family, uint32_t states, 
             if (known && (row->idiag_family != family || row->idiag_state != TCP_ESTABLISHED ||
                           memcmp(&row->id, &request.filter.id, sizeof row->id))) return false;
             size_t before = peer_count;
-            observe_socket(row, scan->bindings, scan->count);
+            observe_socket(msg, row, scan->bindings, scan->count);
             if (known) return peer_count == before + 1;
         }
         if (remaining) return false;
