@@ -405,6 +405,24 @@ class PendingChoices(HistoryCase):
         after = self.head_row(7000)
         self.assertEqual((after["model"], after["status"]), ("Atlas", "unresolved"))
 
+    def test_choice_saved_while_competing_survives_subsequent_reports(self) -> None:
+        links = (Link(NORTH, reciprocal=False), Link(NORTH, head=SOUTH, reciprocal=False))
+        for verb, expected_status in (("confirm", "confirmed"), ("dismiss", "dismissed")):
+            with self.subTest(verb=verb):
+                self.connect()
+                self.send_at(1000, *links, heads=(HEAD, SOUTH), order=(HEAD, NORTH, SOUTH))
+                before = self.head_row(1000)
+                self.assertEqual((before["status"], before["basis"], before["reviewable"]),
+                                 ("unresolved", "competing", True))
+                saved = self.decide(1000, verb)
+                self.assertEqual((saved["status"], saved["eligible"]), (expected_status, True))
+                self.send_at(1500, *links, heads=(HEAD, SOUTH), order=(OTHER,))
+                after_other = self.head_row(1500)
+                self.assertEqual((after_other["status"], after_other["eligible"]), (expected_status, True))
+                self.send_at(2000, *links, heads=(HEAD, SOUTH), order=(HEAD, NORTH, SOUTH))
+                after_refresh = self.head_row(2000)
+                self.assertEqual((after_refresh["status"], after_refresh["eligible"]), (expected_status, True))
+
 
 if __name__ == "__main__":
     print(f"{STORY} on linux/{native_arch()}")

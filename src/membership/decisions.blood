@@ -141,8 +141,8 @@ priv fn matching_choice(choice: MatchChoice, candidate: Candidate) -> bool {
 priv fn retain_choice(choice: MatchChoice, state: MembershipState, candidates: Vec<Candidate>, ms: u64) -> bool {
     for candidate in candidates {
         if candidate.row.id != choice.id { continue }
-        if candidate.identity != choice.identity || candidate.row.basis == "competing" { return false }
         if matching_choice(choice, candidate) { return true }
+        if candidate.identity != choice.identity || candidate.row.basis == "competing" { return false }
         for worker in candidate.row.workers {
             if !choice.workers.contains(worker) { return false }
         }
