@@ -1,5 +1,9 @@
 import json
+import os
+import subprocess
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from hub import native_arch
 from measurement import COMMAND, SECONDS, compare, empty_hub, trials
@@ -82,6 +86,56 @@ class Comparison(unittest.TestCase):
                 self.assertIn(reason, pairs[pair]["reasons"])
                 self.assertIsNone(pairs[pair]["generation_delta_tps"])
                 self.assertIsNone(pairs[pair]["first_token_delta_ms"])
+        self.assertNotIn("invalid_order", pairs["a"]["reasons"])
+        self.assertNotIn("non_alternating_order", group["reasons"])
+
+    def test_incomplete_middle_pair_preserves_alternation_and_avoids_spurious_order_reasons(self) -> None:
+        for drop_index, expected_missing in ((2, "missing_monitored"), (3, "missing_baseline")):
+            with self.subTest(drop_index=drop_index):
+                rows = [row for index, row in enumerate(self.rows) if index != drop_index]
+                group, = report([*rows, self.empty])["groups"]
+                pairs = {p["pair"]: p for p in group["pairs"]}
+                self.assertEqual(pairs["b"]["reasons"], [expected_missing])
+                self.assertNotIn("invalid_order", group["reasons"])
+                self.assertNotIn("non_alternating_order", group["reasons"])
+                self.assertEqual((group["status"], group["matched"]), ("inconclusive", 2))
+        non_alt = [row.copy() for index, row in enumerate(self.rows) if index != 2]
+        non_alt[2]["order"] = 1
+        group, = report([*non_alt, self.empty])["groups"]
+        pairs = {p["pair"]: p for p in group["pairs"]}
+        self.assertEqual(pairs["b"]["reasons"], ["missing_monitored"])
+        self.assertNotIn("invalid_order", group["reasons"])
+        self.assertIn("non_alternating_order", group["reasons"])
+
+    def test_failed_report_write_removes_partial_output_so_retry_succeeds(self) -> None:
+        source = json.dumps([*self.rows, self.empty])
+        user = ("--user", f"{os.getuid()}:{os.getgid()}") if hasattr(os, "getuid") else ()
+        root = Path(".artifacts").resolve()
+        root.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=root) as folder:
+            Path(folder, "trials.json").write_bytes(source.encode("utf-8"))
+            script = (
+                "dd if=/dev/zero of=/out/filler bs=1024 count=60 2>/dev/null; "
+                "cendele measure compare --input /data/trials.json --output /out/report.json; "
+                "rc1=$?; "
+                "if [ -e /out/report.json ]; then left=exists; else left=absent; fi; "
+                "rm -f /out/filler; "
+                "cendele measure compare --input /data/trials.json --output /out/report.json; "
+                "rc2=$?; "
+                "echo \"rc1=$rc1 left=$left rc2=$rc2\"; "
+                "if [ \"$rc2\" = 0 ]; then cat /out/report.json; fi"
+            )
+            result = subprocess.run(
+                ["docker", "run", "--rm", "--network", "none", *user,
+                 "-v", f"{folder}:/data:ro",
+                 "--mount", "type=tmpfs,destination=/out,tmpfs-size=65536",
+                 "--entrypoint", "sh", os.environ["CENDELE_MEASURE"], "-c", script],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+            status, _, payload = result.stdout.partition("\n")
+            self.assertEqual(status.strip(), "rc1=1 left=absent rc2=0")
+            group, = json.loads(payload)["groups"]
+            self.assertEqual((group["status"], group["matched"]), ("matched", 3))
 
     def test_unmatched_conditions_are_never_pooled_across_placements_or_scenarios(self) -> None:
         other_tabs = trials("spark", "steady-0")

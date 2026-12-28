@@ -117,3 +117,74 @@ test "an extra baseline cannot inflate the matched count" {
     assert report.groups[0].matched == 2
     assert report.groups[0].status == "inconclusive"
 }
+
+test "a missing half does not emit invalid_order or false non_alternating_order" {
+    let base = repeated_trials()
+    let drop_a_first: Vec<Trial> = [
+        base[1].clone(), base[2].clone(), base[3].clone(),
+        base[4].clone(), base[5].clone(), base[6].clone()
+    ]
+    let r1 = compare(drop_a_first)
+    assert r1.groups[0].pairs[0].reasons == ["missing_baseline"]
+    assert !r1.groups[0].reasons.contains("invalid_order")
+    assert !r1.groups[0].reasons.contains("non_alternating_order")
+    assert r1.groups[0].matched == 2
+
+    let drop_b_first: Vec<Trial> = [
+        base[0].clone(), base[1].clone(), base[3].clone(),
+        base[4].clone(), base[5].clone(), base[6].clone()
+    ]
+    let r2 = compare(drop_b_first)
+    assert r2.groups[0].pairs[1].reasons == ["missing_monitored"]
+    assert !r2.groups[0].reasons.contains("invalid_order")
+    assert !r2.groups[0].reasons.contains("non_alternating_order")
+    assert r2.groups[0].matched == 2
+
+    let drop_b_second: Vec<Trial> = [
+        base[0].clone(), base[1].clone(), base[2].clone(),
+        base[4].clone(), base[5].clone(), base[6].clone()
+    ]
+    let r3 = compare(drop_b_second)
+    assert r3.groups[0].pairs[1].reasons == ["missing_baseline"]
+    assert !r3.groups[0].reasons.contains("invalid_order")
+    assert !r3.groups[0].reasons.contains("non_alternating_order")
+    assert r3.groups[0].matched == 2
+
+    let non_alt_baseline: Vec<Trial> = [
+        base[0].clone(), base[1].clone(), inference_trial("b", 1, false),
+        inference_trial("c", 1, true), inference_trial("c", 2, false), base[6].clone()
+    ]
+    let r4 = compare(non_alt_baseline)
+    assert r4.groups[0].pairs[1].reasons == ["missing_monitored"]
+    assert !r4.groups[0].reasons.contains("invalid_order")
+    assert r4.groups[0].reasons.contains("non_alternating_order")
+
+    let non_alt_monitored: Vec<Trial> = [
+        base[0].clone(), base[1].clone(), inference_trial("b", 2, true),
+        inference_trial("c", 1, true), inference_trial("c", 2, false), base[6].clone()
+    ]
+    let r5 = compare(non_alt_monitored)
+    assert r5.groups[0].pairs[1].reasons == ["missing_baseline"]
+    assert !r5.groups[0].reasons.contains("invalid_order")
+    assert r5.groups[0].reasons.contains("non_alternating_order")
+
+    let duplicate_middle: Vec<Trial> = [
+        base[0].clone(), base[1].clone(), inference_trial("b", 1, false), inference_trial("b", 2, false),
+        base[4].clone(), base[5].clone(), base[6].clone()
+    ]
+    let r6 = compare(duplicate_middle)
+    assert r6.groups[0].pairs[1].reasons.contains("duplicate_half")
+    assert !r6.groups[0].reasons.contains("non_alternating_order")
+
+    let swapped_middle: Vec<Trial> = [
+        base[0].clone(), base[1].clone(), inference_trial("b", 2, false), inference_trial("b", 1, true),
+        base[4].clone(), base[5].clone(), base[6].clone()
+    ]
+    let r7 = compare(swapped_middle)
+    assert r7.groups[0].pairs[1].reasons.contains("invalid_order")
+    assert !r7.groups[0].reasons.contains("non_alternating_order")
+
+    let bad_single: Vec<Trial> = [inference_trial("a", 3, false), base[6].clone()]
+    let r8 = compare(bad_single)
+    assert r8.groups[0].pairs[0].reasons.contains("invalid_order")
+}

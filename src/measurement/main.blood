@@ -45,9 +45,15 @@ priv fn write_report(path: str, report: str) needs { std.sys.Fs } fails { std.sy
     let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
     std.sys.Fs.write_all(file, report) catch {
         error => {
-            std.sys.Fs.close(move file)?
+            std.sys.Fs.close(move file) catch { _ => {} }
+            std.sys.Fs.remove_os(std.path.OsPath.from_str(path)) catch { _ => {} }
             fail error
         }
     }
-    std.sys.Fs.close(move file)?
+    std.sys.Fs.close(move file) catch {
+        error => {
+            std.sys.Fs.remove_os(std.path.OsPath.from_str(path)) catch { _ => {} }
+            fail error
+        }
+    }
 }
