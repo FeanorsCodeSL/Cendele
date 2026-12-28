@@ -1,5 +1,6 @@
 import json
 import re
+import time
 import unittest
 
 from agents import report
@@ -257,13 +258,17 @@ class OverviewEdgeStates(HistoryCase):
                                "Waiting for detail snapshot")
                 markers = self.browser.script("""
                     window.cendele.history.select(50)
+                    const card = document.querySelector('.spark-card[data-agent="' + arguments[0] + '"]')
                     return {
                         monitor: document.querySelector('#monitor .plot-window svg .marker').getAttribute('d'),
-                        memory: document.querySelector('.memory-history svg .marker').getAttribute('d'),
-                        line: document.querySelector('.spark-card[data-agent="' + arguments[0] + '"] .history-line').getAttribute('d'),
+                        gpu: card.querySelector('.gpu-trend .marker')?.getAttribute('d') ?? null,
+                        memory: card.querySelector('.memory-history svg .marker').getAttribute('d'),
+                        line: card.querySelector('.history-line').getAttribute('d'),
                     }
                 """, self.online.credential.id)
                 self.assertEqual(markers["monitor"], "M450 0V160")
+                if path == "/":
+                    self.assertEqual(markers["gpu"], "M450 0V160")
                 self.assertEqual(markers["memory"], "M849 0V96")
                 self.assertIn("M849 ", markers["line"])
                 if path == "/":
@@ -296,16 +301,26 @@ class OverviewEdgeStates(HistoryCase):
 
         for path in ("/", "/sparks/" + self.online.credential.id):
             with self.subTest(initial_disconnect=path):
+                self.browser.command("/goog/cdp/execute", {"cmd": "Page.enable", "params": {}})
+                hook = self.browser.command("/goog/cdp/execute", {
+                    "cmd": "Page.addScriptToEvaluateOnNewDocument",
+                    "params": {"source": (
+                        "window.__disconnectedEvents = 0; "
+                        "document.addEventListener('cendele:disconnected', () => { window.__disconnectedEvents += 1 })"
+                    )},
+                })["identifier"]
                 connection(self.browser, True)
                 try:
                     self.browser.visit(path)
                     wait_until(lambda: self.browser.script(
                         "return document.documentElement.dataset.connection === 'disconnected'"
                     ), "Waiting for initial disconnect")
+                    time.sleep(1.5)
                     state = self.browser.script("""
                         const time = document.getElementById('view-time')
                         const range = document.getElementById('timeline')
                         return {
+                            events: window.__disconnectedEvents,
                             time: time.textContent,
                             live: time.dataset.live,
                             valuetext: range.getAttribute('aria-valuetext'),
@@ -317,6 +332,7 @@ class OverviewEdgeStates(HistoryCase):
                             statuses: [...document.querySelectorAll('.history-status')].map(el => [el.textContent, el.dataset.warning]),
                         }
                     """)
+                    self.assertEqual(state["events"], 1)
                     self.assertEqual(state["time"], "Hub disconnected")
                     self.assertEqual(state["live"], "false")
                     self.assertEqual(state["valuetext"], "Hub disconnected")
@@ -327,9 +343,25 @@ class OverviewEdgeStates(HistoryCase):
                     self.assertTrue(state["statuses"] and all(row == ["Hub disconnected", "true"] for row in state["statuses"]))
                 finally:
                     connection(self.browser, False)
+                    self.browser.command("/goog/cdp/execute", {
+                        "cmd": "Page.removeScriptToEvaluateOnNewDocument",
+                        "params": {"identifier": hook},
+                    })
                 wait_until(lambda: self.browser.script(
                     "return document.documentElement.dataset.connection === 'connected' && document.getElementById('view-time').textContent.startsWith('Live')"
                 ), "Waiting for recovery from initial disconnect")
+                connection(self.browser, True)
+                try:
+                    wait_until(lambda: self.browser.script(
+                        "return document.documentElement.dataset.connection === 'disconnected'"
+                    ), "Waiting for subsequent disconnect")
+                    time.sleep(1.5)
+                    self.assertEqual(self.browser.script("return window.__disconnectedEvents"), 2)
+                finally:
+                    connection(self.browser, False)
+                wait_until(lambda: self.browser.script(
+                    "return document.documentElement.dataset.connection === 'connected'"
+                ), "Waiting for recovery from subsequent disconnect")
 
 
 if __name__ == "__main__":
