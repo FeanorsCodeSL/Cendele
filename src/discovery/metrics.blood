@@ -104,7 +104,7 @@ priv fn record_series(mut series: Series, metric: str, labels: SeriesLabels, val
             series.value.waiting = .Some(count)
         },
         "vllm:time_to_first_token_seconds_count" => {
-            if series.value.first_count is .Some(old) && old != count { series.bad_buckets = true }
+            if series.value.first_count is .Some(old) && old != count { series.conflict = true }
             series.value.first_count = .Some(count)
         },
         _ => if !accept_bucket(mut series, labels.upper, count) { series.bad_buckets = true }

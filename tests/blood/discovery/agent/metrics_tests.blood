@@ -6,6 +6,7 @@ vllm:generation_tokens_total{model_name="team/Model",engine="0"} 1234.0
 vllm:num_requests_waiting{engine="0"} 0
 vllm:kv_cache_usage_perc{engine="0"} 0.125
 vllm:time_to_first_token_seconds_count{engine="0"} 23
+vllm:time_to_first_token_seconds_count{engine="0"} 23
 vllm:time_to_first_token_seconds_bucket{le="+Inf",engine="0"} 23
 vllm:time_to_first_token_seconds_bucket{le="0.5",engine="0"} 20
 vllm:time_to_first_token_seconds_bucket{le="0.01",engine="0"} 0
@@ -37,6 +38,8 @@ test "malformed and unsupported series cannot introduce a service" {
         "vllm:generation_tokens_total NaN",
         "vllm:kv_cache_usage_perc 1.5",
         "vllm:generation_tokens_total 10\nvllm:generation_tokens_total 11",
+        "vllm:time_to_first_token_seconds_count 10\nvllm:time_to_first_token_seconds_count 11",
+        "vllm:generation_tokens_total 42\nvllm:time_to_first_token_seconds_count 10\nvllm:time_to_first_token_seconds_count 25",
         r#"vllm:num_requests_waiting{engine="sk-private"} 0"#,
         r#"vllm:generation_tokens_total{engine="0",engine="1"} 5"#,
         r#"vllm:generation_tokens_total{model_name="unclosed} 5"#,
@@ -56,4 +59,17 @@ vllm:time_to_first_token_seconds_bucket{le="+Inf"} 23
     assert result.engines[0].scope == "service"
     assert result.engines[0].tokens == .Some(25)
     assert result.engines[0].buckets.is_empty()
+}
+
+test "conflicting first-token counts drop only the conflicted engine" {
+    let result = parse_metrics(r#"vllm:generation_tokens_total{engine="0"} 42
+vllm:time_to_first_token_seconds_count{engine="0"} 10
+vllm:time_to_first_token_seconds_count{engine="0"} 25
+vllm:generation_tokens_total{engine="1"} 66
+vllm:time_to_first_token_seconds_count{engine="1"} 12
+"#)
+    assert result.engines.len() == 1
+    assert result.engines[0].scope == "1"
+    assert result.engines[0].tokens == .Some(66)
+    assert result.engines[0].first_count == .Some(12)
 }
