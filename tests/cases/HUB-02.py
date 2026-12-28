@@ -1,4 +1,5 @@
 import ssl
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -155,6 +156,48 @@ class HubTrust(unittest.TestCase):
                 lock.release()
                 hub.wait_ready()
             Client(hub).sign_in()
+
+    def test_busy_budget_recovers_under_steady_traffic_after_exhaustion(self) -> None:
+        with installation(native_arch()) as hub:
+            hub.init()
+            hub.start()
+            signed_in = Client(hub)
+            signed_in.sign_in()
+            visitor = Client(hub)
+            csrf = visitor.request("/login").expect(200).csrf()
+            with hold_database_lock(hub, "IMMEDIATE") as lock:
+                visitor.request("/login", {"csrf": csrf, "password": hub.password}).expect(503)
+                lock.release()
+            stop_traffic = threading.Event()
+            traffic_errors: list[Exception] = []
+
+            def steady_traffic() -> None:
+                reader = Client(hub)
+                while not stop_traffic.is_set():
+                    try:
+                        reader.request("/assets/base.css").expect(200)
+                    except Exception as exc:
+                        traffic_errors.append(exc)
+                        return
+                    stop_traffic.wait(0.03)
+
+            driver = threading.Thread(target=steady_traffic, daemon=True)
+            driver.start()
+            try:
+                time.sleep(2.0)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    with hold_database_lock(hub, "EXCLUSIVE") as lock:
+                        stop_traffic.set()
+                        driver.join(timeout=5)
+                        self.assertEqual(traffic_errors, [])
+                        pending = pool.submit(signed_in.request, "/api/v1/snapshot")
+                        time.sleep(0.3)
+                        self.assertFalse(pending.done())
+                        lock.release()
+                        pending.result().expect(200)
+            finally:
+                stop_traffic.set()
+                driver.join(timeout=5)
 
 
 if __name__ == "__main__":

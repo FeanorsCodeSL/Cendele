@@ -128,7 +128,8 @@ static sqlite3_stmt *prepare(const char *sql) {
 }
 
 static uint64_t busy_budget_ms = HUB_DB_BUSY_TIMEOUT_MS;
-static uint64_t busy_cooldown_until;
+static uint64_t last_busy_ms;
+static bool busy_seen;
 static bool busy_exhausted;
 
 static bool monotonic_ms(uint64_t *out) {
@@ -139,12 +140,7 @@ static bool monotonic_ms(uint64_t *out) {
 }
 
 void hub_database_idle(uint64_t idle_ms) {
-    if (idle_ms < HUB_DB_BUSY_IDLE_MS) return;
-    if (busy_exhausted) {
-        uint64_t now;
-        if (!monotonic_ms(&now) || now < busy_cooldown_until) return;
-        busy_exhausted = false;
-    }
+    if (idle_ms < HUB_DB_BUSY_IDLE_MS || busy_exhausted) return;
     busy_budget_ms = HUB_DB_BUSY_TIMEOUT_MS;
 }
 
@@ -153,11 +149,15 @@ static int hub_busy_wait(void *unused, int prior_calls) {
     (void)unused;
     uint64_t now;
     if (!monotonic_ms(&now)) return 0;
+    if (prior_calls == 0 && busy_seen && now >= last_busy_ms &&
+        now - last_busy_ms >= HUB_DB_BUSY_TIMEOUT_MS) {
+        busy_budget_ms = HUB_DB_BUSY_TIMEOUT_MS;
+        busy_exhausted = false;
+    }
     if (busy_budget_ms == 0) {
-        if (!busy_exhausted) {
-            busy_exhausted = true;
-            busy_cooldown_until = now + HUB_DB_BUSY_TIMEOUT_MS;
-        }
+        busy_seen = true;
+        busy_exhausted = true;
+        last_busy_ms = now;
         return 0;
     }
     size_t index = prior_calls < 0 ? 0 : (size_t)prior_calls;
@@ -172,10 +172,11 @@ static int hub_busy_wait(void *unused, int prior_calls) {
     if (spent >= busy_budget_ms) {
         busy_budget_ms = 0;
         busy_exhausted = true;
-        busy_cooldown_until = (measured ? after : now + step) + HUB_DB_BUSY_TIMEOUT_MS;
     } else {
         busy_budget_ms -= spent;
     }
+    busy_seen = true;
+    last_busy_ms = measured ? after : now + step;
     return 1;
 }
 
