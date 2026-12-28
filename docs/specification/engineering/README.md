@@ -12,7 +12,7 @@ The repository's conventions, workspace and Docker ignore configuration (`worksp
 | Your change | Rules to read | Done when |
 |---|---|---|
 | Any change | [Documentation governance](../../DOCUMENTATION_GOVERNANCE.md) | The documents the [review triggers](../../DOCUMENTATION_GOVERNANCE.md#review-triggers) name are updated and the [Gate 1 commands](../../agents/verify.md#gate-1-deterministic-checks-reference) exit `0` |
-| Engineering work | [Shared engineering rules](../references.md) | The applicable handbook checks pass |
+| Engineering work | [Conventions](#conventions) and [References](../references.md) | Build staging and affected [Gate 1 commands](../../agents/verify.md#gate-1-deterministic-checks-reference) exit `0` |
 | Measurement or benchmark change | [Trial protocol](../../../tests/hardware/protocol.md) and [comparison](../measurement/comparison.md) | Recompute known pairs, denominators, target boundaries and missing-data outcomes through the release CLI. Identify hardware evidence separately. |
 
 ## Conventions

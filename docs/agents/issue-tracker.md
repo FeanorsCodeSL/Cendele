@@ -1,17 +1,15 @@
 # Issue tracker
 
-Where work is tracked, where plans live and where proof is posted. The workflow skills read this page before they create, claim or close work.
+Where work is tracked, where local plans live, and what pull requests include. The workflow skills read this page before starting or closing work.
 
 ## Tracker
 
-Use FeanorsCodeSL GitHub Project #2 (Fëanor’s Code, Pattern A). Epics belong to FeanorsCodeSL/company. Executable sub-issues and bugs belong to the Cendelë project repository. Resolve its slug from the Git remote and confirm the Product field before any board operation. With no remote, work stays local. Use native sub-issue and blockedBy links.
-
-Use Inbox for triage, Next for approved work, Doing for an active claim, Waiting on someone for input or merge, and Done for closed delivery. Use the workspace board helper's claim command on an open, unblocked ticket before starting delivery. Record the worktree and session. A conflicting claim stops that claim attempt.
+Active plans and implementation tickets live locally under `plans/<slug>/` during execution and are removed at close-out once project documentation is updated. Public bug reports and feature proposals live in this repository's GitHub Issues. Do not create or mutate GitHub issues, pull requests, or project boards without explicit user authorization.
 
 ## Plans
 
-Keep each investigation in `plans/<slug>/investigation.md` and the approved destination in `plans/<slug>/spec.md`. Link the Epic to the specification.
+Keep each active investigation in `plans/<slug>/investigation.md`, the design specification in `plans/<slug>/spec.md`, and local task tickets under `plans/<slug>/issues/`. Delete `plans/<slug>/` at close-out after updating the affected project documentation and verifying `python scripts/docs/check_knowledge_base.py`.
 
-## Proof Bundles and pull requests
+## Pull requests
 
-Post the Glass-Box Proof Bundle to each delivered ticket and the draft delivery PR. Include one `Closes #<ticket>` line per delivered ticket and `Closes FeanorsCodeSL/company#<epic>` for a completed parent. Investigation-only PRs leave their issues open. After an authorized merge, verify closure and Done for each delivered item.
+Summarize what changed, how Gate 1 and applicable Gate 2 checks were verified, and the independent Gate 3 review result. Include one `Fixes #<issue>` line per resolved GitHub issue. Investigation-only work leaves issues open.

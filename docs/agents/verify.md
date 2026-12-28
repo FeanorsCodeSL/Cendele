@@ -25,7 +25,7 @@ Use Git, Python 3.11+, Docker with Linux containers, the Compose plugin and buil
 
 ## Human-gated full sweeps
 
-Changes to live machines and full Tengwar cluster sweeps require direct user authorization. A local architecture check verifies an image and a process, without establishing hardware compatibility.
+Changes to live machines and full physical cluster sweeps require direct user authorization. A local architecture check verifies an image and a process, without establishing hardware compatibility.
 
 ## Manual release and physical-host checks
 
