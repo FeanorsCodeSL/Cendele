@@ -127,6 +127,10 @@ static sqlite3_stmt *prepare(const char *sql) {
     return statement;
 }
 
+static uint64_t busy_budget_ms = HUB_DB_BUSY_TIMEOUT_MS;
+static uint64_t busy_cooldown_until;
+static bool busy_exhausted;
+
 static bool monotonic_ms(uint64_t *out) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return false;
@@ -134,38 +138,44 @@ static bool monotonic_ms(uint64_t *out) {
     return true;
 }
 
+void hub_database_idle(uint64_t idle_ms) {
+    if (idle_ms < HUB_DB_BUSY_IDLE_MS) return;
+    if (busy_exhausted) {
+        uint64_t now;
+        if (!monotonic_ms(&now) || now < busy_cooldown_until) return;
+        busy_exhausted = false;
+    }
+    busy_budget_ms = HUB_DB_BUSY_TIMEOUT_MS;
+}
+
 static int hub_busy_wait(void *unused, int prior_calls) {
     static const uint32_t delays[] = {1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100};
-    static uint64_t budget_ms = HUB_DB_BUSY_TIMEOUT_MS;
-    static uint64_t last_busy_ms;
-    static bool initialized;
     (void)unused;
     uint64_t now;
     if (!monotonic_ms(&now)) return 0;
-    if (!initialized) {
-        last_busy_ms = now;
-        initialized = true;
-    } else if (prior_calls == 0 && now > last_busy_ms) {
-        uint64_t refill = (now - last_busy_ms) / HUB_DB_BUSY_REFILL_DIVISOR;
-        budget_ms = refill >= HUB_DB_BUSY_TIMEOUT_MS - budget_ms
-            ? HUB_DB_BUSY_TIMEOUT_MS
-            : budget_ms + refill;
-    }
-    if (budget_ms == 0) {
-        last_busy_ms = now;
+    if (busy_budget_ms == 0) {
+        if (!busy_exhausted) {
+            busy_exhausted = true;
+            busy_cooldown_until = now + HUB_DB_BUSY_TIMEOUT_MS;
+        }
         return 0;
     }
     size_t index = prior_calls < 0 ? 0 : (size_t)prior_calls;
     if (index >= sizeof delays / sizeof delays[0]) index = sizeof delays / sizeof delays[0] - 1;
     uint64_t step = delays[index];
-    if (step > budget_ms) step = budget_ms;
+    if (step > busy_budget_ms) step = busy_budget_ms;
     struct timespec pause = { .tv_sec = (time_t)(step / 1000), .tv_nsec = (long)((step % 1000) * 1000000ULL) };
     nanosleep(&pause, NULL);
     uint64_t after = 0;
     bool measured = monotonic_ms(&after) && after > now;
     uint64_t spent = measured ? after - now : step;
-    budget_ms = spent >= budget_ms ? 0 : budget_ms - spent;
-    last_busy_ms = measured ? after : now + step;
+    if (spent >= busy_budget_ms) {
+        busy_budget_ms = 0;
+        busy_exhausted = true;
+        busy_cooldown_until = (measured ? after : now + step) + HUB_DB_BUSY_TIMEOUT_MS;
+    } else {
+        busy_budget_ms -= spent;
+    }
     return 1;
 }
 

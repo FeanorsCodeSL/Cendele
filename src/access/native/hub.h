@@ -11,7 +11,7 @@
 #define ACTIVE_CERT "/data/active.pem"
 #define HUB_DB "/data/hub.db"
 #define HUB_DB_BUSY_TIMEOUT_MS 1500
-#define HUB_DB_BUSY_REFILL_DIVISOR 4
+#define HUB_DB_BUSY_IDLE_MS 100
 #define TOKEN_LENGTH 64
 #define HOST_LENGTH 253
 #define PASSWORD_LIMIT 256
@@ -30,6 +30,7 @@ extern HubIdentity identity;
 int64_t hub_now(void);
 bool secure_file(const char *path);
 bool hub_open_database(struct sqlite3 **out, int flags);
+void hub_database_idle(uint64_t idle_ms);
 bool create_issuer(void);
 bool load_trust(void);
 bool hub_renew(void);

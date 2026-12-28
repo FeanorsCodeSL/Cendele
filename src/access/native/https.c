@@ -9,6 +9,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static const size_t snapshot_budget = 16 * 1024 * 1024;
@@ -97,7 +98,15 @@ bool hub_start(void) {
 }
 
 int32_t hub_next(void) {
-    if (request || event_base_dispatch(loop) != 0) return 0;
+    if (request) return 0;
+    struct timespec before, after;
+    bool timed = clock_gettime(CLOCK_MONOTONIC, &before) == 0;
+    if (event_base_dispatch(loop) != 0) return 0;
+    if (timed && clock_gettime(CLOCK_MONOTONIC, &after) == 0) {
+        uint64_t start = (uint64_t)before.tv_sec * 1000ULL + (uint64_t)before.tv_nsec / 1000000ULL;
+        uint64_t finish = (uint64_t)after.tv_sec * 1000ULL + (uint64_t)after.tv_nsec / 1000000ULL;
+        if (finish > start) hub_database_idle(finish - start);
+    }
     return request ? 1 : 2;
 }
 
