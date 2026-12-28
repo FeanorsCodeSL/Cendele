@@ -106,15 +106,18 @@ class Performance(HistoryCase):
             engine(100, "0", waiting=3), engine(100, "1", waiting=0), engine(100, "2", waiting=0),
         )])
         self.observe(2, 1000, services=[service(
-            {"scope": "0"}, engine(100, "1", waiting=0), engine(100, "2", waiting=0),
+            engine(100, "1", waiting=0), engine(100, "2", waiting=0), {"scope": "0"},
         )])
         view = self.viewer.snapshot(self.start + 1000)
         row = self.reading(1000)[ADDRESS]
         self.assertTrue(row["partial"])
         self.assertEqual((row["tokens_per_second"], row["waiting"]), (0, 0))
+        self.assertEqual(row["engines"][0]["scope"], "1")
+        self.assertEqual(row["engines"][0]["cache_pct"], 37.5)
         by_scope = {entry["scope"]: entry for entry in row["engines"]}
         self.assertIsNone(by_scope["0"]["tokens_per_second"])
         self.assertIsNone(by_scope["0"]["waiting"])
+        self.assertIsNone(by_scope["0"]["cache_pct"])
         self.assertIsNone(by_scope["0"]["first_count"])
         self.assertEqual((by_scope["1"]["tokens_per_second"], by_scope["1"]["waiting"]), (0, 0))
         self.assertEqual((by_scope["2"]["tokens_per_second"], by_scope["2"]["waiting"]), (0, 0))

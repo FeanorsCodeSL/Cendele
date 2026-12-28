@@ -157,17 +157,10 @@ priv fn parse_metrics(body: str) -> ServiceMetrics {
         }
         record_series(mut series[index], metric, label, value)
     }
-    let valid = false
-    for item in series {
-        if item.conflict { continue }
-        let engine = item.value
-        if engine.tokens.is_some() || engine.waiting.is_some() ||
-           engine.cache.is_some() || engine.first_count.is_some() { valid = true }
-    }
-    if !valid { return result }
+    let conflicted = Vec.new<str>()
     for item in move series {
         if item.conflict {
-            result.engines.push(Engine { scope: item.value.scope })
+            conflicted.push(item.value.scope)
             continue
         }
         let engine = item.value
@@ -175,6 +168,10 @@ priv fn parse_metrics(body: str) -> ServiceMetrics {
         if engine.tokens.is_none() && engine.waiting.is_none() &&
            engine.cache.is_none() && engine.first_count.is_none() { continue }
         result.engines.push(engine)
+    }
+    if result.engines.is_empty() { return result }
+    for scope in move conflicted {
+        result.engines.push(Engine { scope })
     }
     result
 }
