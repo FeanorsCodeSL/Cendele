@@ -89,6 +89,30 @@ class RollingWindow(HistoryCase):
                 for point in replaced["points"] if point["slot"] >= first["now"] + 4]
         self.assertEqual(tail, [(4, 4), (5, 5)])
 
+        peer = self.register("Revision peer")
+        peer_session = peer.session(self.hub)
+        service = {"endpoint": "127.0.0.1:8000", "generation": "1" * 64, "names": ["Atlas"], "engines": [], "available": True}
+        head_ip = "10.2.99.1"
+        peer_ip = "10.2.99.2"
+        head_peer = {"local_ip": head_ip, "local_port": 29501, "remote_ip": peer_ip, "remote_port": 50010, "worker": False}
+        worker_peer = {"local_ip": peer_ip, "local_port": 50010, "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+        for seq, tick, offset, services, peers in (
+            (6, 30, 6750, [service], [head_peer]),
+            (7, 31, 6880, [service], [head_peer]),
+            (8, 40, 6920, [], []),
+        ):
+            sample = report(restarted, seq, tick=tick, services=services, peers=peers)
+            sample["addresses"] = [head_ip]
+            self.sender.send(self.start + offset, self.agent, sample)
+        worker_sample = report(peer_session, 1, tick=1, services=[], peers=[worker_peer])
+        worker_sample["addresses"] = [peer_ip]
+        self.sender.send(self.start + 7000, peer, worker_sample)
+        revised = self.at(7000)
+        slot7, = [point for point in revised["points"] if point["slot"] == first["now"] + 7]
+        self.assertEqual(len(slot7["membership"]), 1)
+        self.assertEqual(slot7["membership"][0]["workers"], [peer.id])
+        self.assertEqual(revised["latest"]["sequence"], 8)
+
     def test_rolling_window_is_shared_bounded_and_volatile(self) -> None:
         self.register("Awaiting")
         before = self.hub.shell("sha256sum /data/*")

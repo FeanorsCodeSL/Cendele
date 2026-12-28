@@ -347,6 +347,154 @@ class PendingMembership(HistoryCase):
                 self.assertEqual((row["head"], row["model"], row["status"], row["workers"], row["eligible"]),
                                  (head.id, "Atlas", "unresolved", [worker.id], False))
                 self.assertEqual(worker_slot1["membership"], [row])
+                self.assertEqual(head_node["latest"]["sequence"], 3)
+
+    def test_late_report_for_preceding_slot_does_not_mix_later_worker_state(self) -> None:
+        head = self.register("Late head")
+        head_session = head.session(self.hub)
+        worker = self.register("Late worker")
+        worker_session = worker.session(self.hub)
+        bystander = self.register("Late bystander")
+        bystander_session = bystander.session(self.hub)
+        initial = self.viewer.snapshot(0)
+        base = (initial["now"] + 1000) * 1000
+        slot1 = base // 1000 + 1
+        service = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Atlas"], "engines": [], "available": True}
+        head_ip = "10.1.130.1"
+        worker_ip = "10.1.130.2"
+        head_peer = {"local_ip": head_ip, "local_port": 29501,
+                     "remote_ip": worker_ip, "remote_port": 50010, "worker": False}
+        worker_peer = {"local_ip": worker_ip, "local_port": 50010,
+                       "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+        self.sender.send(base + 500, bystander, report(bystander_session, 1, tick=1))
+        for seq, tick, offset in ((1, 1, 750), (2, 2, 880), (3, 5, 920)):
+            sample = report(head_session, seq, tick=tick, services=[service], peers=[head_peer])
+            sample["addresses"] = [head_ip]
+            self.sender.send(base + offset, head, sample)
+        worker_slot1 = report(worker_session, 1, tick=1, services=[], peers=[worker_peer])
+        worker_slot1["addresses"] = [worker_ip]
+        self.sender.send(base + 1000, worker, worker_slot1)
+        worker_slot2 = report(worker_session, 2, tick=2, services=[], peers=[])
+        worker_slot2["addresses"] = [worker_ip]
+        self.sender.send(base + 2000, worker, worker_slot2)
+        self.sender.send(base + 2100, bystander, report(bystander_session, 2, tick=2))
+        view = self.viewer.snapshot(base + 2100)
+        head_node, = [row for row in view["agents"] if row["id"] == head.id]
+        worker_node, = [row for row in view["agents"] if row["id"] == worker.id]
+        head_point, = [point for point in head_node["points"] if point["slot"] == slot1]
+        worker_point, = [point for point in worker_node["points"] if point["slot"] == slot1]
+        self.assertEqual(head_point["membership"], worker_point["membership"])
+        self.assertEqual(len(head_point["membership"]), 1)
+        row = head_point["membership"][0]
+        self.assertEqual((row["status"], row["workers"], row["eligible"]), ("unresolved", [worker.id], False))
+        live_row, = [item for item in view["membership"] if item["head"] == head.id]
+        self.assertEqual((live_row["status"], live_row["workers"], live_row["eligible"]), ("independent", [], True))
+
+    def test_confirmation_after_slot_does_not_retroactively_change_earlier_slot(self) -> None:
+        head = self.register("Confirm head")
+        head_session = head.session(self.hub)
+        worker = self.register("Confirm worker")
+        worker_session = worker.session(self.hub)
+        bystander = self.register("Confirm bystander")
+        bystander_session = bystander.session(self.hub)
+        initial = self.viewer.snapshot(0)
+        base = (initial["now"] + 1000) * 1000
+        slot1 = base // 1000 + 1
+        service = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Atlas"], "engines": [], "available": True}
+        head_ip = "10.1.131.1"
+        worker_ip = "10.1.131.2"
+        head_peer = {"local_ip": head_ip, "local_port": 29501,
+                     "remote_ip": worker_ip, "remote_port": 50010, "worker": False}
+        worker_peer = {"local_ip": worker_ip, "local_port": 50010,
+                       "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+        self.sender.send(base + 500, bystander, report(bystander_session, 1, tick=1))
+        for seq, tick, offset in ((1, 1, 750), (2, 2, 880), (3, 5, 920)):
+            sample = report(head_session, seq, tick=tick, services=[service], peers=[head_peer])
+            sample["addresses"] = [head_ip]
+            self.sender.send(base + offset, head, sample)
+        worker_slot1 = report(worker_session, 1, tick=1, services=[], peers=[worker_peer])
+        worker_slot1["addresses"] = [worker_ip]
+        self.sender.send(base + 1000, worker, worker_slot1)
+        at_slot2 = self.viewer.snapshot(base + 2000)
+        proposal, = [item for item in at_slot2["membership"] if item["head"] == head.id]
+        self.assertEqual((proposal["status"], proposal["eligible"]), ("unresolved", False))
+        csrf = self.admin.request("/matches").expect(200).csrf()
+        reply = self.admin.request(
+            f"/api/v1/matches/{proposal['id']}/confirm",
+            {"csrf": csrf, "revision": proposal["revision"]},
+        ).expect(200)
+        confirmed = json.loads(reply.text)
+        self.assertEqual((confirmed["status"], confirmed["eligible"]), ("confirmed", True))
+        self.sender.send(base + 2100, bystander, report(bystander_session, 2, tick=2))
+        view = self.viewer.snapshot(base + 2100)
+        live_row, = [item for item in view["membership"] if item["head"] == head.id]
+        self.assertEqual((live_row["status"], live_row["eligible"]), ("confirmed", True))
+        head_node, = [row for row in view["agents"] if row["id"] == head.id]
+        worker_node, = [row for row in view["agents"] if row["id"] == worker.id]
+        head_point, = [point for point in head_node["points"] if point["slot"] == slot1]
+        worker_point, = [point for point in worker_node["points"] if point["slot"] == slot1]
+        self.assertEqual(head_point["membership"], worker_point["membership"])
+        self.assertEqual(len(head_point["membership"]), 1)
+        row = head_point["membership"][0]
+        self.assertEqual((row["status"], row["workers"], row["eligible"]), ("unresolved", [worker.id], False))
+        self.assertEqual(head_node["latest"]["sequence"], 3)
+
+    def test_revocation_after_slot_does_not_retroactively_unconfirm_earlier_slot(self) -> None:
+        head = self.register("Revoke head")
+        head_session = head.session(self.hub)
+        rival = self.register("Revoke rival")
+        rival_session = rival.session(self.hub)
+        worker = self.register("Revoke worker")
+        worker_session = worker.session(self.hub)
+        bystander = self.register("Revoke bystander")
+        bystander_session = bystander.session(self.hub)
+        initial = self.viewer.snapshot(0)
+        base = (initial["now"] + 1000) * 1000
+        slot1 = base // 1000 + 1
+        service = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Atlas"], "engines": [], "available": True}
+        head_ip = "10.1.132.1"
+        worker_ip = "10.1.132.2"
+        rival_ip = "10.1.132.3"
+        head_peer = {"local_ip": head_ip, "local_port": 29501,
+                     "remote_ip": worker_ip, "remote_port": 50010, "worker": False}
+        worker_peer = {"local_ip": worker_ip, "local_port": 50010,
+                       "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+        rival_peer = {"local_ip": worker_ip, "local_port": 50020,
+                      "remote_ip": rival_ip, "remote_port": 29501, "worker": True}
+        self.sender.send(base + 500, bystander, report(bystander_session, 1, tick=1))
+        for seq, tick, offset in ((1, 1, 500), (2, 2, 1000)):
+            hs = report(head_session, seq, tick=tick, services=[service], peers=[head_peer])
+            hs["addresses"] = [head_ip]
+            ws = report(worker_session, seq, tick=tick, services=[], peers=[worker_peer])
+            ws["addresses"] = [worker_ip]
+            self.sender.send(base + offset, head, hs)
+            self.sender.send(base + offset, worker, ws)
+            if seq == 1:
+                at_slot0 = self.viewer.snapshot(base + 500)
+                proposal, = [item for item in at_slot0["membership"] if item["head"] == head.id]
+                csrf = self.admin.request("/matches").expect(200).csrf()
+                self.admin.request(
+                    f"/api/v1/matches/{proposal['id']}/confirm",
+                    {"csrf": csrf, "revision": proposal["revision"]},
+                ).expect(200)
+        rival_sample = report(rival_session, 1, tick=1, services=[service], peers=[])
+        rival_sample["addresses"] = [rival_ip]
+        worker_slot2 = report(worker_session, 3, tick=3, services=[], peers=[worker_peer, rival_peer])
+        worker_slot2["addresses"] = [worker_ip]
+        self.sender.send(base + 2000, rival, rival_sample)
+        self.sender.send(base + 2000, worker, worker_slot2)
+        self.sender.send(base + 2100, bystander, report(bystander_session, 2, tick=2))
+        view = self.viewer.snapshot(base + 2100)
+        live_row, = [item for item in view["membership"] if item["head"] == head.id]
+        self.assertEqual((live_row["status"], live_row["eligible"]), ("unresolved", False))
+        head_node, = [row for row in view["agents"] if row["id"] == head.id]
+        worker_node, = [row for row in view["agents"] if row["id"] == worker.id]
+        head_point, = [point for point in head_node["points"] if point["slot"] == slot1]
+        worker_point, = [point for point in worker_node["points"] if point["slot"] == slot1]
+        self.assertEqual(head_point["membership"], worker_point["membership"])
+        self.assertEqual(len(head_point["membership"]), 1)
+        row = head_point["membership"][0]
+        self.assertEqual((row["status"], row["workers"], row["eligible"]), ("confirmed", [worker.id], True))
 
 
 if __name__ == "__main__":
