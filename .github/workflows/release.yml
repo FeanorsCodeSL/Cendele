@@ -1,0 +1,242 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      deb_version: ${{ steps.tag.outputs.deb_version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate semver release tag
+        id: tag
+        run: |
+          set -eu
+          case "${GITHUB_REF_NAME}" in
+            v*) ;;
+            *)
+              echo "Release tag must start with v: ${GITHUB_REF_NAME}" >&2
+              exit 2
+              ;;
+          esac
+          meta="$(python3 scripts/package.py --select-aliases --version "${GITHUB_REF_NAME}" --tags-file /dev/null)"
+          python3 -c '
+          import json, os, sys
+          data = json.loads(sys.argv[1])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("tag=" + data["tag"] + "\n")
+              fh.write("version=" + data["version"] + "\n")
+              fh.write("deb_version=" + data["deb_version"] + "\n")
+              fh.write("prerelease=" + str(data["prerelease"]).lower() + "\n")
+          ' "${meta}"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Check knowledge base
+        run: python3 scripts/docs/check_knowledge_base.py
+      - name: Run INST-01 Gate 1 checks
+        run: python3 scripts/check.py INST-01
+
+  release:
+    needs: validate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push immutable Hub image
+        id: hub-image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/hub/Dockerfile
+          target: runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/feanorscodesl/cendele-hub:${{ needs.validate.outputs.tag }}
+          build-args: |
+            ROLE=hub
+            TESTING=0
+          labels: |
+            org.opencontainers.image.source=https://github.com/FeanorsCodeSL/Cendele
+            org.opencontainers.image.version=${{ needs.validate.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.title=Cendelë Hub
+      - name: Export release binaries
+        run: |
+          set -eu
+          mkdir -p .dist/export/agent-arm64 .dist/export/measure-amd64 .dist/export/measure-arm64
+          docker buildx build --platform linux/arm64 --target binary \
+            --build-arg ROLE=agent --build-arg TESTING=0 \
+            --output type=local,dest=.dist/export/agent-arm64 \
+            -f deploy/hub/Dockerfile .
+          docker buildx build --platform linux/amd64 --target binary \
+            --build-arg ROLE=measure --build-arg TESTING=0 \
+            --output type=local,dest=.dist/export/measure-amd64 \
+            -f deploy/hub/Dockerfile .
+          docker buildx build --platform linux/arm64 --target binary \
+            --build-arg ROLE=measure --build-arg TESTING=0 \
+            --output type=local,dest=.dist/export/measure-arm64 \
+            -f deploy/hub/Dockerfile .
+      - name: Assemble and verify deterministic release bundle
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -eu
+          python3 scripts/package.py \
+            --version "${RELEASE_TAG}" \
+            --out .dist/release \
+            --agent-dir .dist/export/agent-arm64 \
+            --measure-amd64-dir .dist/export/measure-amd64 \
+            --measure-arm64-dir .dist/export/measure-arm64
+          python3 scripts/package.py \
+            --version "${RELEASE_TAG}" \
+            --out .dist/release-check \
+            --agent-dir .dist/export/agent-arm64 \
+            --measure-amd64-dir .dist/export/measure-amd64 \
+            --measure-arm64-dir .dist/export/measure-arm64
+          diff -ru .dist/release .dist/release-check
+          (cd .dist/release && sha256sum -c SHA256SUMS)
+      - name: Verify ARM64 agent .deb in ubuntu:24.04
+        env:
+          DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
+        run: |
+          set -eu
+          docker run --rm --platform linux/arm64 \
+            -e DEB_FILE="cendele-agent_${DEB_VERSION}_arm64.deb" \
+            -v "${PWD}/.dist/release:/release:ro" \
+            ubuntu:24.04 sh -eu -c '
+              rm -f /etc/dpkg/dpkg.cfg.d/excludes
+              deb="/release/${DEB_FILE}"
+              dpkg-deb --info "$deb"
+              dpkg-deb --contents "$deb"
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$deb"
+              dpkg --verify cendele-agent
+              test -x /usr/bin/cendele
+              test -f /lib/systemd/system/cendele-agent.service
+              test -f /usr/share/doc/cendele-agent/copyright
+              test -f /usr/share/doc/cendele-agent/curl-COPYING
+              test -f /usr/share/doc/cendele-agent/curl-version
+              test -f /usr/share/doc/cendele-agent/nvidia-COPYING
+              test -f /var/lib/cendele/.cendele-managed-account
+              set +e
+              usage="$(/usr/bin/cendele 2>&1)"
+              rc=$?
+              set -e
+              test "$rc" -eq 2
+              printf "%s\n" "$usage" | grep -q "Usage: cendele agent"
+              dpkg -r cendele-agent
+              test -d /var/lib/cendele
+              getent passwd cendele >/dev/null
+              dpkg -P cendele-agent
+              test ! -e /var/lib/cendele
+              test ! -e /etc/cendele
+              ! getent passwd cendele >/dev/null
+              dpkg -i "$deb"
+              dpkg -P cendele-agent
+            '
+      - name: Verify cendele-measure archives on amd64 and arm64
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -eu
+          for arch in amd64 arm64; do
+            docker run --rm --platform "linux/${arch}" \
+              -e ARCH="${arch}" \
+              -e RELEASE_VERSION="${RELEASE_VERSION}" \
+              -v "${PWD}/.dist/release:/release:ro" \
+              ubuntu:24.04 sh -eu -c '
+                archive="/release/cendele-measure_${RELEASE_VERSION}_linux_${ARCH}.tar.gz"
+                mkdir -p /tmp/measure
+                tar -xzf "$archive" -C /tmp/measure
+                bin="/tmp/measure/cendele-measure_${RELEASE_VERSION}_linux_${ARCH}/cendele"
+                lic="/tmp/measure/cendele-measure_${RELEASE_VERSION}_linux_${ARCH}/LICENSE"
+                test -x "$bin"
+                test -f "$lic"
+                set +e
+                usage="$("$bin" 2>&1)"
+                rc=$?
+                set -e
+                test "$rc" -eq 2
+                printf "%s\n" "$usage" | grep -q "Usage: cendele measure compare"
+              '
+          done
+      - name: Attest Hub image digest
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/feanorscodesl/cendele-hub
+          subject-digest: ${{ steps.hub-image.outputs.digest }}
+          push-to-registry: true
+      - name: Attest release artifacts
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ".dist/release/*"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          set -eu
+          args=(release create "${RELEASE_TAG}" .dist/release/* --title "${RELEASE_TAG}" --generate-notes)
+          if [ "${PRERELEASE}" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"
+      - name: Promote mutable Hub image aliases
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          HUB_DIGEST: ${{ steps.hub-image.outputs.digest }}
+        run: |
+          set -eu
+          test -n "${HUB_DIGEST}"
+          git fetch --tags --force
+          git tag -l 'v*' > .dist/tags.txt
+          aliases="$(python3 -c '
+          import json, subprocess, sys
+          out = subprocess.check_output(
+              [sys.executable, "scripts/package.py", "--select-aliases", "--version", sys.argv[1], "--tags-file", ".dist/tags.txt"],
+              text=True,
+          )
+          for alias in json.loads(out)["aliases"]:
+              print(alias)
+          ' "${RELEASE_TAG}")"
+          for alias in ${aliases}; do
+            docker buildx imagetools create \
+              -t "ghcr.io/feanorscodesl/cendele-hub:${alias}" \
+              "ghcr.io/feanorscodesl/cendele-hub@${HUB_DIGEST}"
+          done
