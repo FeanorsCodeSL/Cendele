@@ -1053,14 +1053,16 @@ class ConflictRetention(FourNodeMembershipCase):
         self.assertEqual((restarted["status"], restarted["eligible"]), ("confirmed", True))
 
     def test_persisted_choices_enforces_one_mib_startup_budget(self) -> None:
-        self.addCleanup(
-            lambda: self.update_choices_db(
+        def reset_choices() -> None:
+            self.update_choices_db(
                 "import sqlite3\n"
                 "c = sqlite3.connect('/data/hub.db')\n"
                 "c.execute(\"UPDATE membership SET choices='[]' WHERE id=1\")\n"
                 "c.commit()\n"
             )
-        )
+            self.hub.restart()
+
+        self.addCleanup(reset_choices)
         self.update_choices_db(
             "import json, sqlite3\n"
             "c = sqlite3.connect('/data/hub.db')\n"
