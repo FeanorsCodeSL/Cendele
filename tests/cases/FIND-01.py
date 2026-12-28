@@ -675,6 +675,251 @@ def verify_failover_fault_isolation(hub: Hub, admin: Client) -> None:
         docker("network", "rm", network)
 
 
+TRANSITIONS_AND_BACKOFF_FIXTURE = """
+import json
+import resource
+import socket
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+if soft < 16384:
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(16384, hard), hard))
+
+filler = []
+for _ in range(8200):
+    sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    sock.bind(("::1", 0))
+    sock.listen(1)
+    filler.append(sock)
+
+class DualStackReuseServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+    allow_reuse_address = True
+    def server_bind(self):
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+class SpecificReuseServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    def server_bind(self):
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        super().server_bind()
+
+eth0_ip = sys.argv[1]
+journal = threading.Lock()
+state = {"t8111": 100, "t8112_wild": 1000, "wild_8112_step": False, "fail_8113": False}
+holder = {}
+
+def make_handler(kind):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+        def do_GET(self):
+            dest = self.connection.getsockname()[0]
+            if dest.startswith("::ffff:"):
+                dest = dest[7:]
+            with journal:
+                if kind in ("f8000", "d8111"):
+                    print(json.dumps({"kind": kind, "port": self.server.server_port,
+                                      "dest": dest, "path": self.path}), flush=True)
+            if kind == "control":
+                if self.path == "/drop-spec-8112":
+                    holder["spec_8112"].shutdown()
+                    holder["spec_8112"].server_close()
+                    state["wild_8112_step"] = True
+                elif self.path == "/fail-8113":
+                    state["fail_8113"] = True
+                elif self.path == "/add-spec-8113":
+                    srv = SpecificReuseServer((eth0_ip, 8113), make_handler("spec8113"))
+                    holder["spec_8113"] = srv
+                    threading.Thread(target=srv.serve_forever, daemon=True).start()
+                self.send_response(204)
+                self.end_headers()
+                return
+            if kind == "f8000" or (kind == "wild8113" and state["fail_8113"]):
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if kind == "d8111":
+                if self.path == "/metrics":
+                    with journal:
+                        state["t8111"] += 42
+                        val = state["t8111"]
+                    body = (
+                        "process_start_time_seconds 1.8e+09\\n"
+                        f'vllm:generation_tokens_total{{model_name="RateDual",engine="0"}} {val}\\n'
+                        'vllm:num_requests_waiting{engine="0"} 0\\n'
+                    )
+                else:
+                    body = json.dumps({"data": [{"id": "RateDual"}]})
+            elif kind == "spec8112":
+                if self.path == "/metrics":
+                    body = (
+                        'vllm:generation_tokens_total{model_name="SharedName",engine="0"} 100\\n'
+                        'vllm:num_requests_waiting{engine="0"} 0\\n'
+                    )
+                else:
+                    body = json.dumps({"data": [{"id": "SharedName"}]})
+            elif kind == "wild8112":
+                if self.path == "/metrics":
+                    with journal:
+                        if state["wild_8112_step"]:
+                            state["t8112_wild"] += 42
+                        val = state["t8112_wild"]
+                    body = (
+                        f'vllm:generation_tokens_total{{model_name="SharedName",engine="0"}} {val}\\n'
+                        'vllm:num_requests_waiting{engine="0"} 0\\n'
+                    )
+                else:
+                    body = json.dumps({"data": [{"id": "SharedName"}]})
+            elif kind == "wild8113":
+                model = "OutageWild"
+                if self.path == "/metrics":
+                    body = (
+                        "process_start_time_seconds 1.8e+09\\n"
+                        f'vllm:generation_tokens_total{{model_name="{model}",engine="0"}} 42\\n'
+                        'vllm:num_requests_waiting{engine="0"} 0\\n'
+                    )
+                else:
+                    body = json.dumps({"data": [{"id": model}]})
+            else:
+                model = "SpecificAdded"
+                if self.path == "/metrics":
+                    body = (
+                        "process_start_time_seconds 1.9e+09\\n"
+                        f'vllm:generation_tokens_total{{model_name="{model}",engine="0"}} 42\\n'
+                        'vllm:num_requests_waiting{engine="0"} 0\\n'
+                    )
+                else:
+                    body = json.dumps({"data": [{"id": model}]})
+            payload = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+    return Handler
+
+spec_8112 = SpecificReuseServer((eth0_ip, 8112), make_handler("spec8112"))
+holder["spec_8112"] = spec_8112
+servers = [
+    SpecificReuseServer(("127.0.0.1", 8198), make_handler("control")),
+    SpecificReuseServer(("0.0.0.0", 8000), make_handler("f8000")),
+    DualStackReuseServer(("::", 8111), make_handler("d8111")),
+    spec_8112,
+    DualStackReuseServer(("::", 8112), make_handler("wild8112")),
+    DualStackReuseServer(("::", 8113), make_handler("wild8113")),
+]
+for server in servers:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+print("ready", flush=True)
+threading.Event().wait()
+"""
+
+
+def verify_listener_transitions_and_backoff(hub: Hub, admin: Client) -> None:
+    eth0_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                     hub.network).strip()
+    fixture = docker("run", "-d", "--network", "container:" + hub.network, "--entrypoint", "python3",
+                     IMAGE, "-u", "-c", TRANSITIONS_AND_BACKOFF_FIXTURE, eth0_ip)
+    try:
+        wait_until(lambda: "ready" in docker("logs", fixture), "Waiting for transitions and backoff fixture")
+
+        def control(path: str) -> None:
+            docker("exec", fixture, "python3", "-c",
+                   f"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8198{path}').read()")
+
+        config = {
+            "bindings": [
+                {"ip": eth0_ip, "port": 8000},
+                {"ip": "127.0.0.1", "port": 8111},
+                {"ip": eth0_ip, "port": 8111},
+                {"ip": eth0_ip, "port": 8112},
+                {"ip": "127.0.0.1", "port": 8112},
+                {"ip": eth0_ip, "port": 8113},
+                {"ip": "127.0.0.1", "port": 8113},
+            ],
+        }
+        OUTPUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUTPUT) as directory, native_agent(hub.network) as agent:
+            path = Path(directory).resolve() / "agent.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            agent.options.extend(["-v", f"{path}:/etc/cendele/agent.json:ro"])
+            agent.pair(issue_code(admin, "Transition host"), hub.issuer_digest())
+            agent.start()
+
+            def snap_for() -> tuple[dict, dict | None]:
+                view = snapshot(admin)
+                row = next((r for r in view["agents"] if r["name"] == "Transition host"), None)
+                return view, (row["latest"] if row else None)
+
+            wait_until(lambda: bool((row := snap_for()[1]) and row["tick"] >= 4 and len(row["services"]) == 4),
+                       "Observing dual-stack rate under 8200 IPv6 sockets and specific listeners", timeout=22)
+            view, before = snap_for()
+            assert before is not None
+            by_ep = {s["endpoint"]: s for s in before["services"]}
+            if set(by_ep) != {"127.0.0.1:8111", f"{eth0_ip}:8112", "127.0.0.1:8112", f"{eth0_ip}:8113"}:
+                raise AssertionError(f"Unexpected endpoints under 8200 IPv6 sockets: {sorted(by_ep)}")
+            rate_8111 = view["inference"]["totals"]["tokens_per_second"]
+            if rate_8111 != 42:
+                raise AssertionError(f"Expected 42 tok/s for deduplicated dual-stack service, got {rate_8111}")
+            old_spec_gen = by_ep[f"{eth0_ip}:8112"]["generation"]
+            old_wild_gen = by_ep["127.0.0.1:8112"]["generation"]
+
+            control("/drop-spec-8112")
+            drop_tick = before["tick"]
+            wait_until(lambda: bool((row := snap_for()[1]) and row["tick"] >= drop_tick + 3 and
+                                    "127.0.0.1:8112" not in {s["endpoint"] for s in row["services"]}),
+                       "Replacing specific binding with wildcard in reversed binding order", timeout=22)
+            view_after_drop, after_drop = snap_for()
+            assert after_drop is not None
+            ep_after = {s["endpoint"]: s for s in after_drop["services"]}
+            if ep_after[f"{eth0_ip}:8112"]["generation"] != old_wild_gen:
+                raise AssertionError(
+                    f"Specific-to-wildcard takeover kept wrong generation: got {ep_after[f'{eth0_ip}:8112']['generation']}, "
+                    f"expected wildcard {old_wild_gen} (specific was {old_spec_gen})"
+                )
+            total_rate = view_after_drop["inference"]["totals"]["tokens_per_second"]
+            if total_rate is None or total_rate > 120:
+                raise AssertionError(f"False throughput spike on specific-to-wildcard replacement: {total_rate}")
+
+            control("/fail-8113")
+            wait_until(lambda: bool((row := snap_for()[1]) and
+                                    any(s["endpoint"] == f"{eth0_ip}:8113" and not s["available"]
+                                        and (s.get("missing_seconds") or 0) >= 3 for s in row["services"])),
+                       "Observing wildcard outage on port 8113", timeout=22)
+            control("/add-spec-8113")
+            wait_until(lambda: bool((row := snap_for()[1]) and
+                                    any(s["endpoint"] == f"{eth0_ip}:8113" and s["available"]
+                                        and s["names"] == ["SpecificAdded"] for s in row["services"]) and
+                                    any(s["endpoint"] == "127.0.0.1:8113" and not s["available"]
+                                        and (s.get("missing_seconds") or 0) >= 3 for s in row["services"])),
+                       "Preserving wildcard outage on fallback when specific listener starts on port 8113", timeout=22)
+
+            final_latest = snap_for()[1]
+            assert final_latest is not None
+            logs = [json.loads(line) for line in docker("logs", fixture).splitlines() if line != "ready"]
+            f8000_v4 = [r for r in logs if r["kind"] == "f8000" and r["dest"] == "127.0.0.1"]
+            f8000_dup = [r for r in logs if r["kind"] == "f8000" and r["dest"] == eth0_ip]
+            d8111_dup = [r for r in logs if r["kind"] == "d8111" and r["dest"] == eth0_ip]
+            if f8000_dup:
+                raise AssertionError(f"Duplicate scrape reached eth0:8000: {f8000_dup}")
+            if d8111_dup:
+                raise AssertionError(f"Duplicate scrape reached eth0:8111 under 8200 IPv6 sockets: {d8111_dup}")
+            if len(f8000_v4) > (final_latest["tick"] // 4) + 3:
+                raise AssertionError(
+                    f"Stable duplicate alias broke unseen-service backoff: {len(f8000_v4)} scrapes in {final_latest['tick']} ticks"
+                )
+    finally:
+        docker("rm", "-fv", fixture)
+
+
 def reading(admin: Client, check: Callable[[dict], bool], description: str, after: int = 0) -> dict:
     result = {}
 
@@ -780,6 +1025,7 @@ def main() -> None:
         verify_reuseport_and_interface_switch(hub, admin)
         verify_ipv4_dedup_on_ipv6_dump_overflow(hub, admin)
         verify_failover_fault_isolation(hub, admin)
+        verify_listener_transitions_and_backoff(hub, admin)
     print(STORY, "verified local discovery, inventory changes, service isolation and bounded requests")
 
 

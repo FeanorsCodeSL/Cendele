@@ -11,13 +11,19 @@
 #include <time.h>
 #include <unistd.h>
 
+enum {
+    LISTENER_UNKNOWN = 0,
+    LISTENER_SPECIFIC = 1,
+    LISTENER_WILDCARD = 2
+};
+
 struct source {
     uint64_t due;
     char cache[8192];
     size_t saved;
     bool was_local;
     bool observed;
-    bool was_wildcard;
+    uint8_t listener_kind;
     bool refresh;
     CURL *request;
     size_t limit;
@@ -110,6 +116,24 @@ static bool enqueue(CURLM *multi, struct source *s, struct binding *b, bool inve
         curl_multi_add_handle(multi, r) == CURLM_OK;
 }
 
+static void clear_source(struct source *s) {
+    if (s->saved) memset(s->cache, 0, s->saved);
+    s->saved = 0;
+    s->due = 0;
+    s->observed = false;
+    s->listener_kind = LISTENER_UNKNOWN;
+}
+
+static void handoff_wildcard(struct source *s, struct source *rep) {
+    rep->due = 0;
+    if (!rep->observed && s->saved) {
+        memcpy(rep->cache, s->cache, s->saved);
+        rep->saved = s->saved;
+        rep->observed = true;
+        rep->listener_kind = LISTENER_WILDCARD;
+    }
+}
+
 static void acquire(bool inventory, uint64_t until) {
     CURLM *multi = curl_multi_init();
     if (!inventory) {
@@ -118,27 +142,25 @@ static void acquire(bool inventory, uint64_t until) {
             struct binding *b = &bindings[i];
             if (b->local && !s->was_local) s->due = 0;
             s->was_local = b->local;
-            if (!b->duplicate) continue;
-            if (!b->local && !s->was_wildcard) continue;
-            if (b->duplicate_of < count) {
-                struct source *rep = &sources[b->duplicate_of];
-                if (s->observed && s->was_wildcard) {
-                    rep->due = 0;
-                    if (!rep->observed && s->saved) {
-                        memcpy(rep->cache, s->cache, s->saved);
-                        rep->saved = s->saved;
-                        rep->observed = true;
-                        rep->was_wildcard = true;
-                    }
-                } else if (!rep->observed) {
-                    rep->due = 0;
-                }
+            if (b->duplicate || !b->local || !b->wildcard_known) continue;
+            if (s->listener_kind == LISTENER_SPECIFIC && b->wildcard) {
+                clear_source(s);
+            } else if (s->listener_kind == LISTENER_WILDCARD && b->specific) {
+                if (s->observed && b->handoff_to < count) handoff_wildcard(s, &sources[b->handoff_to]);
+                clear_source(s);
             }
-            if (s->saved) memset(s->cache, 0, s->saved);
-            s->saved = 0;
-            s->due = 0;
-            s->observed = false;
-            s->was_wildcard = false;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            struct source *s = &sources[i];
+            struct binding *b = &bindings[i];
+            if (!b->duplicate) continue;
+            if (!b->local && s->listener_kind == LISTENER_SPECIFIC) continue;
+            if (s->observed && b->duplicate_of < count) {
+                struct source *rep = &sources[b->duplicate_of];
+                if (s->listener_kind == LISTENER_WILDCARD) handoff_wildcard(s, rep);
+                else if (!rep->observed) rep->due = 0;
+            }
+            clear_source(s);
         }
     }
     for (size_t i = 0; i < count; ++i) {
@@ -233,8 +255,11 @@ void agent_save_service(uint64_t index, const char *data, size_t length, uint64_
     memcpy(s->cache, data, length);
     s->saved = length;
     s->observed = observed;
-    if (available && bindings[index].wildcard_known) s->was_wildcard = bindings[index].wildcard;
-    else if (!observed) s->was_wildcard = false;
+    if (available && bindings[index].wildcard_known) {
+        s->listener_kind = bindings[index].wildcard ? LISTENER_WILDCARD : LISTENER_SPECIFIC;
+    } else if (!observed) {
+        s->listener_kind = LISTENER_UNKNOWN;
+    }
     if (s->due <= tick) s->due = due;
 }
 
