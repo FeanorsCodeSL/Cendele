@@ -188,13 +188,13 @@ class HubTrust(unittest.TestCase):
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     with hold_database_lock(hub, "EXCLUSIVE") as lock:
                         stop_traffic.set()
-                        driver.join(timeout=5)
-                        self.assertEqual(traffic_errors, [])
                         pending = pool.submit(signed_in.request, "/api/v1/snapshot")
                         time.sleep(0.3)
                         self.assertFalse(pending.done())
                         lock.release()
                         pending.result().expect(200)
+                driver.join(timeout=5)
+                self.assertEqual(traffic_errors, [])
             finally:
                 stop_traffic.set()
                 driver.join(timeout=5)
