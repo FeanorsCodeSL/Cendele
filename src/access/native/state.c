@@ -8,6 +8,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 static sqlite3 *database;
@@ -126,10 +127,52 @@ static sqlite3_stmt *prepare(const char *sql) {
     return statement;
 }
 
+static bool monotonic_ms(uint64_t *out) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return false;
+    *out = (uint64_t)now.tv_sec * 1000ULL + (uint64_t)now.tv_nsec / 1000000ULL;
+    return true;
+}
+
+static int hub_busy_wait(void *unused, int prior_calls) {
+    static const uint32_t delays[] = {1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100};
+    static uint64_t budget_ms = HUB_DB_BUSY_TIMEOUT_MS;
+    static uint64_t last_busy_ms;
+    static bool initialized;
+    (void)unused;
+    uint64_t now;
+    if (!monotonic_ms(&now)) return 0;
+    if (!initialized) {
+        last_busy_ms = now;
+        initialized = true;
+    } else if (prior_calls == 0 && now > last_busy_ms) {
+        uint64_t refill = (now - last_busy_ms) / HUB_DB_BUSY_REFILL_DIVISOR;
+        budget_ms = refill >= HUB_DB_BUSY_TIMEOUT_MS - budget_ms
+            ? HUB_DB_BUSY_TIMEOUT_MS
+            : budget_ms + refill;
+    }
+    if (budget_ms == 0) {
+        last_busy_ms = now;
+        return 0;
+    }
+    size_t index = prior_calls < 0 ? 0 : (size_t)prior_calls;
+    if (index >= sizeof delays / sizeof delays[0]) index = sizeof delays / sizeof delays[0] - 1;
+    uint64_t step = delays[index];
+    if (step > budget_ms) step = budget_ms;
+    struct timespec pause = { .tv_sec = (time_t)(step / 1000), .tv_nsec = (long)((step % 1000) * 1000000ULL) };
+    nanosleep(&pause, NULL);
+    uint64_t after = 0;
+    bool measured = monotonic_ms(&after) && after > now;
+    uint64_t spent = measured ? after - now : step;
+    budget_ms = spent >= budget_ms ? 0 : budget_ms - spent;
+    last_busy_ms = measured ? after : now + step;
+    return 1;
+}
+
 bool hub_open_database(sqlite3 **out, int flags) {
     *out = NULL;
     if (sqlite3_open_v2(HUB_DB, out, flags, NULL) != SQLITE_OK ||
-        sqlite3_busy_timeout(*out, HUB_DB_BUSY_TIMEOUT_MS) != SQLITE_OK) {
+        sqlite3_busy_handler(*out, hub_busy_wait, NULL) != SQLITE_OK) {
         sqlite3_close(*out);
         *out = NULL;
         return false;

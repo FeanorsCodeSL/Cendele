@@ -299,28 +299,69 @@ class NativeService(unittest.TestCase):
             hub.start()
             admin = Client(hub)
             admin.sign_in()
-            with native_agent(hub.server) as agent, ThreadPoolExecutor(max_workers=2) as pool:
+            with native_agent(hub.server) as agent, ThreadPoolExecutor(max_workers=4) as pool:
                 agent.pair(issue_code(admin, "Contended Spark"), hub.issuer_digest())
                 agent.start()
                 initial = readings(lambda: snapshot(admin), ["Contended Spark"])
                 identity = initial["Contended Spark"]["id"]
                 agent.stop()
                 replacement = issue_code(admin, "Contended Spark", identity)
-                with hold_database_lock(hub, "IMMEDIATE") as lock:
-                    pending = pool.submit(agent.pair, replacement, hub.issuer_digest())
-                    time.sleep(1.2)
-                    self.assertFalse(pending.done())
-                    lock.release()
-                    pending.result()
+                pair_cid = docker(
+                    "create", "-i", *agent.options, agent.image, "agent", "pair",
+                    "--hub", "https://localhost:8443", "--fingerprint", hub.issuer_digest(),
+                )
+                try:
+                    with hold_database_lock(hub, "IMMEDIATE") as lock:
+                        pending = pool.submit(docker, "start", "-ai", pair_cid, stdin=replacement + "\n")
+                        wait_until(
+                            lambda: docker("inspect", "-f", "{{.State.Running}}", pair_cid) == "true",
+                            "Waiting for native pairing container to start",
+                        )
+                        time.sleep(1.15)
+                        self.assertEqual(docker("inspect", "-f", "{{.State.Running}}", pair_cid), "true")
+                        lock.release()
+                        pending.result()
+                    self.assertNotIn(replacement, docker("logs", pair_cid))
+                finally:
+                    docker("rm", "-fv", pair_cid)
                 agent.start()
                 replaced = readings(lambda: snapshot(admin), ["Contended Spark"], initial, restarted="Contended Spark")
                 self.assertEqual(replaced["Contended Spark"]["id"], identity)
                 agent.stop()
+                hub.restart()
+                admin = Client(hub)
+                admin.sign_in()
+                reader = Client(hub)
+                reader.sign_in()
+                queued_a = issue_code(admin, "Queued Spark A")
+                queued_b = issue_code(admin, "Queued Spark B")
                 second = issue_code(admin, "Contended Spark", identity)
-                with hold_database_lock(hub, "IMMEDIATE") as lock:
-                    output = agent.pair(second, hub.issuer_digest(), reject=True)
-                    self.assertIn("no confirmation from the hub", output.lower())
-                    lock.release()
+                queued_cid = docker(
+                    "create", "-i", *agent.options, agent.image, "agent", "pair",
+                    "--hub", "https://localhost:8443", "--fingerprint", hub.issuer_digest(),
+                )
+                try:
+                    with hold_database_lock(hub, "IMMEDIATE") as lock:
+                        writer_a = pool.submit(api, hub, PAIR, {"code": queued_a})
+                        time.sleep(0.1)
+                        writer_b = pool.submit(api, hub, PAIR, {"code": queued_b})
+                        agent_start = time.monotonic()
+                        queued_agent = pool.submit(
+                            docker, "start", "-ai", queued_cid, stdin=second + "\n", reject=True
+                        )
+                        time.sleep(0.05)
+                        read_start = time.monotonic()
+                        reader.request(SNAPSHOT).expect(200)
+                        read_elapsed = time.monotonic() - read_start
+                        self.assertLess(read_elapsed, 2.8)
+                        writer_a.result().expect(503)
+                        writer_b.result().expect(503)
+                        queued_agent.result()
+                        self.assertLess(time.monotonic() - agent_start, 3.5)
+                        self.assertIn("no confirmation from the hub", docker("logs", queued_cid).lower())
+                        lock.release()
+                finally:
+                    docker("rm", "-fv", queued_cid)
                 agent.start()
                 preserved = readings(lambda: snapshot(admin), ["Contended Spark"], replaced, restarted="Contended Spark")
                 self.assertEqual(preserved["Contended Spark"]["id"], identity)

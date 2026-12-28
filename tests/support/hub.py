@@ -213,6 +213,7 @@ def hold_database_lock(hub: Hub, mode: str) -> Iterator[DatabaseLock]:
         reader = threading.Thread(target=pump, daemon=True)
         reader.start()
         lock = DatabaseLock(holder, name, lines)
+        acquired = False
         try:
             try:
                 first = lines.get(timeout=15)
@@ -222,18 +223,22 @@ def hold_database_lock(hub: Hub, mode: str) -> Iterator[DatabaseLock]:
             if first != "locked":
                 detail = holder.stderr.read().strip() if holder.stderr else ""
                 raise RuntimeError(f"Could not acquire SQLite {mode} lock: {detail}")
+            acquired = True
             yield lock
         finally:
             try:
-                if not lock._released:
+                if acquired and not lock._released:
                     lock.release()
+                elif holder.stdin and not holder.stdin.closed:
+                    holder.stdin.close()
                 holder.wait(timeout=15)
             except (TimeoutError, subprocess.TimeoutExpired):
                 subprocess.run(["docker", "rm", "-fv", name], capture_output=True)
                 holder.kill()
                 holder.wait()
-                raise
-            if holder.returncode != 0:
+                if acquired:
+                    raise
+            if acquired and holder.returncode != 0:
                 detail = holder.stderr.read().strip() if holder.stderr else ""
                 raise RuntimeError(f"SQLite lock holder exited {holder.returncode}: {detail}")
 
