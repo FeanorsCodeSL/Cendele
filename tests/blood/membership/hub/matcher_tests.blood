@@ -116,3 +116,25 @@ test "the volatile membership cache drops an expired source even without further
     advance_membership(mut state, 903)
     assert state.sources.is_empty()
 }
+
+test "a re-anchored live source preserves an older held future slot without rewinding live" {
+    let state = MembershipState { choices: [] }
+    let held = match_source("head", match_reading(2, true), 4, 3880, .None)
+    held.admitted = 2
+    let stopped = match_reading(5, false)
+    stopped.peers.clear()
+    let live = match_source("head", stopped, 3, 3920, .Some(held.clone()))
+    live.admitted = 3
+    state.sources.insert("head", live)
+    state.pending.insert("head|4", held)
+    advance_membership(mut state, 4)
+    assert match_candidates(membership_sources(state), 4000).is_empty()
+    let (at_slot, overridden) = slot_sources(state, 4)
+    assert overridden
+    let slot_rows = match_candidates(at_slot, 4000)
+    assert slot_rows.len() == 1
+    assert slot_rows[0].row.head == "head"
+    assert slot_rows[0].row.model == "Model"
+    advance_membership(mut state, 6)
+    assert state.preserved.is_empty()
+}

@@ -14,6 +14,8 @@ priv struct MatchChoice {
 priv struct MembershipState {
     sources: Map<str, MatchSource> = Map.new()
     pending: Map<str, MatchSource> = Map.new()
+    preserved: Map<str, MatchSource> = Map.new()
+    admitted: u64 = 0
     choices: Vec<MatchChoice>
     dirty: bool = false
 }
@@ -53,11 +55,27 @@ priv fn membership_state() -> MembershipState needs { Hub } {
 }
 
 priv fn advance_membership(mut state: MembershipState, slot: u64) {
-    for id in state.pending.keys_view().to_vec() {
-        let .Some(source) = state.pending.lookup(id) else { continue }
+    let due = Vec.new<MatchSource>()
+    for key in state.pending.keys_view().to_vec() {
+        let .Some(source) = state.pending.lookup(key) else { continue }
         if source.slot > slot { continue }
-        state.sources.insert(id.clone(), source)
-        let _ = state.pending.remove(id)
+        due.push(source)
+        let _ = state.pending.remove(key)
+    }
+    due.sort_by_key { source => source.admitted }
+    for source in move due {
+        let key = "${source.id}|${source.slot}"
+        if state.sources.lookup(source.id) is .Some(live) && live.admitted > source.admitted {
+            if source.slot + 1 >= slot { state.preserved.insert(key, source) }
+        } else {
+            let id = source.id.clone()
+            state.sources.insert(id, source)
+            let _ = state.preserved.remove(key)
+        }
+    }
+    for key in state.preserved.keys_view().to_vec() {
+        let .Some(source) = state.preserved.get_view(key) else { continue }
+        if source.slot + 1 < slot { let _ = state.preserved.remove(key) }
     }
     let oldest = oldest_slot(slot)
     for id in state.sources.keys_view().to_vec() {
@@ -75,8 +93,10 @@ priv fn expire_membership(ms: u64) needs { Hub } {
     let state = membership_state()
     let previous = state.sources.len()
     let waiting = state.pending.len()
+    let held = state.preserved.len()
     advance_membership(mut state, ms / 1000)
-    if state.dirty || previous != state.sources.len() || waiting != state.pending.len() {
+    if state.dirty || previous != state.sources.len() || waiting != state.pending.len() ||
+            held != state.preserved.len() {
         save_membership(mut state)
     }
 }
@@ -87,6 +107,45 @@ priv fn membership_sources(state: MembershipState) -> Vec<MatchSource> {
         if state.sources.lookup(id) is .Some(source) { sources.push(source) }
     }
     sources
+}
+
+priv fn latest_source(state: MembershipState, id: str) -> Option<MatchSource> {
+    let latest = state.sources.lookup(id)
+    for key in state.pending.keys_view() {
+        let .Some(source) = state.pending.lookup(key) else { continue }
+        if source.id != id { continue }
+        if latest is .Some(prior) {
+            if source.admitted > prior.admitted { latest = .Some(source) }
+        } else {
+            latest = .Some(source)
+        }
+    }
+    for key in state.preserved.keys_view() {
+        let .Some(source) = state.preserved.lookup(key) else { continue }
+        if source.id != id { continue }
+        if latest is .Some(prior) {
+            if source.admitted > prior.admitted { latest = .Some(source) }
+        } else {
+            latest = .Some(source)
+        }
+    }
+    latest
+}
+
+priv fn slot_sources(state: MembershipState, slot: u64) -> (Vec<MatchSource>, bool) {
+    let by_id = state.sources.clone()
+    let overridden = false
+    for key in state.preserved.keys_view() {
+        let .Some(source) = state.preserved.lookup(key) else { continue }
+        if source.slot != slot { continue }
+        by_id.insert(source.id.clone(), source)
+        overridden = true
+    }
+    let sources = Vec.new<MatchSource>()
+    for id in by_id.keys_view() {
+        if by_id.lookup(id) is .Some(source) { sources.push(source) }
+    }
+    (sources, overridden)
 }
 
 priv fn matching_choice(choice: MatchChoice, candidate: Candidate) -> bool {
@@ -148,28 +207,35 @@ priv fn current_matches(ms: u64) -> Vec<Candidate> needs { Hub } {
 priv fn admit_membership(id: str, sample: Observation, receipt_ms: u64, mut fields: str) needs { Hub } {
     let state = membership_state()
     let slot = anchor_time(contact(id), sample.generation, sample.tick, receipt_ms) / 1000
-    advance_membership(mut state, receipt_ms / 1000)
-    let previous = state.pending.remove(id)
-    if previous.is_none() { previous = state.sources.lookup(id) }
+    let now = receipt_ms / 1000
+    advance_membership(mut state, now)
+    let previous = latest_source(state, id)
+    state.admitted += 1
     let incoming = match_source(id, sample, slot, receipt_ms, previous)
-    if slot > receipt_ms / 1000 { state.pending.insert(id.clone(), incoming) }
+    incoming.admitted = state.admitted
+    let slot_key = "$id|$slot"
+    let _ = state.pending.remove(slot_key)
+    let _ = state.preserved.remove(slot_key)
+    if slot > now { state.pending.insert(slot_key, incoming) }
     else { state.sources.insert(id.clone(), incoming) }
     let visible = state.clone()
-    advance_membership(mut visible, slot)
-    let sources = membership_sources(visible)
-    let candidates = match_candidates(sources, receipt_ms)
+    if slot > now { advance_membership(mut visible, slot) }
+    let live_sources = membership_sources(visible)
+    let live_candidates = match_candidates(live_sources, receipt_ms)
     let keep = Vec.new<MatchChoice>()
     for choice in state.choices {
-        if retain_choice(choice, visible, candidates, receipt_ms) { keep.push(choice.clone()) }
+        if retain_choice(choice, visible, live_candidates, receipt_ms) { keep.push(choice.clone()) }
     }
     if keep.len() != state.choices.len() {
         state.choices = keep
         state.dirty = true
     }
     save_membership(mut state)
+    let (sources, overridden) = slot_sources(visible, slot)
+    let candidates = if overridden { match_candidates(sources, receipt_ms) } else { live_candidates }
     apply_choices(state.choices, mut candidates)
     for source in sources {
-        if source.id == id || source.slot > slot { continue }
+        if source.id == id || source.slot != slot { continue }
         history_revise(source.id, slot, "membership", membership_at(source.id, candidates))
     }
     fields.push(",\"membership\":")

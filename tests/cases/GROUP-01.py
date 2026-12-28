@@ -290,11 +290,63 @@ class PendingMembership(HistoryCase):
         self.assertEqual(expected["status"], "unresolved")
         self.assertFalse(expected["eligible"])
         slot1 = self.start // 1000 + 1
-        for label, agent in ((HEAD, head), (NORTH, worker)):
-            node, = [row for row in view["agents"] if row["id"] == agent.id]
-            points = [point for point in node["points"] if point["slot"] == slot1]
-            self.assertEqual(len(points), 1, label)
-            self.assertEqual(points[0]["membership"], [expected], label)
+        head_node, = [row for row in view["agents"] if row["id"] == head.id]
+        worker_node, = [row for row in view["agents"] if row["id"] == worker.id]
+        head_point, = [point for point in head_node["points"] if point["slot"] == slot1]
+        worker_point, = [point for point in worker_node["points"] if point["slot"] == slot1]
+        self.assertEqual(head_point["membership"], worker_point["membership"])
+        self.assertEqual(len(head_point["membership"]), 1)
+        row = head_point["membership"][0]
+        for field in ("id", "head", "endpoint", "generation", "model", "workers", "status", "basis", "eligible", "reviewable"):
+            self.assertEqual(row[field], expected[field], field)
+
+    def test_reanchored_head_dropping_service_preserves_held_future_slot_membership(self) -> None:
+        for order_b in (False, True):
+            with self.subTest(snapshot_before_worker=order_b):
+                head = self.register(f"Drop head {int(order_b)}")
+                head_session = head.session(self.hub)
+                worker = self.register(f"Drop worker {int(order_b)}")
+                worker_session = worker.session(self.hub)
+                initial = self.viewer.snapshot(0)
+                base = (initial["now"] + 1000) * 1000
+                service = {"endpoint": ENDPOINT, "generation": RUN, "names": ["Atlas"], "engines": [], "available": True}
+                subnet = 120 + int(order_b)
+                head_ip = f"10.1.{subnet}.1"
+                worker_ip = f"10.1.{subnet}.2"
+                head_peer = {"local_ip": head_ip, "local_port": 29501,
+                             "remote_ip": worker_ip, "remote_port": 50010, "worker": False}
+                worker_peer = {"local_ip": worker_ip, "local_port": 50010,
+                               "remote_ip": head_ip, "remote_port": 29501, "worker": True}
+                for seq, tick, offset, services, peers in (
+                    (1, 1, 750, [service], [head_peer]),
+                    (2, 2, 880, [service], [head_peer]),
+                    (3, 5, 920, [], []),
+                ):
+                    sample = report(head_session, seq, tick=tick, services=services, peers=peers)
+                    sample["addresses"] = [head_ip]
+                    self.sender.send(base + offset, head, sample)
+                if order_b:
+                    early = self.viewer.snapshot(base + 1000)
+                    self.assertFalse(any(item["head"] == head.id for item in early["membership"]))
+                worker_sample = report(worker_session, 1, tick=1, services=[], peers=[worker_peer])
+                worker_sample["addresses"] = [worker_ip]
+                worker_ms = base + (1050 if order_b else 1000)
+                self.sender.send(worker_ms, worker, worker_sample)
+                view = self.viewer.snapshot(worker_ms)
+                self.assertFalse(any(item["head"] == head.id for item in view["membership"]))
+                slot0 = base // 1000
+                slot1 = slot0 + 1
+                head_node, = [row for row in view["agents"] if row["id"] == head.id]
+                worker_node, = [row for row in view["agents"] if row["id"] == worker.id]
+                head_slot0, = [point for point in head_node["points"] if point["slot"] == slot0]
+                head_slot1, = [point for point in head_node["points"] if point["slot"] == slot1]
+                worker_slot1, = [point for point in worker_node["points"] if point["slot"] == slot1]
+                self.assertEqual(head_slot0["membership"], [])
+                self.assertEqual(len(head_slot1["membership"]), 1)
+                row = head_slot1["membership"][0]
+                self.assertEqual((row["head"], row["model"], row["status"], row["workers"], row["eligible"]),
+                                 (head.id, "Atlas", "unresolved", [worker.id], False))
+                self.assertEqual(worker_slot1["membership"], [row])
 
 
 if __name__ == "__main__":
