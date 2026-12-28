@@ -157,8 +157,19 @@ priv fn parse_metrics(body: str) -> ServiceMetrics {
         }
         record_series(mut series[index], metric, label, value)
     }
-    for item in move series {
+    let valid = false
+    for item in series {
         if item.conflict { continue }
+        let engine = item.value
+        if engine.tokens.is_some() || engine.waiting.is_some() ||
+           engine.cache.is_some() || engine.first_count.is_some() { valid = true }
+    }
+    if !valid { return result }
+    for item in move series {
+        if item.conflict {
+            result.engines.push(Engine { scope: item.value.scope })
+            continue
+        }
         let engine = item.value
         if item.bad_buckets || !complete_buckets(mut engine) { engine.buckets.clear() }
         if engine.tokens.is_none() && engine.waiting.is_none() &&

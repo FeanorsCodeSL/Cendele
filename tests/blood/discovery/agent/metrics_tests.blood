@@ -61,15 +61,24 @@ vllm:time_to_first_token_seconds_bucket{le="+Inf"} 23
     assert result.engines[0].buckets.is_empty()
 }
 
-test "conflicting first-token counts drop only the conflicted engine" {
+test "conflicting first-token counts clear the conflicted engine and keep partial coverage visible" {
     let result = parse_metrics(r#"vllm:generation_tokens_total{engine="0"} 42
+vllm:num_requests_waiting{engine="0"} 3
 vllm:time_to_first_token_seconds_count{engine="0"} 10
 vllm:time_to_first_token_seconds_count{engine="0"} 25
 vllm:generation_tokens_total{engine="1"} 66
+vllm:num_requests_waiting{engine="1"} 0
 vllm:time_to_first_token_seconds_count{engine="1"} 12
 "#)
-    assert result.engines.len() == 1
-    assert result.engines[0].scope == "1"
-    assert result.engines[0].tokens == .Some(66)
-    assert result.engines[0].first_count == .Some(12)
+    assert result.engines.len() == 2
+    assert result.engines[0].scope == "0"
+    assert result.engines[0].tokens == .None
+    assert result.engines[0].waiting == .None
+    assert result.engines[0].cache == .None
+    assert result.engines[0].first_count == .None
+    assert result.engines[0].buckets.is_empty()
+    assert result.engines[1].scope == "1"
+    assert result.engines[1].tokens == .Some(66)
+    assert result.engines[1].waiting == .Some(0)
+    assert result.engines[1].first_count == .Some(12)
 }
