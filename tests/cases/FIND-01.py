@@ -901,7 +901,7 @@ def verify_listener_transitions_and_backoff(hub: Hub, admin: Client) -> None:
                 obs = point.get("observation") or {}
                 if obs.get("tick", 0) < drop_tick:
                     continue
-                for svc in (point.get("inference") or {}).get("services") or []:
+                for svc in point.get("inference") or []:
                     tps = svc.get("tokens_per_second")
                     if tps is not None and tps > 120:
                         raise AssertionError(
