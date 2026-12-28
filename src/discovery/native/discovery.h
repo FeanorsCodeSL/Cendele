@@ -14,6 +14,7 @@ struct binding {
     int family;
     bool local;
     bool duplicate;
+    bool wildcard;
     uint8_t duplicate_of;
 };
 

@@ -82,6 +82,7 @@ static void interface_addresses(struct binding *bindings, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         bindings[i].local = false;
         bindings[i].duplicate = false;
+        bindings[i].wildcard = false;
         bindings[i].duplicate_of = 0;
     }
     if (getifaddrs(&list) != 0) return;
@@ -132,18 +133,44 @@ static bool ipv6_dual_stack(const struct nlmsghdr *msg) {
     return false;
 }
 
+static bool same_wildcard(const struct binding *a, const struct binding *b,
+                          uint8_t flags, bool v4_ok, bool v6_ok) {
+    if (a->port != b->port) return false;
+    bool dual = v4_ok && v6_ok && flags == 4;
+    bool same_v4 = ((v4_ok && (flags & 1) != 0) || (v4_ok && v6_ok && (flags & 4) != 0)) &&
+        a->family == AF_INET && b->family == AF_INET;
+    bool same_v6 = v6_ok && (flags & 6) != 0 &&
+        a->family == AF_INET6 && b->family == AF_INET6;
+    return dual || same_v4 || same_v6;
+}
+
 static void apply_wildcards(const struct inspection *scan, bool v4_ok, bool v6_ok) {
     for (size_t i = 0; i < scan->count; ++i) {
         struct binding *a = &scan->bindings[i];
-        if (!a->local || scan->specific[i] || !scan->wildcard[i]) continue;
+        if (scan->specific[i] || !scan->wildcard[i]) continue;
         uint8_t flags = scan->wildcard[i];
+        a->wildcard = (v4_ok && (flags & 1) != 0 && a->family == AF_INET) ||
+            (v6_ok && (flags & 6) != 0 && a->family == AF_INET6) ||
+            (v4_ok && v6_ok && (flags & 4) != 0 && a->family == AF_INET);
+        if (!a->local) continue;
         for (size_t j = 0; j < i; ++j) {
             struct binding *prev = &scan->bindings[j];
-            if (!prev->local || scan->specific[j] || prev->port != a->port) continue;
-            bool dual = v4_ok && v6_ok && (flags & 4) != 0;
-            bool same_v4 = v4_ok && (flags & 1) != 0 && a->family == AF_INET && prev->family == AF_INET;
-            bool same_v6 = v6_ok && (flags & 6) != 0 && a->family == AF_INET6 && prev->family == AF_INET6;
-            if (dual || same_v4 || same_v6) {
+            if (!prev->local || scan->specific[j]) continue;
+            if (same_wildcard(a, prev, flags, v4_ok, v6_ok)) {
+                a->duplicate = true;
+                a->duplicate_of = (uint8_t)j;
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < scan->count; ++i) {
+        struct binding *a = &scan->bindings[i];
+        if (a->local || scan->specific[i] || !scan->wildcard[i]) continue;
+        uint8_t flags = scan->wildcard[i];
+        for (size_t j = 0; j < scan->count; ++j) {
+            struct binding *rep = &scan->bindings[j];
+            if (!rep->local || rep->duplicate || scan->specific[j]) continue;
+            if (same_wildcard(a, rep, flags, v4_ok, v6_ok)) {
                 a->duplicate = true;
                 a->duplicate_of = (uint8_t)j;
                 break;

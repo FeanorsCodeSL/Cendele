@@ -67,8 +67,7 @@ servers = [
     DualStackServer(("::", 8100), make_handler("DualStackV4")),
     DualStackServer(("::", 8102), make_handler("DualStackV6")),
     V6OnlyServer(("::", 8101), make_handler("IPv6Only")),
-    ThreadingHTTPServer(("127.0.0.1", 8101), make_handler("IPv4Loopback")),
-    ThreadingHTTPServer((eth0_ip, 8101), make_handler("IPv4Interface")),
+    ThreadingHTTPServer(("0.0.0.0", 8101), make_handler("IPv4Wildcard")),
 ]
 for server in servers:
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -115,8 +114,7 @@ def verify_dual_stack_dedup(hub: Hub, admin: Client) -> None:
                 ("127.0.0.1:8100", ["DualStackV4"]),
                 ("[::1]:8102", ["DualStackV6"]),
                 ("[::1]:8101", ["IPv6Only"]),
-                ("127.0.0.1:8101", ["IPv4Loopback"]),
-                (f"{eth0_ip}:8101", ["IPv4Interface"]),
+                ("127.0.0.1:8101", ["IPv4Wildcard"]),
             ]
             if services != expected:
                 raise AssertionError(f"Unexpected dual-stack deduplication: got {services}, expected {expected}")
@@ -126,6 +124,8 @@ def verify_dual_stack_dedup(hub: Hub, admin: Client) -> None:
                     raise AssertionError(f"Duplicate scrape reached dual-stack IPv4 binding: {req}")
                 if req["port"] == 8102 and req["dest"] == "127.0.0.1":
                     raise AssertionError(f"Duplicate scrape reached dual-stack IPv4 binding behind IPv6: {req}")
+                if req["port"] == 8101 and req["dest"] == eth0_ip:
+                    raise AssertionError(f"Duplicate scrape reached IPv4 wildcard behind IPv6-only listener: {req}")
     finally:
         docker("rm", "-fv", fixture)
 
@@ -160,8 +160,9 @@ class DualStackServer(ThreadingHTTPServer):
         super().server_bind()
 
 journal = threading.Lock()
+fault_switch = {"fail": False}
 
-def make_handler(model_name):
+def make_handler(model_name, check_fault=False):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
@@ -172,6 +173,16 @@ def make_handler(model_name):
             with journal:
                 print(json.dumps({"port": self.server.server_port, "dest": dest,
                                   "path": self.path, "model": model_name}), flush=True)
+            if check_fault and self.path == "/toggle-fault":
+                fault_switch["fail"] = True
+                self.send_response(204)
+                self.end_headers()
+                return
+            if check_fault and fault_switch["fail"]:
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if self.path == "/metrics":
                 body = (
                     "process_start_time_seconds 1.8e+09\\n"
@@ -191,7 +202,9 @@ eth0_ip = sys.argv[1]
 servers = [
     DualStackReuseServer(("::", 8103), make_handler("DualStackShared")),
     SpecificReuseServer((eth0_ip, 8103), make_handler("SpecificIPv4")),
-    DualStackServer(("::", 8104), make_handler("SwitchModel")),
+    DualStackServer(("::", 8104), make_handler("SwitchModel", check_fault=True)),
+    DualStackReuseServer(("::", 8106), make_handler("DualStackCoexist")),
+    SpecificReuseServer(("0.0.0.0", 8106), make_handler("IPv4WildcardCoexist")),
 ]
 for server in servers:
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -219,6 +232,8 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
                 {"ip": eth0_ip, "port": 8103},
                 {"ip": extra_ip, "port": 8104},
                 {"ip": "127.0.0.1", "port": 8104},
+                {"ip": "::1", "port": 8106},
+                {"ip": "127.0.0.1", "port": 8106},
             ],
         }
         OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -236,6 +251,20 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
                 row = agent_row()
                 return row["latest"] if row else None
 
+            def assert_uninterrupted_switch(row: dict, start_tick: int, end_tick: int) -> None:
+                seen_ticks = set()
+                for point in row["points"]:
+                    obs = point.get("observation")
+                    if not obs or obs["tick"] < start_tick or obs["tick"] > end_tick:
+                        continue
+                    seen_ticks.add(obs["tick"])
+                    switch_rows = [s for s in obs["services"] if s["endpoint"] in ("127.0.0.1:8104", f"{extra_ip}:8104")]
+                    if len(switch_rows) != 1 or not switch_rows[0]["available"] or switch_rows[0]["names"] != ["SwitchModel"]:
+                        raise AssertionError(f"Interface failover left a service gap or duplicate at tick {obs['tick']}: {switch_rows}")
+                expected_ticks = set(range(start_tick, end_tick + 1))
+                if seen_ticks != expected_ticks:
+                    raise AssertionError(f"Missing ticks during failover: missing={sorted(expected_ticks - seen_ticks)}")
+
             wait_until(lambda: bool((row := latest_for()) and row["tick"] >= 4 and row["services"]),
                        "Observing SO_REUSEPORT specific listener and initial loopback binding", timeout=22)
             before = latest_for()
@@ -245,6 +274,8 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
                 ("127.0.0.1:8103", ["DualStackShared"], True),
                 (f"{eth0_ip}:8103", ["SpecificIPv4"], True),
                 ("127.0.0.1:8104", ["SwitchModel"], True),
+                ("[::1]:8106", ["DualStackCoexist"], True),
+                ("127.0.0.1:8106", ["IPv4WildcardCoexist"], True),
             ]
             if initial != expected_initial:
                 raise AssertionError(f"Unexpected SO_REUSEPORT discovery: got {initial}, expected {expected_initial}")
@@ -272,18 +303,52 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
                 ("127.0.0.1:8103", ["DualStackShared"], True),
                 (f"{eth0_ip}:8103", ["SpecificIPv4"], True),
                 (f"{extra_ip}:8104", ["SwitchModel"], True),
+                ("[::1]:8106", ["DualStackCoexist"], True),
+                ("127.0.0.1:8106", ["IPv4WildcardCoexist"], True),
             ]
             if final != expected_final:
                 raise AssertionError(f"Deduplicated binding left stale evidence: got {final}, expected {expected_final}")
-            for point in row["points"]:
-                obs = point.get("observation")
-                if not obs or obs["tick"] < switch_tick or obs["tick"] > after["tick"]:
-                    continue
-                switch_rows = [s for s in obs["services"] if s["endpoint"] in ("127.0.0.1:8104", f"{extra_ip}:8104")]
-                if len(switch_rows) != 1 or not switch_rows[0]["available"] or switch_rows[0]["names"] != ["SwitchModel"]:
-                    raise AssertionError(f"Interface failover left a service gap or duplicate at tick {obs['tick']}: {switch_rows}")
+            assert_uninterrupted_switch(row, switch_tick, after["tick"])
             if "Service unavailable" in admin.request("/").expect(200).text:
                 raise AssertionError("Deduplicated binding produced a Service unavailable warning")
+
+            docker("network", "disconnect", network, hub.network)
+            connected = False
+            revert_tick = after["tick"]
+
+            def reverted() -> bool:
+                cur = latest_for()
+                return bool(cur and cur["tick"] >= revert_tick + 5 and
+                            any(s["endpoint"] == "127.0.0.1:8104" and s["available"] for s in cur["services"]))
+
+            wait_until(reverted, "Reverting to fallback binding after preferred interface removal", timeout=22)
+            reverted_row = agent_row()
+            assert reverted_row is not None
+            reverted_latest = reverted_row["latest"]
+            assert reverted_latest is not None
+            reverted_services = [(s["endpoint"], s["names"], s["available"]) for s in reverted_latest["services"]]
+            if reverted_services != expected_initial:
+                raise AssertionError(f"Removed preferred interface left stale evidence: got {reverted_services}, expected {expected_initial}")
+            assert_uninterrupted_switch(reverted_row, revert_tick, reverted_latest["tick"])
+            if "Service unavailable" in admin.request("/").expect(200).text:
+                raise AssertionError("Removed preferred interface produced a stale Service unavailable warning")
+
+            docker("exec", fixture, "python3", "-c",
+                   "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8104/toggle-fault').read()")
+            docker("network", "connect", "--ip", extra_ip, network, hub.network)
+            connected = True
+            outage_tick = reverted_latest["tick"]
+
+            def outage_preserved() -> bool:
+                cur = latest_for()
+                if not cur or cur["tick"] < outage_tick + 4:
+                    return False
+                rows = [s for s in cur["services"] if s["endpoint"] == f"{extra_ip}:8104"]
+                return bool(rows and rows[0]["available"] is False and (rows[0].get("missing_seconds") or 0) >= 3)
+
+            wait_until(outage_preserved, "Preserving real service outage across representative failover", timeout=22)
+            if "Service unavailable" not in admin.request("/").expect(200).text:
+                raise AssertionError("Real outage during failover disappeared from the dashboard")
     finally:
         if fixture:
             docker("rm", "-fv", fixture)

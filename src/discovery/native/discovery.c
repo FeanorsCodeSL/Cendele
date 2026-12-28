@@ -17,6 +17,7 @@ struct source {
     size_t saved;
     bool was_local;
     bool observed;
+    bool was_wildcard;
     bool refresh;
     CURL *request;
     size_t limit;
@@ -117,13 +118,23 @@ static void acquire(bool inventory, uint64_t until) {
             struct binding *b = &bindings[i];
             if (b->local && !s->was_local) s->due = 0;
             s->was_local = b->local;
-            if (b->duplicate) {
-                if (s->observed && b->duplicate_of < count) sources[b->duplicate_of].due = 0;
-                if (s->saved) memset(s->cache, 0, s->saved);
-                s->saved = 0;
-                s->due = 0;
-                s->observed = false;
+            if (!b->duplicate) continue;
+            if (!b->local && !s->was_wildcard) continue;
+            if (s->observed && b->duplicate_of < count) {
+                struct source *rep = &sources[b->duplicate_of];
+                rep->due = 0;
+                if (!rep->observed && s->saved) {
+                    memcpy(rep->cache, s->cache, s->saved);
+                    rep->saved = s->saved;
+                    rep->observed = true;
+                    rep->was_wildcard = true;
+                }
             }
+            if (s->saved) memset(s->cache, 0, s->saved);
+            s->saved = 0;
+            s->due = 0;
+            s->observed = false;
+            s->was_wildcard = false;
         }
     }
     for (size_t i = 0; i < count; ++i) {
@@ -155,8 +166,12 @@ static void acquire(bool inventory, uint64_t until) {
         if (!curl_easy_getinfo(message->easy_handle, CURLINFO_PRIVATE, &s) &&
             !curl_easy_getinfo(message->easy_handle, CURLINFO_RESPONSE_CODE, &status) &&
             status == 200) {
+            size_t idx = (size_t)(s - sources);
             s->accepted = true;
-            if (!inventory) s->observed = true;
+            if (!inventory) {
+                s->observed = true;
+                s->was_wildcard = bindings[idx].wildcard;
+            }
         }
     }
     for (size_t i = 0; i < count; ++i) {
