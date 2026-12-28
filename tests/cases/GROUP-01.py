@@ -1,5 +1,7 @@
 import json
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from agents import report, require_private
@@ -233,12 +235,34 @@ class Membership(HistoryCase):
         proposal = self.group("unresolved", NORTH, SOUTH)
         csrf = self.admin.request("/matches").expect(200).csrf()
         path = f"/api/v1/matches/{proposal['id']}/confirm"
-        with hold_database_lock(self.hub, "IMMEDIATE"):
-            reply = self.admin.request(path, {"csrf": csrf, "revision": proposal["revision"]}).expect(200)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with hold_database_lock(self.hub, "IMMEDIATE") as lock:
+                pending = pool.submit(
+                    self.admin.request, path, {"csrf": csrf, "revision": proposal["revision"]}
+                )
+                time.sleep(0.3)
+                self.assertFalse(pending.done())
+                lock.release()
+                reply = pending.result().expect(200)
         require_private(reply)
         confirmed = json.loads(reply.text)
         self.assertEqual(confirmed["status"], "confirmed")
         self.assertEqual(confirmed, self.group("confirmed", NORTH, SOUTH))
+        self.send(*PARTIAL, model="Cedar")
+        updated = self.group("unresolved", NORTH, SOUTH)
+        csrf_dismiss = self.admin.request("/matches").expect(200).csrf()
+        dismiss_path = f"/api/v1/matches/{updated['id']}/dismiss"
+        with hold_database_lock(self.hub, "IMMEDIATE") as lock:
+            self.admin.request(
+                dismiss_path, {"csrf": csrf_dismiss, "revision": updated["revision"]}
+            ).expect(503)
+            lock.release()
+        dismissed = json.loads(
+            self.admin.request(
+                dismiss_path, {"csrf": csrf_dismiss, "revision": updated["revision"]}
+            ).expect(200).text
+        )
+        self.assertEqual(dismissed["status"], "dismissed")
 
 
 if __name__ == "__main__":

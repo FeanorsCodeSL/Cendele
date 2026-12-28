@@ -101,13 +101,40 @@ class Registration(unittest.TestCase):
 
     def test_pairing_waits_through_brief_database_lock(self) -> None:
         csrf = self.admin.request(NEW_SPARK).expect(200).csrf()
-        with hold_database_lock(self.hub, "IMMEDIATE"):
-            reply = self.admin.request(NEW_SPARK, {"name": "BusyLockSpark", "csrf": csrf}).expect(200)
-        code = re.search(r'<code id="pair-code">([0-9a-f]{32})</code>', reply.text)
-        self.assertIsNotNone(code)
-        with hold_database_lock(self.hub, "IMMEDIATE"):
-            credential = pair(self.hub, code[1])
-        self.assertEqual(self.row("BusyLockSpark")["id"], credential.id)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with hold_database_lock(self.hub, "IMMEDIATE") as lock:
+                pending_issue = pool.submit(
+                    self.admin.request, NEW_SPARK, {"name": "BusyLockSpark", "csrf": csrf}
+                )
+                time.sleep(0.3)
+                self.assertFalse(pending_issue.done())
+                lock.release()
+                reply = pending_issue.result().expect(200)
+            code = re.search(r'<code id="pair-code">([0-9a-f]{32})</code>', reply.text)
+            self.assertIsNotNone(code)
+            with hold_database_lock(self.hub, "IMMEDIATE") as lock:
+                pending_pair = pool.submit(pair, self.hub, code[1])
+                time.sleep(0.3)
+                self.assertFalse(pending_pair.done())
+                lock.release()
+                credential = pending_pair.result()
+            self.assertEqual(self.row("BusyLockSpark")["id"], credential.id)
+            reader = Client(self.hub)
+            reader.sign_in()
+            csrf_blocked = self.admin.request(NEW_SPARK).expect(200).csrf()
+            with hold_database_lock(self.hub, "IMMEDIATE") as lock:
+                blocked_write = pool.submit(
+                    self.admin.request, NEW_SPARK, {"name": "ExhaustedLockSpark", "csrf": csrf_blocked}
+                )
+                time.sleep(0.15)
+                self.assertFalse(blocked_write.done())
+                read_start = time.monotonic()
+                reader.request(SNAPSHOT).expect(200)
+                read_elapsed = time.monotonic() - read_start
+                self.assertLess(read_elapsed, 2.8)
+                blocked_write.result().expect(503)
+                lock.release()
+            self.admin.request(NEW_SPARK, {"name": "ExhaustedLockSpark", "csrf": csrf_blocked}).expect(200)
 
     def test_two_simultaneous_uses_have_one_winner(self) -> None:
         name = "Shared code"
@@ -265,6 +292,43 @@ class NativeService(unittest.TestCase):
             with receiver(hub) as server, native_agent(server) as agent:
                 agent.pair(secrets.token_hex(16), hub.issuer_digest(), reject=True)
                 self.assertNotIn("request", docker("logs", server))
+
+    def test_native_agent_replacement_handles_lock_over_one_second_and_timeout_exhaustion(self) -> None:
+        with installation(native_arch()) as hub:
+            hub.init()
+            hub.start()
+            admin = Client(hub)
+            admin.sign_in()
+            with native_agent(hub.server) as agent, ThreadPoolExecutor(max_workers=2) as pool:
+                agent.pair(issue_code(admin, "Contended Spark"), hub.issuer_digest())
+                agent.start()
+                initial = readings(lambda: snapshot(admin), ["Contended Spark"])
+                identity = initial["Contended Spark"]["id"]
+                agent.stop()
+                replacement = issue_code(admin, "Contended Spark", identity)
+                with hold_database_lock(hub, "IMMEDIATE") as lock:
+                    pending = pool.submit(agent.pair, replacement, hub.issuer_digest())
+                    time.sleep(1.2)
+                    self.assertFalse(pending.done())
+                    lock.release()
+                    pending.result()
+                agent.start()
+                replaced = readings(lambda: snapshot(admin), ["Contended Spark"], initial, restarted="Contended Spark")
+                self.assertEqual(replaced["Contended Spark"]["id"], identity)
+                agent.stop()
+                second = issue_code(admin, "Contended Spark", identity)
+                with hold_database_lock(hub, "IMMEDIATE") as lock:
+                    output = agent.pair(second, hub.issuer_digest(), reject=True)
+                    self.assertIn("no confirmation from the hub", output.lower())
+                    lock.release()
+                agent.start()
+                preserved = readings(lambda: snapshot(admin), ["Contended Spark"], replaced, restarted="Contended Spark")
+                self.assertEqual(preserved["Contended Spark"]["id"], identity)
+                agent.stop()
+                agent.pair(second, hub.issuer_digest())
+                agent.start()
+                recovered = readings(lambda: snapshot(admin), ["Contended Spark"], preserved, restarted="Contended Spark")
+                self.assertEqual(recovered["Contended Spark"]["id"], identity)
 
 
 @contextmanager

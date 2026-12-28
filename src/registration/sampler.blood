@@ -58,7 +58,8 @@ priv fn collect(tick: u64, deadline_ns: u64) -> Observation needs { Agent, std.s
 priv fn budget_ms(until: u64) -> u64 needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     if now >= until { return 0 }
-    (until - now) / 1000000
+    let remaining = (until - now) / 1000000
+    if remaining > 1000 { 1000 } else { remaining }
 }
 
 priv fn deliver(hub: str, mut state: Upload, mut sample: Observation, until: u64) -> i32 needs { Agent, std.sys.Clock } {

@@ -10,7 +10,7 @@
 #define ISSUER_KEY "/data/issuer.key"
 #define ACTIVE_CERT "/data/active.pem"
 #define HUB_DB "/data/hub.db"
-#define HUB_DB_BUSY_TIMEOUT_MS 5000
+#define HUB_DB_BUSY_TIMEOUT_MS 1500
 #define TOKEN_LENGTH 64
 #define HOST_LENGTH 253
 #define PASSWORD_LIMIT 256

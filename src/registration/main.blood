@@ -64,7 +64,7 @@ priv fn pair(hub: str, fingerprint: str) -> u8 needs { Agent, std.sys.Stdio } {
         std.sys.Stdio.eprintln("Enter the full code from Add Spark.")
         return 1
     }
-    let status = Agent.post("$hub/api/v1/pair", "{\"code\":\"$code\"}", 1000)
+    let status = Agent.post("$hub/api/v1/pair", "{\"code\":\"$code\"}", 4000)
     if status != 201 {
         match status {
             -1 => std.sys.Stdio.eprintln("Hub identity verification failed."),

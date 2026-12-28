@@ -8,7 +8,7 @@ Read this for the native agent's session handshake, monotonic one-second samplin
 1. `cendele agent run` in `src/registration/main.blood` calls `saved_registration()`, which opens `/var/lib/cendele` (`agent_open_state(false)`), loads `/var/lib/cendele/agent.json` (`agent_load`), and validates `hub`, `fingerprint`, `id`, and `token`; invalid or missing state exits `1`.
 2. `Agent.connect(saved.fingerprint, saved.token)` initializes the pinned OpenSSL-backed libcurl handle (see [Pairing, credentials, and agent installation](pairing.md)) with `Authorization: Bearer <token>`. Failure exits `1`.
 3. `run_agent` in `src/registration/sampler.blood` calls `start_collectors()` once and enters the one-second sampling loop with an empty `Upload.generation` and `Upload.sequence = 0`.
-4. Whenever `state.generation` is empty (initial start, Hub restart, or session conflict), `deliver` posts `{}` to `POST <hub>/api/v1/session` with timeout `budget_ms(next)` (capped at `1000` ms by `agent_post`).
+4. Whenever `state.generation` is empty (initial start, Hub restart, or session conflict), `deliver` posts `{}` to `POST <hub>/api/v1/session` with timeout `budget_ms(next)` (clamped to `1000` ms in `sampler.blood`).
 5. On the Hub, `authenticated_request` in `src/registration/ingest.blood` requires an absent `Origin` header, matching `Host`, and `Authorization: Bearer <64-lowercase-hex>` (maximum 71 bytes read; missing, malformed, or unmatched tokens return `401`; database errors return `503`).
 6. `open_agent_session` verifies the body decodes as `SessionRequest` (`400` otherwise), generates a 64-lowercase-hex `generation`, and calls `hub_agent_session` in `src/registration/native/hub_registration.c` to upsert `TEMP TABLE live(id, generation, sequence=0, tick=-1)` (preserving any existing `latest` and `latest_slot` until overwritten or evicted). Success returns `201` `{"generation":"<64-hex>"}`; storage or RNG failures return `503`.
 7. If the agent receives a non-`201` status it returns that status to backoff handling; if the decoded `generation` is not 64 hex characters, `deliver` returns `0` (triggering backoff).
@@ -53,7 +53,7 @@ Read this for the native agent's session handshake, monotonic one-second samplin
 
 - Sampling cadence: 1 second monotonic; `tick` starts at `1` and skips overdue ticks.
 - Collection deadline: `500` ms from tick start (`now + 500_000_000` ns).
-- Upload timeout: remaining tick budget `budget_ms(next)`, capped at `1000` ms by `agent_post`; `0` ms skips upload and enters backoff.
+- Upload timeout: remaining tick budget `budget_ms(next)`, clamped to `1000` ms in `sampler.blood`; `0` ms skips upload and enters backoff.
 - Request body cap: 64 KiB (`65536` bytes) enforced on both agent and Hub (`413`).
 - `Authorization` header cap on Hub: 71 bytes (`"Bearer "` plus 64 lowercase hex characters).
 - Backoff sequence: 1, 2, and 4 ticks (seconds), capped at 4 ticks; at most one upload in flight and no backlog queue.
