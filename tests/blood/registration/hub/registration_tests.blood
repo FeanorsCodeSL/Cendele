@@ -17,6 +17,9 @@ test "text stays literal in both a heading and a hidden form field" {
 
 test "memory displayed in GiB rounds to hundredths including a carry and measured zero" {
     assert(memory_reading(0) == "0 GiB")
+    assert(memory_reading(1) == "<0.01 GiB")
+    assert(memory_reading(5368709) == "<0.01 GiB")
+    assert(memory_reading(5368710) == "0.01 GiB")
     assert(memory_reading(1073741823) == "1 GiB")
     assert(memory_reading(1107296256) == "1.03 GiB")
     assert(memory_reading(1610612736) == "1.5 GiB")

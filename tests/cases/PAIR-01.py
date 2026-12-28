@@ -295,6 +295,28 @@ class Registration(unittest.TestCase):
         agent.send(self.hub, report(fresh, 1)).expect(204)
         self.assertEqual(self.row(name)["latest"], report(fresh, 1))
 
+    def test_initial_render_distinguishes_tiny_nonzero_memory_from_zero(self) -> None:
+        tiny = pair(self.hub, issue_code(self.admin, "Tiny Memory"))
+        zero = pair(self.hub, issue_code(self.admin, "Zero Memory"))
+        tiny.send(self.hub, report(
+            tiny.session(self.hub), 1,
+            measurements={"memory_total": 1 << 30, "memory_available": 5368709},
+        )).expect(204)
+        zero.send(self.hub, report(
+            zero.session(self.hub), 1,
+            measurements={"memory_total": 1 << 30, "memory_available": 0},
+        )).expect(204)
+        overview = self.admin.request("/").expect(200).text
+        for agent, expected in ((tiny, "&lt;0.01 GiB"), (zero, "0 GiB")):
+            detail = self.admin.request(f"/sparks/{agent.id}").expect(200).text
+            for page in (overview, detail):
+                match = re.search(
+                    rf'data-agent="{agent.id}".*?<strong data-memory>([^<]+)</strong>',
+                    page, re.S,
+                )
+                self.assertIsNotNone(match)
+                self.assertEqual(match[1], expected)
+
 
 class NativeService(unittest.TestCase):
     def test_three_local_agents_reconnect_with_private_state_and_real_memory(self) -> None:
