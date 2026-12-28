@@ -8,6 +8,7 @@
 static sqlite3 *window;
 static char boot[33];
 static int64_t wall_epoch;
+static uint64_t admitted_sequence;
 
 uint64_t hub_history_clock(const char *query, size_t length) {
 #ifdef CENDELE_TESTING
@@ -51,6 +52,7 @@ int64_t hub_history_wall(uint64_t slot) {
 bool hub_history_start(const char *identity, size_t size) {
     if (size != sizeof boot - 1 || sqlite3_open(":memory:", &window)) return false;
     wall_epoch = hub_now() - (int64_t)(hub_history_clock(NULL, 0) / 1000);
+    admitted_sequence = 0;
     memcpy(boot, identity, size);
     return sqlite3_exec(window,
         "PRAGMA temp_store=MEMORY;"
@@ -58,11 +60,13 @@ bool hub_history_start(const char *identity, size_t size) {
         "CREATE TABLE source(id TEXT, slot INTEGER, observation TEXT);"
         "CREATE INDEX source_agent ON source(id);"
         "CREATE INDEX source_slot ON source(slot);"
-        "CREATE TABLE pending(id TEXT PRIMARY KEY, slot INTEGER, ms INTEGER, keys TEXT, point TEXT);"
-        "CREATE TABLE points(revision INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, slot INTEGER, point TEXT,"
-            "UNIQUE(id,slot));"
+        "CREATE TABLE pending(id TEXT, slot INTEGER, ms INTEGER, admitted INTEGER, keys TEXT, point TEXT, "
+            "PRIMARY KEY(id,slot));"
+        "CREATE TABLE points(revision INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, slot INTEGER, admitted INTEGER, "
+            "point TEXT, UNIQUE(id,slot));"
         "CREATE INDEX point_expiry ON points(slot);"
         "CREATE INDEX point_changes ON points(id,revision);"
+        "CREATE INDEX point_latest ON points(id,admitted DESC);"
         "CREATE TABLE seen(id TEXT, name TEXT, slot INTEGER, ms INTEGER, PRIMARY KEY(id,name));"
         "CREATE INDEX sensor_expiry ON seen(slot);"
         "CREATE INDEX sensor_age ON seen(id,ms DESC);",
@@ -91,12 +95,14 @@ void hub_history_add(const char *id, size_t length, const char *anchor, size_t a
     bind_text(contact, 1, id, length);
     bind_text(contact, 2, anchor, anchor_size);
     run(contact);
-    sqlite3_stmt *incoming = prepare("INSERT OR REPLACE INTO pending VALUES(?,?,?,?,?)");
+    uint64_t admitted = ++admitted_sequence;
+    sqlite3_stmt *incoming = prepare("INSERT OR REPLACE INTO pending VALUES(?,?,?,?,?,?)");
     bind_text(incoming, 1, id, length);
     sqlite3_bind_int64(incoming, 2, slot);
     sqlite3_bind_int64(incoming, 3, ms);
-    bind_text(incoming, 4, keys, keys_size);
-    bind_text(incoming, 5, point, point_size);
+    sqlite3_bind_int64(incoming, 4, admitted);
+    bind_text(incoming, 5, keys, keys_size);
+    bind_text(incoming, 6, point, point_size);
     run(incoming);
     sqlite3_stmt *append = prepare("INSERT INTO source VALUES(?,?,?)");
     bind_text(append, 1, id, length);
@@ -116,9 +122,11 @@ static void advance(const char *sql, uint64_t slot) {
 }
 
 void hub_history_advance(uint64_t now, uint64_t oldest) {
-    advance("INSERT OR REPLACE INTO points(id,slot,point) SELECT id,slot,point FROM pending WHERE slot<=?", now);
-    advance("INSERT OR REPLACE INTO seen SELECT p.id,j.value,p.slot,p.ms FROM pending p,json_each(p.keys) j "
-            "WHERE p.slot<=?", now);
+    advance("INSERT OR REPLACE INTO points(id,slot,admitted,point) SELECT id,slot,admitted,point FROM pending "
+            "WHERE slot<=? ORDER BY slot", now);
+    advance("INSERT INTO seen SELECT p.id,j.value,p.slot,p.ms FROM pending p,json_each(p.keys) j "
+            "WHERE p.slot<=? ORDER BY p.slot,p.ms "
+            "ON CONFLICT(id,name) DO UPDATE SET slot=max(seen.slot,excluded.slot),ms=max(seen.ms,excluded.ms)", now);
     advance("DELETE FROM pending WHERE slot<=?", now);
     advance("DELETE FROM points WHERE slot<?", oldest);
     advance("DELETE FROM source WHERE slot<?", oldest);
@@ -146,7 +154,7 @@ static const struct { const char *kind; const char *sql; } reads[] = {
     {"source", "SELECT '['||coalesce(group_concat(observation),'')||']' FROM "
                "(SELECT observation FROM source WHERE id=?1 ORDER BY rowid)"},
     {"point", "SELECT point FROM points WHERE id=?1 AND slot=?2"},
-    {"latest", "SELECT json_extract(point,'$.observation') FROM points WHERE id=?1 ORDER BY revision DESC LIMIT 1"},
+    {"latest", "SELECT json_extract(point,'$.observation') FROM points WHERE id=?1 ORDER BY admitted DESC LIMIT 1"},
     {"freshness", "SELECT json_group_object(name,max(0,?2-ms)) FROM "
                   "(SELECT name,ms FROM seen WHERE id=?1 ORDER BY ms DESC LIMIT 1024)"},
     {"points", "SELECT '['||coalesce(group_concat(point),'')||']' FROM "
@@ -183,7 +191,8 @@ void hub_history_revise(const char *id, size_t length, uint64_t slot, const char
     const char *queries[] = {
         "UPDATE pending SET point=json_replace(point,?3,json(?4)) WHERE id=?1 AND slot=?2 "
             "AND json_type(point,?3) IS NOT NULL AND json_extract(point,?3) IS NOT json(?4)",
-        "INSERT OR REPLACE INTO points(id,slot,point) SELECT id,slot,json_replace(point,?3,json(?4)) "
+        "INSERT OR REPLACE INTO points(id,slot,admitted,point) "
+            "SELECT id,slot,admitted,json_replace(point,?3,json(?4)) "
             "FROM points WHERE id=?1 AND slot=?2 AND json_type(point,?3) IS NOT NULL "
             "AND json_extract(point,?3) IS NOT json(?4)"
     };

@@ -31,4 +31,4 @@ Product contract for selecting a slowdown on the shared 15-minute timeline and c
 | VIEW-01 | AC5 | `tests/cases/VIEW-01.py::SharedTimeline.test_disconnected_recovery_contact_loss_and_selection_expiry`, `tests/cases/VIEW-01.py::OverviewEdgeStates.test_memory_marker_alignment_port_summary_states_and_initial_disconnect`, `tests/live/VIEW-01.py::main` |
 | VIEW-01 | AC6 | `tests/cases/VIEW-01.py::SharedTimeline.test_disconnected_recovery_contact_loss_and_selection_expiry` |
 | VIEW-01 | AC7 | `tests/cases/VIEW-01.py::SharedTimeline.test_disconnected_recovery_contact_loss_and_selection_expiry`, `tests/cases/VIEW-01.py::SharedTimeline.test_another_hub_boot_cannot_select_the_same_slot` |
-| VIEW-01 | AC8 | `tests/cases/VIEW-01.py::SharedTimeline.test_confirmation_and_replacement_do_not_rewrite_historical_totals` |
+| VIEW-01 | AC8 | `tests/cases/VIEW-01.py::SharedTimeline.test_confirmation_and_replacement_do_not_rewrite_historical_totals`, `tests/cases/VIEW-01.py::SharedTimeline.test_late_revision_after_decision_replacement_preserves_historical_totals` |

@@ -95,11 +95,13 @@ test "a stale worker blocks an otherwise fresh deployment and cannot be confirme
 test "a pending model cannot affect the deployment until its assigned second" {
     let state = MembershipState { choices: [] }
     let head = steady_peer("head", match_reading(3, true))
+    head.admitted = 1
     let reading = match_reading(4, true)
     reading.services[0].generation = "incoming"
     let incoming = match_source("head", reading, 4, 3700, .Some(head.clone()))
+    incoming.admitted = 2
     state.sources.insert("head", head)
-    state.pending.insert("head", incoming)
+    state.pending.insert("head|4", incoming)
     advance_membership(mut state, 3)
     let current = match_candidates(membership_sources(state), 3999)
     assert current[0].row.generation == "run"
@@ -115,4 +117,74 @@ test "the volatile membership cache drops an expired source even without further
     assert state.sources.contains("head")
     advance_membership(mut state, 903)
     assert state.sources.is_empty()
+}
+
+test "a re-anchored live source preserves an older held future slot without rewinding live" {
+    let state = MembershipState { choices: [] }
+    let held = match_source("head", match_reading(2, true), 4, 3880, .None)
+    held.admitted = 2
+    let stopped = match_reading(5, false)
+    stopped.peers.clear()
+    let live = match_source("head", stopped, 3, 3920, .Some(held.clone()))
+    live.admitted = 3
+    state.sources.insert("head", live)
+    state.pending.insert("head|4", held)
+    advance_membership(mut state, 4)
+    assert match_candidates(membership_sources(state), 4000).is_empty()
+    let (at_slot, overridden) = slot_sources(state, 4)
+    assert overridden
+    let slot_rows = match_candidates(at_slot, 4000)
+    assert slot_rows.len() == 1
+    assert slot_rows[0].row.head == "head"
+    assert slot_rows[0].row.model == "Model"
+    advance_membership(mut state, 6)
+    assert state.preserved.is_empty()
+}
+
+test "slot_sources excludes later-slot sources and choices_at respects decision bounds" {
+    let state = MembershipState { choices: [] }
+    let head = match_source("head", match_reading(2, true), 4, 3880, .None)
+    head.admitted = 2
+    let worker_at_4 = match_source("worker", match_reading(1, false), 4, 4000, .None)
+    worker_at_4.admitted = 3
+    let detached = match_reading(2, false)
+    detached.peers.clear()
+    let worker_at_5 = match_source("worker", detached, 5, 5000, .Some(worker_at_4.clone()))
+    worker_at_5.admitted = 4
+    let newcomer = match_source("newcomer", detached, 5, 5000, .None)
+    newcomer.admitted = 5
+    state.preserved.insert("head|4", head.clone())
+    state.preserved.insert("worker|4", worker_at_4)
+    state.sources.insert("worker", worker_at_5)
+    state.sources.insert("newcomer", newcomer)
+    let (at_4, overridden) = slot_sources(state, 4)
+    assert overridden
+    assert at_4.len() == 2
+    let rows = match_candidates(at_4, 4999)
+    assert rows.len() == 1
+    assert rows[0].row.status == "unresolved"
+    assert rows[0].row.workers == ["worker"]
+    let choice = MatchChoice {
+        id: rows[0].row.id.clone()
+        head: "head"
+        identity: rows[0].identity.clone()
+        evidence: rows[0].evidence.clone()
+        workers: ["worker"]
+        status: "confirmed"
+    }
+    let at_4_map = source_map(at_4)
+    state.choices.push(choice.clone())
+    state.decided.insert(choice.id.clone(), 5)
+    assert choices_at(state, 4, at_4_map, rows, 4999).is_empty()
+    assert choices_at(state, 5, at_4_map, rows, 4999).len() == 1
+    state.choices.clear()
+    let _ = state.decided.remove(choice.id)
+    state.retired.push(RetiredChoice { choice, since: 3, until: 5 })
+    assert choices_at(state, 4, at_4_map, rows, 4999).len() == 1
+    assert choices_at(state, 5, at_4_map, rows, 4999).is_empty()
+    let detached_at_4: Vec<MatchSource> = [head, match_source("worker", detached, 4, 4950, .None)]
+    let detached_rows = match_candidates(detached_at_4, 4950)
+    assert choices_at(state, 4, source_map(detached_at_4), detached_rows, 4950).is_empty()
+    advance_membership(mut state, 6)
+    assert state.retired.is_empty()
 }
