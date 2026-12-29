@@ -127,20 +127,24 @@ class ReleaseFixtureServer:
             self.thread.join(timeout=5)
 
 
-def package_release_dir(version: str, out_dir: Path, arch: str = "arm64") -> None:
+def run_packager(version: str, out_dir: Path, *options: str) -> subprocess.CompletedProcess[str]:
     agent_dir = os.environ["CENDELE_EXPORT_AGENT_ARM64"]
     measure_amd64 = os.environ["CENDELE_EXPORT_MEASURE_AMD64"]
     measure_arm64 = os.environ["CENDELE_EXPORT_MEASURE_ARM64"]
-    res = run_cmd([
+    return run_cmd([
         sys.executable,
         str(ROOT / "scripts" / "package.py"),
         "--version", version,
         "--out", str(out_dir),
         "--agent-dir", agent_dir,
-        "--agent-arch", arch,
         "--measure-amd64-dir", measure_amd64,
         "--measure-arm64-dir", measure_arm64,
+        *options,
     ])
+
+
+def package_release_dir(version: str, out_dir: Path) -> None:
+    res = run_packager(version, out_dir)
     if res.returncode != 0:
         raise AssertionError(f"package.py failed: {res.stderr}\n{res.stdout}")
 
@@ -757,6 +761,177 @@ finally:
 
 
 class ReleasePackagingAndDebLifecycle(unittest.TestCase):
+    def test_packaging_rejects_missing_or_duplicate_removal_includes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cendele-invalid-script-") as tmp:
+            out = Path(tmp) / "release"
+            for flag, name in (("--agent-installer-sh", "install-agent.sh"), ("--agent-uninstall-sh", "uninstall.sh")):
+                template = ROOT / "deploy" / "agent" / name
+                broken = Path(tmp) / name
+                for copies in (0, 2):
+                    with self.subTest(script=name, copies=copies):
+                        broken.write_bytes(b"#!/bin/sh\n" + template.read_bytes() * copies)
+                        res = run_packager("v0.1.0", out, flag, str(broken))
+                        self.assertEqual(res.returncode, 2, res.stderr)
+                        self.assertIn(name, res.stderr)
+                        self.assertFalse(out.exists())
+
+    def test_purge_retries_busy_account_and_preserves_shared_groups(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cendele-purge-") as tmp:
+            package_release_dir("v0.1.0", Path(tmp))
+            script = r"""
+set -eu
+tar -xzf /release/cendele-agent_0.1.0_linux_arm64.tar.gz -C /tmp
+bundle=/tmp/cendele-agent_0.1.0_linux_arm64
+mkdir /tmp/installer /tmp/uninstaller
+cp /release/install-agent.sh /tmp/installer/
+cp "$bundle/uninstall.sh" /tmp/uninstaller/
+meta=/var/lib/cendele-install
+account=$meta/created-account
+unit=/etc/systemd/system/cendele-agent.service
+binary=/usr/local/bin/cendele
+
+install_agent() {
+    case "$method" in
+        deb|installer-deb) dpkg --force-depends -i /release/cendele-agent_0.1.0_arm64.deb ;;
+        checkout-*) sh /checkout/install.sh "$bundle/cendele" ;;
+        *) sh "$bundle/install.sh" "$bundle/cendele" ;;
+    esac
+    test "$(stat -c %u:%a "$account")" = 0:600
+    test "$(stat -c %u:%a "$meta/configured")" = 0:600
+}
+
+remove_agent() {
+    case "$method" in
+        deb) dpkg -P cendele-agent ;;
+        installer-*) sh /tmp/installer/install-agent.sh uninstall --purge ;;
+        tarball) sh /tmp/uninstaller/uninstall.sh --purge ;;
+        checkout-installer) sh /checkout/install-agent.sh uninstall --purge ;;
+        checkout-uninstaller) sh /checkout/uninstall.sh --purge ;;
+    esac
+}
+
+for method in deb installer-deb installer-tarball tarball checkout-installer checkout-uninstaller; do
+    echo "Testing $method"
+    for membership in primary supplementary; do
+        install_agent
+        case "$membership" in
+            primary) useradd --system -g cendele other ;;
+            supplementary) useradd --system -g users -G cendele other ;;
+        esac
+        remove_agent
+        if getent passwd cendele; then exit 1; fi
+        getent group cendele
+        id -Gn other | grep -qw cendele
+        userdel other
+        groupdel cendele
+    done
+
+    install_agent
+    setpriv --reuid=cendele --regid=cendele --clear-groups sh -c 'touch /var/lib/cendele/ready; exec sleep 120' &
+    busy=$!
+    until test -e /var/lib/cendele/ready; do
+        kill -0 "$busy"
+        sleep .01
+    done
+    test "$(stat -c %u /proc/$busy)" = "$(id -u cendele)"
+    test -d "/proc/$busy/root"
+    if remove_agent 2>/tmp/purge.err; then
+        cat /tmp/purge.err >&2
+        getent passwd cendele
+        ls -l "$account" || true
+        echo "$method reported success with a busy account" >&2
+        exit 1
+    else
+        rc=$?
+    fi
+    cat /tmp/purge.err >&2
+    grep -q 'stop its processes and retry the same purge command' /tmp/purge.err
+    case "$method" in deb|installer-deb) test "$rc" = 1 ;; esac
+    getent passwd cendele
+    test "$(stat -c %u:%a "$account")" = 0:600
+    test ! -e "$meta/configured"
+    test ! -e /var/lib/cendele
+    test ! -e /etc/cendele
+    kill "$busy"
+    wait "$busy" || true
+    mkdir /etc/cendele
+    touch /etc/cendele/foreign
+    remove_agent
+    remove_agent
+    test ! -e "$meta"
+    test ! -e /var/lib/cendele
+    test -f /etc/cendele/foreign
+    rm /etc/cendele/foreign
+    rmdir /etc/cendele
+    test ! -e "$unit"
+    test ! -e "$binary"
+    if getent passwd cendele || getent group cendele; then exit 1; fi
+done
+
+echo 'exit 70' > /tmp/installer/removal.sh
+echo 'exit 70' > /tmp/uninstaller/removal.sh
+for method in deb installer-tarball tarball; do
+    echo "Testing $method ownership"
+    install_agent
+    touch /var/lib/cendele/credential
+    mv /etc/cendele /tmp/owned
+    ln -s /tmp/owned /etc/cendele
+    if remove_agent; then exit 1; fi
+    test -L /etc/cendele
+    test -f /var/lib/cendele/credential
+    test -f "$account"
+    rm /etc/cendele
+    mv /tmp/owned /etc/cendele
+
+    chown cendele "$account" "$meta/configured"
+    remove_agent
+    getent passwd cendele
+    test -f /var/lib/cendele/credential
+    test -d /etc/cendele
+    test -f "$account"
+    test -f "$meta/configured"
+    rm "$account" "$meta/configured"
+    sh "$bundle/install.sh" "$bundle/cendele"
+    test ! -e "$account"
+    sh /tmp/uninstaller/uninstall.sh --purge
+    test ! -e /var/lib/cendele
+    getent passwd cendele
+    userdel cendele
+done
+
+method=tarball
+sed -i '/^USERGROUPS_ENAB/cUSERGROUPS_ENAB no' /etc/login.defs
+install_agent
+remove_agent
+if getent group cendele; then exit 1; fi
+install_agent
+usermod -s /bin/bash cendele
+mv "$unit" /tmp/custom-unit
+ln -s /tmp/custom-unit "$unit"
+sh /tmp/uninstaller/uninstall.sh --force
+test -L "$unit"
+test -x "$binary"
+rm "$unit"
+printf 'Custom unit\n' > "$unit"
+sh /tmp/uninstaller/uninstall.sh
+test -f "$unit"
+test -x "$binary"
+sh /tmp/uninstaller/uninstall.sh --force --purge
+test ! -e "$unit"
+test ! -e "$binary"
+getent passwd cendele
+echo "PURGE_OK"
+"""
+            res = run_cmd([
+                "docker", "run", "--rm", "--network", "none", "--cap-add", "SYS_PTRACE",
+                "--platform", "linux/arm64",
+                "-v", f"{tmp}:/release:ro",
+                "-v", f"{ROOT / 'deploy' / 'agent'}:/checkout:ro",
+                "ubuntu:24.04", "/bin/sh", "-c", script,
+            ], timeout=240)
+            self.assertEqual(res.returncode, 0, f"{res.stderr}\n{res.stdout}")
+            self.assertIn("PURGE_OK", res.stdout)
+
     def test_deterministic_release_bundle_and_measure_archives(self) -> None:
         with tempfile.TemporaryDirectory(prefix="cendele-pkg-det-") as tmp:
             tmp_path = Path(tmp)
@@ -767,15 +942,7 @@ class ReleasePackagingAndDebLifecycle(unittest.TestCase):
             package_release_dir("v0.1.0", out_b)
             package_release_dir("v0.1.1-rc.1", pre_out)
 
-            reuse = run_cmd([
-                sys.executable,
-                str(ROOT / "scripts" / "package.py"),
-                "--version", "v0.2.0",
-                "--out", str(out_a),
-                "--agent-dir", os.environ["CENDELE_EXPORT_AGENT_ARM64"],
-                "--measure-amd64-dir", os.environ["CENDELE_EXPORT_MEASURE_AMD64"],
-                "--measure-arm64-dir", os.environ["CENDELE_EXPORT_MEASURE_ARM64"],
-            ])
+            reuse = run_packager("v0.2.0", out_a)
             self.assertEqual(reuse.returncode, 2)
 
             expected_files = sorted([
