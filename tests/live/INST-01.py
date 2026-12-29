@@ -63,6 +63,9 @@ class InstalledHub:
         self.trust = ssl.create_default_context(cadata=issuer_pem)
         self.trust.hostname_checks_common_name = False
 
+    def issuer_digest(self) -> str:
+        return fingerprint(ssl.PEM_cert_to_DER_cert(self.issuer))
+
     def connect(self, name: str | None = None, trust: ssl.SSLContext | None = None) -> ssl.SSLSocket:
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
         return (trust or self.trust).wrap_socket(sock, server_hostname=name or self.name)
