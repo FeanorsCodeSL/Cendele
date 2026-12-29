@@ -45,7 +45,7 @@ The order of cache changes matters when a specific listener moves between two bi
 
 1. Wake newly local bindings. Clear a selected wildcard binding's former specific history before accepting a handoff.
 2. When a local specific listener displaces a wildcard, hand the wildcard history to its eligible fallback before clearing the displaced binding.
-3. Retire wildcard aliases, including departed addresses. A departed binding with a known specific service keeps its independent history. An observed wildcard or unknown alias wakes the representative and transfers history only if the representative has no observed service. An observed specific alias wakes an unseen representative once without transferring history. An unobserved alias leaves the representative's backoff intact.
+3. Retire duplicate wildcard bindings, including departed addresses. A departed binding with a known specific service keeps its independent history. A duplicate with an observed wildcard or unknown listener wakes the representative and transfers history only if the representative has no observed service. A duplicate with a cached specific listener wakes an unseen representative once without transferring history. An unobserved duplicate leaves the representative's backoff intact.
 4. Clearing an observed cache marks that endpoint for [generation rotation](models.md#model-naming-and-generation-rotation). Only selected bindings whose retry tick has arrived receive a metrics request. [Collection](models.md#collection-flow-backoff-and-payload-cap) applies response-dependent updates.
 
 ## Limits
