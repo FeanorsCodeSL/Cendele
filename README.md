@@ -180,4 +180,5 @@ To remove a local source-built agent install, run `sudo sh deploy/agent/uninstal
 - [Build and verification](docs/agents/verify.md)
 - [The words Cendelë uses](GLOSSARY.md)
 - [Design decisions](docs/adr/README.md)
+- [Security policy](SECURITY.md)
 - [License](LICENSE)
