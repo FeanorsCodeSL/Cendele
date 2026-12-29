@@ -276,6 +276,9 @@ if len(args) >= 4 and args[0] == "image" and args[1] == "inspect":
     raise SystemExit(1)
 if len(args) >= 3 and args[0] == "volume" and args[1] == "inspect":
     vol = args[-1]
+    if os.environ.get("MOCK_VOL_INSPECT_ERR"):
+        sys.stderr.write(os.environ["MOCK_VOL_INSPECT_ERR"] + chr(10))
+        raise SystemExit(1)
     vols = read_json("volumes.json", {})
     if vol in vols:
         info = vols[vol]
@@ -323,6 +326,7 @@ if args and args[0] == "compose":
         vols[vol_name] = {"project": project, "logical": "state"}
         write_json("volumes.json", vols)
         print("Hub initialized.")
+        print("Issuer SHA-256: " + ("0" * 64))
         raise SystemExit(0)
     if "/data/issuer.crt" in args and "cat" in args:
         sys.stdout.buffer.write(pathlib.Path(os.environ["ISSUER_PEM"]).read_bytes())
@@ -416,20 +420,29 @@ if [ "${1:-}" = -s ]; then printf '%s' "${MOCK_UNAME:-Linux}"; printf '\\n'; els
 
     bad_pem = tmp / "malformed.crt"
     bad_pem.write_text("-----BEGIN CERTIFICATE-----\\nNOT_VALID_BASE64!!!\\n-----END CERTIFICATE-----\\n")
-    bad_fp = run_sh(
-        ["install", "--name", "10.10.0.9", "--dir", str(tmp / "badpem-hub"), "--project", "hub-badpem",
-         "--release-base", f"http://127.0.0.1:{port}/releases", "--no-pull"],
-        env={**base_env, "ISSUER_PEM": str(bad_pem)},
-    )
-    assert bad_fp.returncode == 1, f"Malformed PEM must fail DER decode: {bad_fp.stdout} {bad_fp.stderr}"
-    assert "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" not in bad_fp.stdout
+    tiny_der_pem = tmp / "tiny-der.crt"
+    tiny_der_pem.write_text("-----BEGIN CERTIFICATE-----\\nMA==\\n-----END CERTIFICATE-----\\n")
+    for idx, bad_cert in enumerate((bad_pem, tiny_der_pem)):
+        bad_fp = run_sh(
+            ["install", "--name", "10.10.0.9", "--dir", str(tmp / f"badpem-hub-{idx}"), "--project", f"hub-badpem-{idx}",
+             "--release-base", f"http://127.0.0.1:{port}/releases", "--no-pull"],
+            env={**base_env, "ISSUER_PEM": str(bad_cert)},
+        )
+        assert bad_fp.returncode == 1, f"Malformed PEM {bad_cert.name} must fail DER decode: {bad_fp.stdout} {bad_fp.stderr}"
+        assert "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" not in bad_fp.stdout
+
+    def assert_own_fingerprint(stdout_text):
+        banner = "Cendele Hub installed and started."
+        assert banner in stdout_text, f"Missing installer completion banner: {stdout_text}"
+        summary = stdout_text.split(banner, 1)[1]
+        assert re.search(rf"(?m)^Issuer SHA-256: {re.escape(expected_fp)}$", summary), f"Missing own fingerprint line in summary: {summary}"
 
     ipv6_dir = tmp / "ipv6-hub"
     r = run_sh(["install", "--name", "[fd00::1]", "--dir", str(ipv6_dir), "--project", "hub-v6",
                 "--release-base", f"http://127.0.0.1:{port}/releases", "--no-pull"])
     assert r.returncode == 0, f"IPv6 install failed: {r.stderr}\\n{r.stdout}"
     assert "https://[fd00::1]:8443/" in r.stdout
-    assert re.search(rf"(?m)^Issuer SHA-256: {re.escape(expected_fp)}$", r.stdout), f"Missing own fingerprint line: {r.stdout}"
+    assert_own_fingerprint(r.stdout)
     assert (ipv6_dir / ".env").stat().st_mode & 0o777 == 0o600
     env_text = (ipv6_dir / ".env").read_text()
     assert "COMPOSE_PROJECT_NAME=hub-v6" in env_text
@@ -451,15 +464,16 @@ if [ "${1:-}" = -s ]; then printf '%s' "${MOCK_UNAME:-Linux}"; printf '\\n'; els
         env={**base_env, "PATH": str(no_openssl_bin)},
     )
     assert r.returncode == 0, f"Fallback DER fingerprint failed: {r.stderr}\\n{r.stdout}"
-    assert re.search(rf"(?m)^Issuer SHA-256: {re.escape(expected_fp)}$", r.stdout), f"Fallback fingerprint mismatch: {r.stdout}"
+    assert_own_fingerprint(r.stdout)
 
-    bad_fb = run_sh(
-        ["install", "--name", "10.10.0.10", "--dir", str(tmp / "badpem-fb"), "--project", "hub-badfb",
-         "--release-base", f"http://127.0.0.1:{port}/releases", "--no-pull"],
-        env={**base_env, "PATH": str(no_openssl_bin), "ISSUER_PEM": str(bad_pem)},
-    )
-    assert bad_fb.returncode == 1, "Fallback decoder must reject malformed PEM"
-    assert "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" not in bad_fb.stdout
+    for idx, bad_cert in enumerate((bad_pem, tiny_der_pem)):
+        bad_fb = run_sh(
+            ["install", "--name", "10.10.0.10", "--dir", str(tmp / f"badpem-fb-{idx}"), "--project", f"hub-badfb-{idx}",
+             "--release-base", f"http://127.0.0.1:{port}/releases", "--no-pull"],
+            env={**base_env, "PATH": str(no_openssl_bin), "ISSUER_PEM": str(bad_cert)},
+        )
+        assert bad_fb.returncode == 1, f"Fallback decoder must reject {bad_cert.name}"
+        assert "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" not in bad_fb.stdout
 
     mac_dir = tmp / "mac-hub"
     r = run_sh(
@@ -501,6 +515,31 @@ if [ "${1:-}" = -s ]; then printf '%s' "${MOCK_UNAME:-Linux}"; printf '\\n'; els
         r = run_sh(bad_uninst)
         assert r.returncode == 1, f"Expected purge refusal for {bad_uninst}"
     assert (foreign_dir / "keep.txt").is_file()
+
+    vols_cur = json.loads((state_dir / "volumes.json").read_text())
+    for idx, (fproj, flabels) in enumerate((
+        ("fvol-empty", {"project": "", "logical": ""}),
+        ("fvol-nolabel", {"project": "fvol-nolabel", "logical": ""}),
+        ("fvol-wrong", {"project": "fvol-wrong", "logical": "other"}),
+    )):
+        fvol_name = f"{fproj}_state"
+        vols_cur[fvol_name] = flabels
+        (state_dir / "volumes.json").write_text(json.dumps(vols_cur))
+        fdir = tmp / f"foreign-vol-{idx}"
+        fdir.mkdir()
+        (fdir / "compose.yaml").write_bytes(compose_bytes)
+        (fdir / ".env").write_text(f"COMPOSE_PROJECT_NAME={fproj}\\nCENDELE_IMAGE=ghcr.io/feanorscodesl/cendele-hub:v1.0.0\\nCENDELE_BIND=127.0.0.1\\nCENDELE_PORT=8443\\nCENDELE_NAME=localhost\\n")
+        (fdir / ".cendele-hub-install").write_text(f"MANAGED_BY=cendele-hub-installer\\nPROJECT={fproj}\\nVOLUME={fvol_name}\\n")
+        fr = run_sh(["uninstall", "--dir", str(fdir), "--purge"])
+        assert fr.returncode == 1, f"Foreign volume {fvol_name} ({flabels}) must be refused on purge"
+        assert fvol_name in json.loads((state_dir / "volumes.json").read_text()), f"Foreign volume {fvol_name} was deleted!"
+
+    inspect_err_r = run_sh(
+        ["uninstall", "--dir", str(ipv6_dir), "--purge"],
+        env={**base_env, "MOCK_VOL_INSPECT_ERR": 'Error: context "missing" not found'},
+    )
+    assert inspect_err_r.returncode == 1, "Generic 'not found' inspect error must fail closed"
+    assert "hub-v6_state" in json.loads((state_dir / "volumes.json").read_text())
 
     (ipv6_dir / "extra.txt").write_text("user-file")
     keep = run_sh(["uninstall", "--dir", str(ipv6_dir)])
@@ -547,6 +586,8 @@ finally:
         project = f"cendele-inst01-ps-{secrets.token_hex(4)}"
         foreign_proj = f"cendele-foreign-{secrets.token_hex(4)}"
         foreign_vol = f"{foreign_proj}_state"
+        foreign_proj_nolabel = f"cendele-foreign-nl-{secrets.token_hex(4)}"
+        foreign_vol_nolabel = f"{foreign_proj_nolabel}_state"
         extra_vol = f"{project}_reports"
         port = free_loopback_port()
 
@@ -584,7 +625,20 @@ finally:
                 encoding="utf-8",
             )
 
+            foreign_vol_nl_dir = tmp_path / "foreign-vol-nl-dir"
+            foreign_vol_nl_dir.mkdir()
+            (foreign_vol_nl_dir / "compose.yaml").write_bytes(compose_bytes)
+            (foreign_vol_nl_dir / ".env").write_text(
+                f"COMPOSE_PROJECT_NAME={foreign_proj_nolabel}\nCENDELE_IMAGE={base_image}\nCENDELE_BIND=127.0.0.1\nCENDELE_PORT={port}\nCENDELE_NAME=localhost\n",
+                encoding="utf-8",
+            )
+            (foreign_vol_nl_dir / ".cendele-hub-install").write_text(
+                f"MANAGED_BY=cendele-hub-installer\nPROJECT={foreign_proj_nolabel}\nVOLUME={foreign_vol_nolabel}\n",
+                encoding="utf-8",
+            )
+
             docker("volume", "create", foreign_vol)
+            docker("volume", "create", "--label", f"com.docker.compose.project={foreign_proj_nolabel}", foreign_vol_nolabel)
             try:
                 with ReleaseFixtureServer(rel_root, latest_tag="v1.0.0") as srv:
                     env = {**os.environ, "CENDELE_IMAGE": "hostile/override:wrong"}
@@ -633,7 +687,10 @@ finally:
                     self.assertTrue(cert_path.is_file())
                     issuer_pem = cert_path.read_text(encoding="utf-8")
                     expected_fp = fingerprint(ssl.PEM_cert_to_DER_cert(issuer_pem))
-                    self.assertRegex(inst.stdout, rf"(?im)^Issuer SHA-256:\s*{re.escape(expected_fp)}\r?$")
+                    banner = "Cendele Hub installed and started."
+                    self.assertIn(banner, inst.stdout)
+                    summary_block = inst.stdout.split(banner, 1)[1]
+                    self.assertRegex(summary_block, rf"(?im)^Issuer SHA-256:\s*{re.escape(expected_fp)}\r?$")
 
                     bare_cfg = run_cmd(["docker", "compose", "config"], cwd=install_dir)
                     self.assertEqual(bare_cfg.returncode, 0, bare_cfg.stderr)
@@ -672,6 +729,8 @@ finally:
                     self.assertEqual(run_ps(["-Action", "uninstall", "-Dir", str(install_dir), "-Project", "cendele", "-Purge"]).returncode, 1)
                     self.assertEqual(run_ps(["-Action", "uninstall", "-Dir", str(foreign_vol_dir), "-Purge"]).returncode, 1)
                     docker("volume", "inspect", foreign_vol)
+                    self.assertEqual(run_ps(["-Action", "uninstall", "-Dir", str(foreign_vol_nl_dir), "-Purge"]).returncode, 1)
+                    docker("volume", "inspect", foreign_vol_nolabel)
 
                     docker("volume", "create", "--label", f"com.docker.compose.project={project}", "--label", "com.docker.compose.volume=reports", extra_vol)
                     compose_with_extra = (install_dir / "compose.yaml").read_text(encoding="utf-8") + "  reports:\n"
@@ -693,7 +752,7 @@ finally:
                     env={**os.environ, "CENDELE_BIND": "127.0.0.1", "CENDELE_PORT": str(port), "CENDELE_IMAGE": base_image},
                     capture_output=True,
                 )
-                subprocess.run(["docker", "volume", "rm", "-f", f"{project}_state", extra_vol, foreign_vol], capture_output=True)
+                subprocess.run(["docker", "volume", "rm", "-f", f"{project}_state", extra_vol, foreign_vol, foreign_vol_nolabel], capture_output=True)
                 subprocess.run(["docker", "rmi", "-f", v2_tag], capture_output=True)
 
 
@@ -897,6 +956,8 @@ test -f /usr/local/bin/cendele
 dpkg -P cendele-agent
 rm -f /etc/systemd/system/cendele-agent.service /usr/local/bin/cendele
 
+mkdir -p /var/lib/cendele-install
+printf 'keep-meta-file\n' > /var/lib/cendele-install/keep
 printf 'keep-preexisting-etc\n' > /etc/cendele
 set +e
 dpkg --force-depends -i "$deb1"
@@ -906,7 +967,19 @@ test "$file_etc_rc" -ne 0
 dpkg -P cendele-agent
 test -f /etc/cendele
 grep -q "^keep-preexisting-etc$" /etc/cendele
+test -f /var/lib/cendele-install/keep
+grep -q "^keep-meta-file$" /var/lib/cendele-install/keep
 rm -f /etc/cendele
+
+dpkg --force-depends -i "$deb1"
+test -f /var/lib/cendele-install/configured
+test -f /var/lib/cendele-install/keep
+dpkg -P cendele-agent
+test ! -e /var/lib/cendele-install/configured
+test ! -e /var/lib/cendele-install/created-account
+test -f /var/lib/cendele-install/keep
+grep -q "^keep-meta-file$" /var/lib/cendele-install/keep
+rm -rf /var/lib/cendele-install
 
 useradd --system --user-group --home-dir /var/lib/cendele --no-create-home --shell /usr/sbin/nologin cendele
 dpkg --force-depends -i "$deb1"
@@ -975,6 +1048,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if p == "/releases/tag/v0.1.0":
             self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers()
             self.wfile.write(b"ok"); return
+        if p == "/badlatest/releases/latest/download":
+            self.send_response(302)
+            self.send_header("Location", "/badlatest/releases/latest/download/")
+            self.end_headers()
+            return
+        if p == "/badlatest/releases/latest/download/":
+            self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers()
+            self.wfile.write(b"ok"); return
+        if p.startswith("/badlatest/"):
+            self.send_response(404); self.end_headers(); return
         if p.startswith("/releases/download/"):
             parts = p.lstrip("/").split("/", 3)
             target = root / parts[2] / parts[3] if len(parts) == 4 else root / "__missing__"
@@ -995,6 +1078,12 @@ try:
                             "--release-base", f"http://127.0.0.1:{port}/bad", "--no-apt"],
                            capture_output=True, text=True)
     assert bad_r.returncode == 1, f"Expected tamper rejection: {bad_r.returncode} {bad_r.stderr}"
+    assert not pathlib.Path("/usr/bin/cendele").exists()
+
+    bad_latest = subprocess.run(["/bin/sh", "/work/v0.1.0/install-agent.sh", "install",
+                                 "--release-base", f"http://127.0.0.1:{port}/badlatest/releases", "--no-apt"],
+                                capture_output=True, text=True)
+    assert bad_latest.returncode == 1, f"Unresolved /latest/download/ must fail closed: {bad_latest.returncode} {bad_latest.stderr}"
     assert not pathlib.Path("/usr/bin/cendele").exists()
 
     ok_latest = subprocess.run(["/bin/sh", "/work/v0.1.0/install-agent.sh", "install",
@@ -1048,6 +1137,32 @@ try:
     assert not pathlib.Path("/usr/local/bin/cendele").exists()
     assert not pathlib.Path("/var/lib/cendele").exists()
     assert not pathlib.Path("/var/lib/cendele-install").exists()
+
+    pathlib.Path("/usr/local/bin").mkdir(parents=True, exist_ok=True)
+    pathlib.Path("/usr/local/bin/cendele").write_text("#!/bin/sh\nexit 0\n")
+    pathlib.Path("/usr/local/bin/cendele").chmod(0o755)
+    pathlib.Path("/etc/systemd/system").mkdir(parents=True, exist_ok=True)
+    pathlib.Path("/etc/systemd/system/cendele-agent.service").write_text("[Unit]\nDescription=Custom Admin Unit\n")
+    deb_with_custom = subprocess.run(["/bin/sh", "/work/v0.2.0/install-agent.sh", "install",
+                                      "--version", "v0.2.0",
+                                      "--release-base", f"http://127.0.0.1:{port}/releases", "--no-apt"],
+                                     capture_output=True, text=True)
+    assert deb_with_custom.returncode == 0, f"deb over custom failed: {deb_with_custom.stderr}"
+    assert pathlib.Path("/etc/systemd/system/cendele-agent.service").is_file()
+    assert pathlib.Path("/usr/local/bin/cendele").is_file()
+    custom_un = subprocess.run(["/bin/sh", "/work/v0.2.0/install-agent.sh", "uninstall"],
+                               capture_output=True, text=True)
+    assert custom_un.returncode == 0, f"uninstall preserving custom failed: {custom_un.stderr}"
+    assert pathlib.Path("/etc/systemd/system/cendele-agent.service").is_file(), "Customized unit was removed without --force"
+    assert pathlib.Path("/usr/local/bin/cendele").is_file(), "Custom unit binary /usr/local/bin/cendele was removed without --force"
+    pathlib.Path("/var/lib/cendele-install/keep").write_text("keep-me\n")
+    custom_force_purge = subprocess.run(["/bin/sh", "/work/v0.2.0/install-agent.sh", "uninstall", "--purge", "--force"],
+                                        capture_output=True, text=True)
+    assert custom_force_purge.returncode == 0, f"force purge failed: {custom_force_purge.stderr}"
+    assert not pathlib.Path("/etc/systemd/system/cendele-agent.service").exists()
+    assert not pathlib.Path("/usr/local/bin/cendele").exists()
+    assert pathlib.Path("/var/lib/cendele-install/keep").read_text() == "keep-me\n"
+    assert not pathlib.Path("/var/lib/cendele-install/configured").exists()
     print("AGENT_INSTALLER_OK")
 finally:
     httpd.shutdown()
@@ -1086,19 +1201,25 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(rel["permissions"]["contents"], "write")
             self.assertEqual(rel["jobs"]["release"]["needs"], "validate")
             steps = [s.get("name") or s.get("uses", "") for s in rel["jobs"]["release"]["steps"]]
-            immut_idx = next(i for i, n in enumerate(steps) if "Verify immutable Hub tag" in n)
-            push_idx = next(i for i, n in enumerate(steps) if "immutable Hub image" in n)
+            immut_idx = next(i for i, n in enumerate(steps) if "Check immutable Hub tag state" in n)
+            push_idx = next(i for i, n in enumerate(steps) if "Build and push immutable Hub image" in n)
+            digest_idx = next(i for i, n in enumerate(steps) if "Resolve published Hub image digest" in n)
             smoke_idx = next(i for i, n in enumerate(steps) if "Smoke test published multi-architecture Hub digest" in n)
             deb_idx = next(i for i, n in enumerate(steps) if "Verify ARM64 agent .deb" in n)
             attest_idx = next(i for i, n in enumerate(steps) if "Attest release artifacts" in n)
             pub_idx = next(i for i, n in enumerate(steps) if "Publish GitHub Release" in n)
             promote_idx = next(i for i, n in enumerate(steps) if "Promote mutable Hub image aliases" in n)
             self.assertLess(immut_idx, push_idx)
-            self.assertLess(push_idx, smoke_idx)
+            self.assertLess(push_idx, digest_idx)
+            self.assertLess(digest_idx, smoke_idx)
             self.assertLess(smoke_idx, deb_idx)
             self.assertLess(deb_idx, attest_idx)
             self.assertLess(attest_idx, pub_idx)
             self.assertLess(pub_idx, promote_idx)
+            self.assertEqual(
+                rel["jobs"]["release"]["steps"][push_idx].get("if"),
+                "steps.hub-tag-check.outputs.exists != 'true'",
+            )
         else:
             self.assertIn("windows-latest", ci_text)
             self.assertIn("actions/attest-build-provenance", rel_text)

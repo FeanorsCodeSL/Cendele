@@ -76,17 +76,69 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Verify immutable Hub tag does not already exist
+      - name: Check immutable Hub tag state
+        id: hub-tag-check
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          EXPECTED_SHA: ${{ github.sha }}
         run: |
-          set -eu
-          if docker buildx imagetools inspect "ghcr.io/feanorscodesl/cendele-hub:${RELEASE_TAG}" >/dev/null 2>&1; then
-            echo "Immutable Hub tag ghcr.io/feanorscodesl/cendele-hub:${RELEASE_TAG} already exists." >&2
-            exit 1
-          fi
+          python3 -c '
+          import json, os, re, subprocess, sys
+
+          tag = os.environ["RELEASE_TAG"]
+          expected_version = os.environ["RELEASE_VERSION"]
+          expected_sha = os.environ["EXPECTED_SHA"]
+          ref = f"ghcr.io/feanorscodesl/cendele-hub:{tag}"
+
+          proc = subprocess.run(
+              ["docker", "buildx", "imagetools", "inspect", "--format", "{{json .}}", ref],
+              capture_output=True,
+              text=True,
+          )
+          if proc.returncode != 0:
+              combined = (proc.stderr + "\n" + proc.stdout).strip()
+              lower = combined.lower()
+              auth_or_net = ("unauthorized", "denied", "forbidden", "401", "403", "dial tcp", "timeout", "500", "502", "503", "504")
+              is_absent = (f"{ref.lower()}: not found" in lower or "manifest_unknown" in lower or "manifest unknown" in lower)
+              if is_absent and not any(tok in lower for tok in auth_or_net):
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                      fh.write("exists=false\n")
+                      fh.write("digest=\n")
+                  sys.exit(0)
+              sys.stderr.write(f"Failed to verify immutable Hub tag {ref}: {combined}\n")
+              sys.exit(1)
+
+          data = json.loads(proc.stdout)
+          digest = (data.get("manifest") or {}).get("digest") or ""
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+              sys.stderr.write(f"Existing Hub tag {ref} returned invalid manifest digest: {digest!r}\n")
+              sys.exit(1)
+
+          images = data.get("image") or {}
+          for platform in ("linux/amd64", "linux/arm64"):
+              info = images.get(platform)
+              if not isinstance(info, dict):
+                  sys.stderr.write(f"Existing Hub tag {ref} is missing required platform {platform}.\n")
+                  sys.exit(1)
+              labels = ((info.get("config") or {}).get("Labels")) or {}
+              rev = labels.get("org.opencontainers.image.revision")
+              ver = labels.get("org.opencontainers.image.version")
+              if rev != expected_sha or ver != expected_version:
+                  sys.stderr.write(
+                      f"Immutable Hub tag {ref} ({platform}) already exists for revision={rev!r} version={ver!r}, "
+                      f"expected revision={expected_sha!r} version={expected_version!r}.\n"
+                  )
+                  sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("exists=true\n")
+              fh.write(f"digest={digest}\n")
+          print(f"Resuming release from verified immutable Hub image {ref}@{digest}")
+          '
       - name: Build and push immutable Hub image
         id: hub-image
+        if: steps.hub-tag-check.outputs.exists != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -104,9 +156,27 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.title=Cendelë Hub
+      - name: Resolve published Hub image digest
+        id: hub-digest
+        env:
+          EXISTING_TAG: ${{ steps.hub-tag-check.outputs.exists }}
+          EXISTING_DIGEST: ${{ steps.hub-tag-check.outputs.digest }}
+          BUILT_DIGEST: ${{ steps.hub-image.outputs.digest }}
+        run: |
+          set -eu
+          if [ "${EXISTING_TAG}" = "true" ]; then
+            digest="${EXISTING_DIGEST}"
+          else
+            digest="${BUILT_DIGEST}"
+          fi
+          if ! printf '%s\n' "${digest}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "Invalid Hub image digest: ${digest}" >&2
+            exit 1
+          fi
+          printf 'digest=%s\n' "${digest}" >> "${GITHUB_OUTPUT}"
       - name: Smoke test published multi-architecture Hub digest
         env:
-          HUB_DIGEST: ${{ steps.hub-image.outputs.digest }}
+          HUB_DIGEST: ${{ steps.hub-digest.outputs.digest }}
         run: |
           set -eu
           test -n "${HUB_DIGEST}"
@@ -224,7 +294,7 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-name: ghcr.io/feanorscodesl/cendele-hub
-          subject-digest: ${{ steps.hub-image.outputs.digest }}
+          subject-digest: ${{ steps.hub-digest.outputs.digest }}
           push-to-registry: true
       - name: Attest release artifacts
         uses: actions/attest-build-provenance@v2
@@ -236,16 +306,56 @@ jobs:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
           PRERELEASE: ${{ needs.validate.outputs.prerelease }}
         run: |
-          set -eu
-          args=(release create "${RELEASE_TAG}" .dist/release/* --title "${RELEASE_TAG}" --generate-notes)
-          if [ "${PRERELEASE}" = "true" ]; then
-            args+=(--prerelease)
-          fi
-          gh "${args[@]}"
+          python3 -c '
+          import json, os, pathlib, subprocess, sys, tempfile
+
+          tag = os.environ["RELEASE_TAG"]
+          prerelease = os.environ["PRERELEASE"] == "true"
+          dist_dir = pathlib.Path(".dist/release")
+          local_files = sorted(p for p in dist_dir.iterdir() if p.is_file())
+          expected_sizes = {p.name: p.stat().st_size for p in local_files}
+
+          view = subprocess.run(
+              ["gh", "release", "view", tag, "--json", "isDraft,isPrerelease,assets"],
+              capture_output=True,
+              text=True,
+          )
+          if view.returncode != 0:
+              combined = (view.stderr + "\n" + view.stdout).strip()
+              if "release not found" not in combined.lower():
+                  sys.stderr.write(f"Failed to check GitHub Release {tag}: {combined}\n")
+                  sys.exit(1)
+              cmd = ["gh", "release", "create", tag, *(str(p) for p in local_files), "--title", tag, "--generate-notes"]
+              if prerelease:
+                  cmd.append("--prerelease")
+              subprocess.run(cmd, check=True)
+              sys.exit(0)
+
+          info = json.loads(view.stdout)
+          if info.get("isDraft"):
+              sys.stderr.write(f"Existing GitHub Release {tag} is a draft; refusing to resume over partial state.\n")
+              sys.exit(1)
+          if bool(info.get("isPrerelease")) != prerelease:
+              sys.stderr.write(f"Existing GitHub Release {tag} prerelease flag does not match tag.\n")
+              sys.exit(1)
+          actual_sizes = {a["name"]: a["size"] for a in info.get("assets", [])}
+          if actual_sizes != expected_sizes:
+              sys.stderr.write(f"Existing GitHub Release {tag} assets do not match deterministic release bundle.\n")
+              sys.exit(1)
+          with tempfile.TemporaryDirectory() as tmp:
+              subprocess.run(
+                  ["gh", "release", "download", tag, "-p", "SHA256SUMS", "-D", tmp],
+                  check=True,
+              )
+              if (pathlib.Path(tmp) / "SHA256SUMS").read_bytes() != (dist_dir / "SHA256SUMS").read_bytes():
+                  sys.stderr.write(f"Existing GitHub Release {tag} SHA256SUMS differs from rebuilt bundle.\n")
+                  sys.exit(1)
+          print(f"Resuming after already-published matching GitHub Release {tag}")
+          '
       - name: Promote mutable Hub image aliases
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-          HUB_DIGEST: ${{ steps.hub-image.outputs.digest }}
+          HUB_DIGEST: ${{ steps.hub-digest.outputs.digest }}
         run: |
           set -eu
           test -n "${HUB_DIGEST}"

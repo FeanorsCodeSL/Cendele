@@ -89,38 +89,48 @@ if [ "$purge" -eq 1 ]; then
     fi
 fi
 
-if systemd_active; then
-    systemctl disable --now cendele-agent.service || true
-fi
-
-if [ -L "$BINARY_PATH" ]; then
-    echo "Warning: skipping symlinked binary $BINARY_PATH." >&2
-elif [ -f "$BINARY_PATH" ]; then
-    rm -f -- "$BINARY_PATH"
-fi
-
-if [ -L "$DOC_DIR" ]; then
-    echo "Warning: skipping symlinked documentation directory $DOC_DIR." >&2
-elif [ -d "$DOC_DIR" ]; then
-    rm -rf -- "$DOC_DIR"
-fi
-
+preserve_custom_unit=0
 if [ -L "$UNIT_PATH" ]; then
-    echo "Warning: skipping symlinked unit $UNIT_PATH." >&2
+    preserve_custom_unit=1
+    echo "Warning: preserving symlinked unit $UNIT_PATH and manual artifacts." >&2
 elif [ -f "$UNIT_PATH" ]; then
     unit_sha="$(file_sha256 "$UNIT_PATH")"
-    if [ "$unit_sha" = "$STOCK_UNIT_SHA256" ] || [ "$force" -eq 1 ]; then
+    if [ "$unit_sha" != "$STOCK_UNIT_SHA256" ] && [ "$force" -ne 1 ]; then
+        preserve_custom_unit=1
+        echo "Warning: preserving customized unit $UNIT_PATH and $BINARY_PATH (pass --force to remove them)." >&2
+    fi
+elif [ -e "$UNIT_PATH" ]; then
+    preserve_custom_unit=1
+    echo "Warning: preserving non-regular unit $UNIT_PATH and manual artifacts." >&2
+fi
+
+if [ "$preserve_custom_unit" -eq 0 ]; then
+    if systemd_active; then
+        systemctl disable --now cendele-agent.service || true
+    fi
+
+    if [ -L "$BINARY_PATH" ]; then
+        echo "Warning: skipping symlinked binary $BINARY_PATH." >&2
+    elif [ -f "$BINARY_PATH" ]; then
+        rm -f -- "$BINARY_PATH"
+    fi
+
+    if [ -L "$DOC_DIR" ]; then
+        echo "Warning: skipping symlinked documentation directory $DOC_DIR." >&2
+    elif [ -d "$DOC_DIR" ]; then
+        rm -rf -- "$DOC_DIR"
+    fi
+
+    if [ -f "$UNIT_PATH" ] && [ ! -L "$UNIT_PATH" ]; then
         rm -f -- "$UNIT_PATH"
         if [ -L "$WANTS_LINK" ] && [ "$(readlink "$WANTS_LINK" 2>/dev/null || true)" = "$UNIT_PATH" ]; then
             rm -f -- "$WANTS_LINK"
         fi
-    else
-        echo "Warning: preserving customized unit $UNIT_PATH (pass --force to remove it)." >&2
     fi
-fi
 
-if systemd_active; then
-    systemctl daemon-reload
+    if systemd_active; then
+        systemctl daemon-reload
+    fi
 fi
 
 if [ "$purge" -eq 1 ]; then
@@ -153,8 +163,17 @@ if [ "$purge" -eq 1 ]; then
     elif getent passwd cendele >/dev/null 2>&1; then
         echo "Preserving pre-existing cendele account."
     fi
-    if [ ! -L "$INSTALL_META_DIR" ] && [ -d "$INSTALL_META_DIR" ] && [ "$(stat -c '%u' "$INSTALL_META_DIR")" = 0 ]; then
-        rm -rf -- "$INSTALL_META_DIR"
+    removed_marker=0
+    if is_root_marker "$CONFIGURED_MARKER"; then
+        rm -f -- "$CONFIGURED_MARKER"
+        removed_marker=1
+    fi
+    if is_root_marker "$ACCOUNT_MARKER"; then
+        rm -f -- "$ACCOUNT_MARKER"
+        removed_marker=1
+    fi
+    if [ "$removed_marker" -eq 1 ] && [ ! -L "$INSTALL_META_DIR" ] && [ -d "$INSTALL_META_DIR" ] && [ "$(stat -c '%u' "$INSTALL_META_DIR" 2>/dev/null || true)" = 0 ]; then
+        rmdir -- "$INSTALL_META_DIR" 2>/dev/null || true
     fi
     echo "Removed Cendelë agent and purged managed local state."
 else

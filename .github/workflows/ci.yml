@@ -114,7 +114,7 @@ jobs:
             'if "test -f /data/issuer.crt" in joined or "[ -f /data/issuer.crt ]" in joined:',
             '    raise SystemExit(1)',
             'if "init" in args and "hub" in args:',
-            '    sys.stdout.write("Hub initialized.\n")',
+            '    sys.stdout.write("Hub initialized.\nIssuer SHA-256: " + ("0" * 64) + "\n")',
             '    raise SystemExit(0)',
             'if "/data/issuer.crt" in joined and ("cat" in args or "/bin/cat" in args):',
             '    sys.stdout.buffer.write(pathlib.Path(os.environ["CENDELE_SHIM_PEM"]).read_bytes())',
@@ -218,8 +218,13 @@ jobs:
             if (!(Test-Path (Join-Path $okDir "cendele.crt"))) {
               throw "Missing exported cendele.crt"
             }
-            if ($installOutput -notmatch "(?im)^Issuer SHA-256:\s*$([regex]::Escape($expectedDerHex))\r?$") {
-              throw "Expected Installer Issuer SHA-256 line $expectedDerHex in install.ps1 output"
+            $bannerIdx = $installOutput.IndexOf("Cendele Hub installed and started.")
+            if ($bannerIdx -lt 0) {
+              throw "Missing installer completion banner in install.ps1 output"
+            }
+            $summaryBlock = $installOutput.Substring($bannerIdx)
+            if ($summaryBlock -notmatch "(?im)^Issuer SHA-256:\s*$([regex]::Escape($expectedDerHex))\r?$") {
+              throw "Expected Installer Issuer SHA-256 line $expectedDerHex in install.ps1 summary block"
             }
           } finally {
             $ErrorActionPreference = "Stop"

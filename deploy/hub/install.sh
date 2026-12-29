@@ -411,9 +411,51 @@ cert_der_sha256() {
     if [ ! -s "$_cd_der" ]; then
         fail "Decoded DER certificate for $_cd_cert is empty."
     fi
-    _cd_first_byte="$(od -An -N1 -tx1 "$_cd_der" 2>/dev/null | awk '{print tolower($1)}')"
-    if [ "$_cd_first_byte" != "30" ]; then
-        fail "Decoded DER certificate for $_cd_cert is not an ASN.1 SEQUENCE."
+    if ! od -An -v -tx1 "$_cd_der" 2>/dev/null | awk '
+        function h2d(s,   i, c, v) {
+            s = tolower(s)
+            v = 0
+            for (i = 1; i <= length(s); i++) {
+                c = index("0123456789abcdef", substr(s, i, 1)) - 1
+                if (c < 0) return -1
+                v = v * 16 + c
+            }
+            return v
+        }
+        {
+            for (i = 1; i <= NF; i++) {
+                n++
+                b[n] = tolower($i)
+            }
+        }
+        END {
+            if (n < 64) exit 1
+            if (b[1] != "30") exit 1
+            l1 = h2d(b[2])
+            if (l1 < 0 || l1 == 128) exit 1
+            if (l1 < 128) {
+                hdr = 2
+                clen = l1
+            } else {
+                noct = l1 - 128
+                if (noct < 1 || noct > 4 || 2 + noct >= n) exit 1
+                first_len = h2d(b[3])
+                if (first_len <= 0) exit 1
+                clen = 0
+                for (i = 1; i <= noct; i++) {
+                    oct = h2d(b[2 + i])
+                    if (oct < 0) exit 1
+                    clen = clen * 256 + oct
+                }
+                if (clen < 128) exit 1
+                hdr = 2 + noct
+            }
+            if (hdr + clen != n) exit 1
+            if (b[hdr + 1] != "30") exit 1
+            exit 0
+        }
+    '; then
+        fail "Decoded DER certificate for $_cd_cert is not a valid ASN.1 X.509 SEQUENCE."
     fi
     _cd_hash="$(sha256_file "$_cd_der")"
     if ! printf '%s\n' "$_cd_hash" | awk 'NR==1 && length($0) == 64 && /^[0-9a-f]+$/ { ok=1 } END { exit(ok ? 0 : 1) }'; then
@@ -700,14 +742,14 @@ inspect_state_volume() {
         _iv_labels="$(cat "$_iv_out")"
         _iv_vproj="${_iv_labels%%|*}"
         _iv_vname="${_iv_labels#*|}"
-        if [ "$_iv_vproj" != "$_iv_proj" ] || { [ -n "$_iv_vname" ] && [ "$_iv_vname" != "state" ]; }; then
+        if [ "$_iv_vproj" != "$_iv_proj" ] || [ "$_iv_vname" != "state" ]; then
             fail "Refusing to operate on foreign Docker volume '$_iv_vol' (labels: '$_iv_labels', expected project '$_iv_proj' volume 'state')."
         fi
         return 0
     fi
     _iv_errmsg="$(cat "$_iv_err" 2>/dev/null || true)"
     case "$_iv_errmsg" in
-        *"No such volume"*|*"no such volume"*|*"not found"*|*"Not Found"*)
+        *"No such volume"*|*"no such volume"*)
             VOLUME_EXISTS=0
             return 0
             ;;

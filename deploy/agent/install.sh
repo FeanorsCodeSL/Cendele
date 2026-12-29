@@ -54,14 +54,20 @@ fi
 
 install -d -m 0700 -o root -g root /var/lib/cendele-install
 if [ "$created_account" -eq 1 ]; then
-    refuse_symlink /var/lib/cendele-install/created-account
+    if [ -L /var/lib/cendele-install/created-account ] || [ -d /var/lib/cendele-install/created-account ]; then
+        echo "Refusing to overwrite unexpected managed-account marker path." >&2
+        exit 1
+    fi
     install -m 0600 -o root -g root /dev/null /var/lib/cendele-install/created-account
 fi
 install -d -m 0700 -o cendele -g cendele /var/lib/cendele
 install -d -m 0755 -o root -g root /etc/cendele
 install -D -m 0755 -o root -g root -- "$1" /usr/local/bin/cendele
 install -D -m 0644 -o root -g root -- "$unit" /etc/systemd/system/cendele-agent.service
-refuse_symlink /var/lib/cendele-install/configured
+if [ -L /var/lib/cendele-install/configured ] || [ -d /var/lib/cendele-install/configured ]; then
+    echo "Refusing to overwrite unexpected install metadata marker path." >&2
+    exit 1
+fi
 install -m 0600 -o root -g root /dev/null /var/lib/cendele-install/configured
 
 for notice in curl-COPYING curl-version nvidia-COPYING; do

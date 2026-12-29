@@ -228,8 +228,12 @@ def main() -> None:
 
                 issuer_pem = (install_dir / "cendele.crt").read_text(encoding="utf-8")
                 issuer_fp = fingerprint(ssl.PEM_cert_to_DER_cert(issuer_pem))
-                if not re.search(rf"(?im)^Issuer SHA-256:\s*{re.escape(issuer_fp)}\r?$", res.stdout):
-                    raise AssertionError("Hub installer did not print its own Issuer SHA-256 line matching DER digest")
+                banner = "Cendele Hub installed and started."
+                if banner not in res.stdout:
+                    raise AssertionError("Hub installer did not print completion banner")
+                summary_block = res.stdout.split(banner, 1)[1]
+                if not re.search(rf"(?im)^Issuer SHA-256:\s*{re.escape(issuer_fp)}\r?$", summary_block):
+                    raise AssertionError("Hub installer summary did not print its own Issuer SHA-256 line matching DER digest")
 
                 bare_cfg = subprocess.run(
                     ["docker", "compose", "config"],
@@ -331,17 +335,6 @@ def main() -> None:
                 seq_before = before_row["latest"]["sequence"]
                 mem_before = before_row["latest"]["measurements"]["memory_available"]
 
-                upg = run_hub_installer(
-                    "upgrade",
-                    install_dir=install_dir,
-                    project=project,
-                    port=port,
-                    image=hub_v2_tag,
-                )
-                if upg.returncode != 0 or hub_v2_id not in upg.stdout:
-                    raise AssertionError(f"Hub upgrade failed: {upg.stderr}\n{upg.stdout}")
-                wait_hub_ready(hub)
-
                 comm_v1 = docker("exec", agent_container, "cat", f"/proc/{pid_v1}/comm").strip()
                 if comm_v1 != "cendele":
                     raise AssertionError(f"Expected PID {pid_v1} to be cendele, got {comm_v1}")
@@ -354,6 +347,32 @@ def main() -> None:
                     f"Waiting for original agent PID {pid_v1} to terminate",
                     timeout=15,
                 )
+                remaining_after_v1 = subprocess.run(
+                    ["docker", "exec", agent_container, "/bin/sh", "-c",
+                     'for p in /proc/[0-9]*/comm; do if [ "$(cat "$p" 2>/dev/null)" = cendele ]; then basename "$(dirname "$p")"; fi; done'],
+                    capture_output=True, text=True, check=True,
+                ).stdout.split()
+                if remaining_after_v1:
+                    raise AssertionError(f"Expected no running cendele processes before Hub upgrade, found {remaining_after_v1}")
+
+                upg = run_hub_installer(
+                    "upgrade",
+                    install_dir=install_dir,
+                    project=project,
+                    port=port,
+                    image=hub_v2_tag,
+                )
+                if upg.returncode != 0 or hub_v2_id not in upg.stdout:
+                    raise AssertionError(f"Hub upgrade failed: {upg.stderr}\n{upg.stdout}")
+                wait_hub_ready(hub)
+
+                admin_after = Client(hub)
+                admin_after.sign_in()
+                upgraded_idle_row = agent_row(admin_after, spark_name)
+                if upgraded_idle_row is None or upgraded_idle_row["id"] != agent_id_before:
+                    raise AssertionError("Spark identity missing immediately after Hub upgrade")
+                if upgraded_idle_row.get("latest") is not None:
+                    raise AssertionError(f"Expected empty live reading on freshly upgraded Hub with agent stopped, got {upgraded_idle_row.get('latest')}")
 
                 docker(
                     "exec", agent_container, "/bin/sh", "/releases/v0.2.0/install-agent.sh",
@@ -404,9 +423,6 @@ def main() -> None:
                 ).stdout.split()
                 if running_cendele != [pid_v2]:
                     raise AssertionError(f"Expected only upgraded agent PID {pid_v2} running, found {running_cendele}")
-
-                admin_after = Client(hub)
-                admin_after.sign_in()
 
                 def resumed_from_upgraded_agent() -> bool:
                     row = agent_row(admin_after, spark_name)

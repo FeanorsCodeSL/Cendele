@@ -33,7 +33,7 @@ Options:
   --version vX.Y.Z|latest   Release version to install (default: latest)
   --method deb|tarball      Installation method (default: deb when dpkg is present)
   --purge                   Remove /var/lib/cendele, /etc/cendele, and managed cendele account on uninstall
-  --force                   Remove customized /etc/systemd/system/cendele-agent.service on manual uninstall
+  --force                   Remove customized /etc/systemd/system/cendele-agent.service and /usr/local/bin/cendele on manual uninstall
   --no-apt                  Install .deb via dpkg -i instead of apt-get
   --release-base URL        Release base URL (GitHub Releases URL or flat HTTP directory)
   --arch ARCH               Override detected host architecture (for testing)
@@ -97,38 +97,48 @@ uninstall_manual() {
         fi
     fi
 
-    if systemd_active; then
-        systemctl disable --now cendele-agent.service || true
-    fi
-
-    if [ -L "$BINARY_PATH" ]; then
-        echo "Warning: skipping symlinked binary $BINARY_PATH." >&2
-    elif [ -f "$BINARY_PATH" ]; then
-        rm -f -- "$BINARY_PATH"
-    fi
-
-    if [ -L "$DOC_DIR" ]; then
-        echo "Warning: skipping symlinked documentation directory $DOC_DIR." >&2
-    elif [ -d "$DOC_DIR" ]; then
-        rm -rf -- "$DOC_DIR"
-    fi
-
+    preserve_custom_unit=0
     if [ -L "$UNIT_PATH" ]; then
-        echo "Warning: skipping symlinked unit $UNIT_PATH." >&2
+        preserve_custom_unit=1
+        echo "Warning: preserving symlinked unit $UNIT_PATH and manual artifacts." >&2
     elif [ -f "$UNIT_PATH" ]; then
         unit_sha="$(file_sha256 "$UNIT_PATH")"
-        if [ "$unit_sha" = "$STOCK_UNIT_SHA256" ] || [ "$force" -eq 1 ]; then
+        if [ "$unit_sha" != "$STOCK_UNIT_SHA256" ] && [ "$force" -ne 1 ]; then
+            preserve_custom_unit=1
+            echo "Warning: preserving customized unit $UNIT_PATH and $BINARY_PATH (pass --force to remove them)." >&2
+        fi
+    elif [ -e "$UNIT_PATH" ]; then
+        preserve_custom_unit=1
+        echo "Warning: preserving non-regular unit $UNIT_PATH and manual artifacts." >&2
+    fi
+
+    if [ "$preserve_custom_unit" -eq 0 ]; then
+        if systemd_active; then
+            systemctl disable --now cendele-agent.service || true
+        fi
+
+        if [ -L "$BINARY_PATH" ]; then
+            echo "Warning: skipping symlinked binary $BINARY_PATH." >&2
+        elif [ -f "$BINARY_PATH" ]; then
+            rm -f -- "$BINARY_PATH"
+        fi
+
+        if [ -L "$DOC_DIR" ]; then
+            echo "Warning: skipping symlinked documentation directory $DOC_DIR." >&2
+        elif [ -d "$DOC_DIR" ]; then
+            rm -rf -- "$DOC_DIR"
+        fi
+
+        if [ -f "$UNIT_PATH" ] && [ ! -L "$UNIT_PATH" ]; then
             rm -f -- "$UNIT_PATH"
             if [ -L "$WANTS_LINK" ] && [ "$(readlink "$WANTS_LINK" 2>/dev/null || true)" = "$UNIT_PATH" ]; then
                 rm -f -- "$WANTS_LINK"
             fi
-        else
-            echo "Warning: preserving customized unit $UNIT_PATH (pass --force to remove it)." >&2
         fi
-    fi
 
-    if systemd_active; then
-        systemctl daemon-reload
+        if systemd_active; then
+            systemctl daemon-reload
+        fi
     fi
 
     if [ "$manual_purge" -eq 1 ]; then
@@ -161,8 +171,17 @@ uninstall_manual() {
         elif getent passwd cendele >/dev/null 2>&1; then
             echo "Preserving pre-existing cendele account."
         fi
-        if [ ! -L "$INSTALL_META_DIR" ] && [ -d "$INSTALL_META_DIR" ] && [ "$(stat -c '%u' "$INSTALL_META_DIR")" = 0 ]; then
-            rm -rf -- "$INSTALL_META_DIR"
+        removed_marker=0
+        if is_root_marker "$CONFIGURED_MARKER"; then
+            rm -f -- "$CONFIGURED_MARKER"
+            removed_marker=1
+        fi
+        if is_root_marker "$ACCOUNT_MARKER"; then
+            rm -f -- "$ACCOUNT_MARKER"
+            removed_marker=1
+        fi
+        if [ "$removed_marker" -eq 1 ] && [ ! -L "$INSTALL_META_DIR" ] && [ -d "$INSTALL_META_DIR" ] && [ "$(stat -c '%u' "$INSTALL_META_DIR" 2>/dev/null || true)" = 0 ]; then
+            rmdir -- "$INSTALL_META_DIR" 2>/dev/null || true
         fi
         echo "Removed Cendelë agent and purged managed local state."
     else
@@ -216,6 +235,21 @@ run_uninstall() {
     esac
 }
 
+is_concrete_download_base() {
+    _cb="${1%/}"
+    case "$_cb" in
+        ""|*/latest/download|*/latest/download/*|*/download)
+            return 1
+            ;;
+        http://*/download/*|https://*/download/*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 resolve_download_base() {
     base="${release_base%/}"
     download_base=""
@@ -231,33 +265,43 @@ resolve_download_base() {
                         resolved_tag="${resolved_tag%%/*}"
                         resolved_tag="${resolved_tag%%\?*}"
                         resolved_tag="${resolved_tag%%#*}"
-                        if [ -n "$resolved_tag" ]; then
+                        if [ -n "$resolved_tag" ] && [ "$resolved_tag" != "latest" ]; then
                             download_base="${base}/download/${resolved_tag}"
                         fi
                         ;;
                     */releases/download/*)
-                        download_base="${resolved%/}"
+                        if is_concrete_download_base "$resolved"; then
+                            download_base="${resolved%/}"
+                        fi
                         ;;
                 esac
                 if [ -z "$download_base" ]; then
                     redirect_target="$(curl -fsS --proto "$curl_proto" -o /dev/null -w '%{redirect_url}' "${base}/latest/download/SHA256SUMS" 2>/dev/null || true)"
+                    candidate=""
                     case "$redirect_target" in
                         http://*/SHA256SUMS|https://*/SHA256SUMS)
-                            download_base="${redirect_target%/SHA256SUMS}"
+                            candidate="${redirect_target%/SHA256SUMS}"
                             ;;
                         /*/SHA256SUMS)
                             origin="$(printf '%s\n' "$base" | sed -E 's#^(https?://[^/]+).*#\1#')"
-                            download_base="${origin}${redirect_target%/SHA256SUMS}"
+                            candidate="${origin}${redirect_target%/SHA256SUMS}"
                             ;;
                     esac
+                    if [ -n "$candidate" ]; then
+                        case "${candidate%/}" in
+                            */latest/download|*/latest/download/*)
+                                ;;
+                            *)
+                                download_base="${candidate%/}"
+                                ;;
+                        esac
+                    fi
                 fi
                 if [ -z "$download_base" ]; then
                     resolved_dl="$(curl -fsSL --proto "$curl_proto" --proto-redir "$curl_proto_redir" -o /dev/null -w '%{url_effective}' "${base}/latest/download" 2>/dev/null || true)"
-                    case "$resolved_dl" in
-                        http://*/download/*|https://*/download/*)
-                            download_base="${resolved_dl%/}"
-                            ;;
-                    esac
+                    if is_concrete_download_base "$resolved_dl"; then
+                        download_base="${resolved_dl%/}"
+                    fi
                 fi
                 if [ -z "$download_base" ]; then
                     echo "Failed to resolve latest release download URL from ${base}." >&2
@@ -267,17 +311,23 @@ resolve_download_base() {
             ;;
         */latest/download)
             redirect_target="$(curl -fsS --proto "$curl_proto" -o /dev/null -w '%{redirect_url}' "${base}/SHA256SUMS" 2>/dev/null || true)"
+            candidate=""
             case "$redirect_target" in
                 http://*/SHA256SUMS|https://*/SHA256SUMS)
-                    download_base="${redirect_target%/SHA256SUMS}"
+                    candidate="${redirect_target%/SHA256SUMS}"
                     ;;
                 /*/SHA256SUMS)
                     origin="$(printf '%s\n' "$base" | sed -E 's#^(https?://[^/]+).*#\1#')"
-                    download_base="${origin}${redirect_target%/SHA256SUMS}"
+                    candidate="${origin}${redirect_target%/SHA256SUMS}"
                     ;;
-                *)
+            esac
+            case "${candidate%/}" in
+                ""|*/latest/download|*/latest/download/*)
                     echo "Failed to resolve concrete release tag from ${base}." >&2
                     exit 1
+                    ;;
+                *)
+                    download_base="${candidate%/}"
                     ;;
             esac
             ;;

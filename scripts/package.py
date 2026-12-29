@@ -336,7 +336,7 @@ systemd_running() {
 
 case "${1:-}" in
     remove)
-        if systemd_running; then
+        if systemd_running && [ ! -e /etc/systemd/system/cendele-agent.service ] && [ ! -L /etc/systemd/system/cendele-agent.service ]; then
             systemctl disable --now cendele-agent.service || true
         fi
         ;;
@@ -409,8 +409,17 @@ case "${1:-}" in
                 groupdel cendele || true
             fi
         fi
-        if [ ! -L /var/lib/cendele-install ] && [ -d /var/lib/cendele-install ] && [ "$(stat -c '%u' /var/lib/cendele-install 2>/dev/null || true)" = "0" ]; then
-            rm -rf -- /var/lib/cendele-install
+        removed_marker=0
+        if is_root_marker /var/lib/cendele-install/configured; then
+            rm -f -- /var/lib/cendele-install/configured
+            removed_marker=1
+        fi
+        if is_root_marker /var/lib/cendele-install/created-account; then
+            rm -f -- /var/lib/cendele-install/created-account
+            removed_marker=1
+        fi
+        if [ "$removed_marker" = "1" ] && [ ! -L /var/lib/cendele-install ] && [ -d /var/lib/cendele-install ] && [ "$(stat -c '%u' /var/lib/cendele-install 2>/dev/null || true)" = "0" ]; then
+            rmdir -- /var/lib/cendele-install 2>/dev/null || true
         fi
         if systemd_running; then
             systemctl daemon-reload

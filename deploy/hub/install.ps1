@@ -710,7 +710,7 @@ function Assert-VolumeOwnership {
     $volInspect = Invoke-DockerCapture -DockerExe $DockerExe -Arguments @('volume', 'inspect', '-f', '{{json .Labels}}', $VolumeName)
     if ($volInspect.ExitCode -ne 0) {
         $errText = $volInspect.StderrText.Trim()
-        if ($errText -match '(?i)no such volume|not found') {
+        if ($errText -match '(?i)no such volume') {
             return $false
         }
         Exit-Error "Failed to inspect Docker volume '${VolumeName}': $errText" 1
@@ -732,7 +732,7 @@ function Assert-VolumeOwnership {
             $volLogical = ''
         }
     }
-    if ($volProject -ne $ExpectedProject -or ((-not [string]::IsNullOrEmpty($volLogical)) -and $volLogical -ne 'state')) {
+    if ($volProject -ne $ExpectedProject -or $volLogical -ne 'state') {
         Exit-Error "Refusing to operate on foreign Docker volume '$VolumeName' (project label: '$volProject', volume label: '$volLogical', expected: '$ExpectedProject'/'state')." 1
     }
     return $true
