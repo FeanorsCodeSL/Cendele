@@ -10,7 +10,7 @@ pub fn snapshot_view(_latest: str, _query: str) -> str needs { Hub } { _latest.c
 pub fn detail_panels(_id: str) -> str needs { Hub } { "" }
 
 pub fn history_advanced(_now_ms: u64) needs { Hub } {}
-pub fn derive_history(_id: str, _sample: Observation, _receipt_ms: u64, mut _fields: str) needs { Hub } {}
+pub fn derive_history(_id: str, _sample: Observation, _receipt_ms: u64, _slot: u64, mut _fields: str) needs { Hub } {}
 pub fn project_history(_roster: Snapshot, _now_ms: u64, mut _fields: str) needs { Hub } {}
 pub fn initial_reading(_id: str, _value: str) -> str needs { Hub } { _value.clone() }
 pub fn history_eligible(_now_ms: u64, mut _ids: Vec<str>) needs { Hub } {}

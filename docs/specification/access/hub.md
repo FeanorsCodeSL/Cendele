@@ -44,6 +44,8 @@ The default `runtime` target in `deploy/hub/Dockerfile` runs `/usr/local/bin/cen
 
 ## Release Compose and lifecycle scripts
 
+Hub removal affects only its Compose project and managed files. Run [agent removal](../registration/pairing.md#agent-removal) separately on each Spark, including a Spark that also runs the Hub.
+
 `deploy/hub/compose.release.yaml` defines the standalone pull-only Hub service (`name: ${COMPOSE_PROJECT_NAME:-cendele-hub}`, `image: ${CENDELE_IMAGE:-ghcr.io/feanorscodesl/cendele-hub:latest}`, `published: "${CENDELE_PORT:-8443}"`, `host_ip: "${CENDELE_BIND:?Set CENDELE_BIND to the private IP of this host (or 0.0.0.0 on Docker Desktop)}"`, `protocol: tcp`) with no `build:` section and the same container hardening as `deploy/hub/compose.yaml`.
 
 `deploy/hub/install.sh` (POSIX `sh` for DGX Spark, Linux, TrueNAS, and macOS) and `deploy/hub/install.ps1` (Windows PowerShell 5.1 and PowerShell 7+) manage `install` (default), `upgrade`, and `uninstall` against `compose.release.yaml`:

@@ -20,14 +20,17 @@ On a DGX Spark, the CPU and GPU share one unified memory pool, so every megabyte
 
 Run the Hub in Docker on a DGX Spark, Linux host, TrueNAS, macOS, or Windows machine with Docker Compose and a private IP address or DNS name that stays the same. The prebuilt multi-architecture image (`ghcr.io/feanorscodesl/cendele-hub`) runs on both `amd64` and `arm64` without cloning the repository or compiling locally.
 
+For public releases, you can also check which repository built a downloaded installer. Run `gh attestation verify install-hub.sh --repo FeanorsCodeSL/Cendele` before installation, using `install-hub.ps1` or `install-agent.sh` for the other installers.
+
 ### Linux, DGX Spark, TrueNAS, and macOS
 
-Download the installer and `SHA256SUMS` from a release (replacing `vX.Y.Z` with the release tag and `192.168.1.30` with your Hub’s address), verify the script checksum (or verify provenance with `gh attestation verify install-hub.sh --repo FeanorsCodeSL/Cendele`), and run it:
+Replace `vX.Y.Z` with the release tag and `192.168.1.30` with your Hub’s address. On macOS, use `shasum -a 256` in place of `sha256sum`. The installer runs only if both downloads succeed and its checksum matches the release.
 
 ```sh
-curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/install-hub.sh"
-curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/SHA256SUMS"
-sha256sum --ignore-missing -c SHA256SUMS
+curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/install-hub.sh" &&
+curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/SHA256SUMS" &&
+checksum=$(grep -E '^[0-9a-f]{64}  install-hub\.sh$' SHA256SUMS) &&
+printf '%s\n' "$checksum" | sha256sum -c - &&
 sh install-hub.sh install --version vX.Y.Z --name 192.168.1.30
 ```
 
@@ -35,25 +38,31 @@ On Linux, DGX Spark, and TrueNAS, the installer binds only your private host IP 
 
 ### Windows (PowerShell)
 
-Download `install-hub.ps1` and `SHA256SUMS` from the release, confirm the SHA-256 digest matches `SHA256SUMS` (`Get-FileHash install-hub.ps1 -Algorithm SHA256`), and run:
+Download `install-hub.ps1` and `SHA256SUMS` from the same release. In that folder, replace `vX.Y.Z` with the release tag and `192.168.1.30` with your Hub’s address. PowerShell checks the installer before running it.
 
 ```powershell
-.\install-hub.ps1 -Action install -Version vX.Y.Z -Name 192.168.1.30
+& {
+    $hash = (Get-FileHash .\install-hub.ps1 -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ((Get-Content .\SHA256SUMS -ErrorAction Stop) -notcontains "$hash  install-hub.ps1") {
+        throw "The Hub installer checksum does not match this release."
+    }
+    .\install-hub.ps1 -Action install -Version vX.Y.Z -Name 192.168.1.30
+}
 ```
 
 On Windows Docker Desktop, `-Bind` defaults to `0.0.0.0` (overridable with `-Bind`) and `-Name` sets the LAN IP or DNS name in the Hub’s certificate.
 
 Choose a 12 to 256 byte administrator password at the prompt. Keep it in a password manager. Setup initializes the Docker volume once, exports `cendele.crt` beside `compose.yaml` in `$HOME/cendele-hub`, prints its SHA-256 certificate fingerprint, and starts the Hub. Always open the exact name you chose.
 
-To upgrade the Hub in place without losing your issuer certificate or paired Sparks, or to remove it cleanly:
+### Upgrade or remove the Hub
 
-```sh
-sh install-hub.sh upgrade --version vX.Y.Z
-sh install-hub.sh uninstall
-sh install-hub.sh uninstall --purge
-```
+Choose **one** action. Use the verified installer for your platform.
 
-On Windows, run `.\install-hub.ps1 -Action upgrade -Version vX.Y.Z`, `.\install-hub.ps1 -Action uninstall` (keeps the data volume), or `.\install-hub.ps1 -Action uninstall -Purge` (removes the container, managed volume, and managed files).
+| Action | Linux and macOS | Windows PowerShell |
+|---|---|---|
+| Upgrade and keep the issuer certificate and paired Sparks | `sh install-hub.sh upgrade --version vX.Y.Z` | `.\install-hub.ps1 -Action upgrade -Version vX.Y.Z` |
+| Remove the container and keep all Hub data | `sh install-hub.sh uninstall` | `.\install-hub.ps1 -Action uninstall` |
+| **Permanently delete Hub data**, including the issuer, administrator settings, paired Sparks and saved matches | `sh install-hub.sh uninstall --purge` | `.\install-hub.ps1 -Action uninstall -Purge` |
 
 ## Open the dashboard
 
@@ -70,22 +79,17 @@ The native agent targets DGX Spark (Ubuntu 24.04 Linux ARM64 with systemd and Op
 
 ### Recommended verified install
 
-Download the installer and `SHA256SUMS` from a pinned release tag on each Spark, verify the installer before running it as root (using `sha256sum` or `gh attestation verify install-agent.sh --repo FeanorsCodeSL/Cendele`), and run it. The installer also verifies the `.deb` package against `SHA256SUMS` before calling `apt-get`/`dpkg`:
+On each Spark, replace `vX.Y.Z` with the release tag. The commands check the installer before running it as root. The installer then checks the package before installing it.
 
 ```sh
-curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/install-agent.sh"
-curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/SHA256SUMS"
-sha256sum --ignore-missing -c SHA256SUMS
+curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/install-agent.sh" &&
+curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/SHA256SUMS" &&
+checksum=$(grep -E '^[0-9a-f]{64}  install-agent\.sh$' SHA256SUMS) &&
+printf '%s\n' "$checksum" | sha256sum -c - &&
 sudo sh install-agent.sh install --version vX.Y.Z
 ```
 
-For convenience when you trust HTTPS directly to GitHub Releases (payload checksum verification still runs before installation):
-
-```sh
-curl -fsSL https://github.com/FeanorsCodeSL/Cendele/releases/latest/download/install-agent.sh | sudo sh
-```
-
-Pass `--method tarball` to install the standalone tarball fallback instead of the `.deb` package.
+For the standalone tarball, append `--method tarball` to the last line.
 
 1. In the dashboard choose **Add Spark**, enter a unique name and choose **Create pairing code**. Compare the fingerprint with the one from the Hub console.
 2. Run these commands on the Spark. Replace the example address and `HEX` with the Hub’s address and fingerprint. Enter the one-use code at the prompt.
@@ -97,17 +101,19 @@ sudo systemctl enable --now cendele-agent
 
 3. Open the Spark’s card and check its memory reading. Repeat with a different code for each Spark, including the machine running the Hub if you chose that location. Use the same trusted address on all three.
 
-To upgrade an agent in place (preserving its pairing credentials and `/etc/cendele/agent.json`, and restarting automatically if already running) or remove it:
-
-```sh
-sudo sh install-agent.sh upgrade --version vX.Y.Z
-sudo sh install-agent.sh uninstall
-sudo sh install-agent.sh uninstall --purge
-```
-
-`uninstall` keeps pairing credentials and config (`dpkg -r cendele-agent`); `--purge` deletes them (`dpkg -P cendele-agent`). Because the agent statically links a minimal HTTP-only build of libcurl, upgrade to a new release for libcurl security updates.
-
 Codes expire after ten minutes. Use **Cancel code** to withdraw an unused code. If pairing succeeded but the Spark lost its credential, stop the service with `sudo systemctl stop cendele-agent`. Choose **Replace credential** beside that name, repeat the pairing command and restart the service. The same card stays in place. Successful replacement disables the lost credential.
+
+### Upgrade or remove the agent
+
+Choose **one** action using the verified installer. Upgrade to a new release for security updates to the agent’s bundled libcurl.
+
+| Action | Command |
+|---|---|
+| Upgrade, keep pairing and configuration, and restart the agent if running | `sudo sh install-agent.sh upgrade --version vX.Y.Z` |
+| Remove the agent and keep its pairing and configuration | `sudo sh install-agent.sh uninstall` |
+| **Permanently delete managed pairing credentials and configuration** when removing the agent | `sudo sh install-agent.sh uninstall --purge` |
+
+Purge removes the `cendele` account only if Cendelë created it and it still serves only the agent. Groups used by other accounts stay in place. If a process is still using the account, purge reports an error. Stop that process and repeat the same purge command. Credentials and configuration may already be gone.
 
 ## Find a model
 

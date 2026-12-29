@@ -30,7 +30,7 @@ Read this for the shared JSON wire structs in `contracts.blood`, the agent and H
 `src/access/registry.blood` defines neutral defaults in `namespace access` that feature packages extend at build time through `feature.json` `"hub.hooks"`:
 
 - `start_features() -> bool`: runs in `serve()` before binding HTTPS (`registration`, `history`, `membership`).
-- `tick_features()`: runs on each 1-second libevent timer tick (`registration`, `history`, `membership`).
+- `tick_features()`: runs on each 1-second libevent timer tick (`registration`, `history`). History advances Membership through `history_advanced`.
 - `agent_request(path: str) -> bool`: handles `POST /api/v1/*` requests with valid `Host` and absent `Origin` (`registration`).
 - `admin_request(path: str, csrf: str) -> bool`: handles authenticated admin routes beyond `/`, `/logout`, and `/assets/*` (`registration`, `membership`).
 - `overview_panels(csrf: str) -> str`: appends server-rendered HTML fragments to `GET /` (`registration`, `history`, `hardware`, `discovery`, `inference`, `membership`, `overview`).
@@ -39,8 +39,8 @@ Read this for the shared JSON wire structs in `contracts.blood`, the agent and H
 - `snapshot_view(latest: str, query: str) -> str`: transforms the base `Snapshot` JSON served by `GET /api/v1/snapshot`; defaults to returning `latest` unchanged (`history`).
 - `initial_reading(id: str, value: str) -> str`: overrides the initial server-rendered available-memory label inside `spark_card` in `src/registration/roster.blood`; defaults to returning `value` (`history`).
 - `contact_lapsed(id: str) -> bool`: reports whether a Spark's contact has lapsed during server rendering; defaults to `false` (`history`).
-- `history_advanced(now_ms: u64)`: reconciles derived pending state immediately after `advance_history` promotes due slots (`membership`).
-- `derive_history(id: str, sample: Observation, receipt_ms: u64, mut fields: str)`: computes per-observation derived fields during history admission (`inference`, `membership`).
+- `history_advanced(now_ms: u64)` reconciles pending Membership state when [History advances time](../history/window.md#retention-promotion-and-eviction) without admitting a report. A valid report combines this step with admission through `derive_history`.
+- `derive_history(id: str, sample: Observation, receipt_ms: u64, slot: u64, mut fields: str)` runs after [History assigns the slot](../history/window.md#admission-and-receipt-time-anchoring) and before raw source insertion. Membership consumes the assigned second and actual receipt time. Inference reads the preceding raw observations in source order.
 - `project_history(roster: Snapshot, now_ms: u64, mut fields: str)`: appends top-level derived fields to a history snapshot (`inference`, `membership`).
 - `history_eligible(now_ms: u64, mut ids: Vec<str>)`: supplies eligible deployment identifiers for cluster aggregation (`membership`).
 

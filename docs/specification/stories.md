@@ -8,9 +8,9 @@ The product contracts of Cendelë, one per feature. Each contract says what a pe
 | [Registration](registration/stories/pairing.md) | PAIR-01 |
 | [Hardware](hardware/stories/readings.md) | HOST-01 |
 | [History](history/stories/window.md) | LIVE-01, LIVE-02 |
-| [Discovery](discovery/stories/models.md) | FIND-01 |
+| [Discovery](discovery/stories/models.md) | FIND-01 · Find running models as listeners change |
 | [Inference](inference/stories/performance.md) | RATE-01 |
-| [Membership](membership/stories/review.md) | GROUP-01 |
+| [Membership](membership/stories/review.md) | GROUP-01 · Resolve worker matches at their assigned observation slot |
 | [Overview](overview/stories/timeline.md) | VIEW-01 |
 | [Measurement](measurement/stories/comparison.md) | COST-01 |
-| [Engineering](engineering/stories/install.md) | INST-01 |
+| [Engineering](engineering/stories/install.md) | INST-01 · Install, upgrade, remove or retry a purge |

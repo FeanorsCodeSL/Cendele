@@ -5,8 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from agents import report, require_private
+from chromium import IMAGE
 from history import HistoryCase
-from hub import hold_database_lock, native_arch
+from hub import docker, hold_database_lock, installation, native_arch
 from web import Client
 
 STORY = "STORY:GROUP-01"
@@ -809,6 +810,22 @@ class FourNodeMembershipCase(HistoryCase):
 class PendingChoices(FourNodeMembershipCase):
     subnet_offset = 50
 
+    def test_promotion_during_admission_retries_a_locked_revocation_before_restart(self) -> None:
+        self.send_at(1000, *PARTIAL)
+        confirmed = self.decide(1000)
+        self.assertEqual(confirmed["status"], "confirmed")
+        self.send_at(1800, *PARTIAL, model="Birch", order=(HEAD,))
+        self.sender.send(self.start + 1900, self.nodes[OTHER], {"version": 1, "tick": "bad"}, expected=400)
+        self.assertEqual(self.head_row(1900), confirmed)
+        with hold_database_lock(self.hub, "IMMEDIATE"):
+            self.send_at(2000, *PARTIAL, order=(OTHER,))
+        promoted = self.head_row(2000)
+        self.assertEqual((promoted["model"], promoted["status"]), ("Birch", "unresolved"))
+        self.hub.restart()
+        self.connect()
+        self.send_at(1000, *PARTIAL)
+        self.assertEqual(self.head_row(1000)["status"], "unresolved")
+
     def test_future_pending_model_change_keeps_live_choice_until_its_slot_and_survives_restart(self) -> None:
         for verb, expected_status in (("confirm", "confirmed"), ("dismiss", "dismissed")):
             with self.subTest(verb=verb):
@@ -852,12 +869,14 @@ class PendingChoices(FourNodeMembershipCase):
                           by_head[self.nodes[HEAD].id]["reviewable"]), ("unresolved", "competing", True))
         self.assertEqual((by_head[self.nodes[SOUTH].id]["status"], by_head[self.nodes[SOUTH].id]["basis"],
                           by_head[self.nodes[SOUTH].id]["reviewable"]), ("unresolved", "competing", True))
-        north_delta, = [a for a in delta["agents"] if a["id"] == self.nodes[NORTH].id]
-        slot2, = [p for p in north_delta["points"] if p["slot"] == delta["now"]]
-        head_point_row, = [row for row in slot2["membership"] if row["head"] == self.nodes[HEAD].id]
-        self.assertEqual((head_point_row["status"], head_point_row["basis"], head_point_row["reviewable"]),
-                         ("unresolved", "competing", True))
-        self.assertFalse(any(p["slot"] == slot1 for p in north_delta["points"]))
+        for name in (NORTH, SOUTH):
+            agent, = [a for a in delta["agents"] if a["id"] == self.nodes[name].id]
+            promoted, = agent["points"]
+            self.assertEqual((promoted["slot"], promoted["receipt_ms"]), (slot1 + 1, self.start + 1800))
+            expected = (HEAD, SOUTH) if name == NORTH else (SOUTH,)
+            self.assertCountEqual(promoted["membership"], [by_head[self.nodes[head].id] for head in expected])
+        unchanged, = [a for a in delta["agents"] if a["id"] == self.nodes[HEAD].id]
+        self.assertEqual(unchanged["points"], [])
         self.send_at(3000, one_sided, heads=(HEAD,))
         self.assertEqual(self.head_row(3000)["status"], "unresolved")
 
@@ -959,13 +978,60 @@ class PendingChoices(FourNodeMembershipCase):
                 self.assertEqual((after_changed["status"], after_changed["eligible"]), ("unresolved", False))
 
 
+class PersistedMatchStartup(unittest.TestCase):
+    def test_refuses_invalid_choices_without_rewriting_them_and_recovers(self) -> None:
+        choice = {
+            "id": "1" * 64, "head": "2" * 64, "identity": "3" * 64, "evidence": "4" * 64,
+            "workers": ["5" * 64], "status": "confirmed", "conflicts": ["6" * 24 + ":2"],
+            "rivals": ["7" * 64],
+        }
+        valid = json.dumps([choice])
+        limit = 1024 * 1024
+        at_limit = valid[:-1].ljust(limit - 1) + "]"
+        invalid = {
+            "one byte over": at_limit[:-1] + " ]",
+            "duplicate match": json.dumps([choice, choice]),
+            "unknown worker bit": json.dumps([dict(choice, conflicts=["6" * 24 + ":4"])]),
+            "worker also a rival": json.dumps([dict(choice, rivals=choice["workers"])]),
+        }
+        with installation(native_arch()) as hub:
+            hub.init()
+            hub.start()
+            hub.stop()
+            uid = hub.shell("id -u")
+
+            def choices(value: str = "") -> str:
+                return docker("run", "--rm", "-i", "--network", "none", "-v", f"{hub.volume}:/data",
+                              "--user", uid, "--entrypoint", "python3", IMAGE, "-c", """
+import sqlite3, sys
+with sqlite3.connect('/data/hub.db') as db:
+    assert db.execute('PRAGMA user_version').fetchone()[0] == 3
+    data = sys.stdin.read()
+    if data:
+        db.execute('UPDATE membership SET choices=? WHERE id=1', (data,))
+    print(db.execute('SELECT choices FROM membership WHERE id=1').fetchone()[0])
+""", stdin=value)
+
+            self.assertEqual(choices(at_limit), at_limit)
+            hub.start()
+            hub.stop()
+            for reason, payload in invalid.items():
+                with self.subTest(reason=reason):
+                    self.assertEqual(choices(payload), payload)
+                    try:
+                        hub.expect_refused_start()
+                    finally:
+                        hub.stop()
+                    self.assertEqual(choices(), payload)
+            self.assertEqual(choices(valid), valid)
+            hub.start()
+            Client(hub).sign_in()
+
+
 class ConflictRetention(FourNodeMembershipCase):
     subnet_offset = 100
 
     def update_choices_db(self, script: str) -> None:
-        from chromium import IMAGE
-        from hub import docker
-
         docker("run", "--rm", "--network", "none", "-v", f"{self.hub.volume}:/data",
                "--user", self.hub.shell("id -u"), "--entrypoint", "python3",
                IMAGE, "-c", script)
