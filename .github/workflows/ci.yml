@@ -34,7 +34,7 @@ jobs:
       - name: Check POSIX shell syntax
         run: |
           set -eu
-          for script in deploy/hub/install.sh deploy/agent/install.sh deploy/agent/uninstall.sh deploy/agent/install-agent.sh; do
+          for script in deploy/hub/install.sh deploy/agent/install.sh deploy/agent/removal.sh deploy/agent/uninstall.sh deploy/agent/install-agent.sh; do
             sh -n "$script"
           done
       - name: Check Python and workflow YAML syntax

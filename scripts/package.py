@@ -345,94 +345,25 @@ esac
     return script.encode("utf-8")
 
 
-def render_postrm() -> bytes:
-    script = """#!/bin/sh
-set -eu
+def bundle_agent_script(path: Path, removal: bytes) -> bytes:
+    script = read_text_lf(path)
+    include = b'. "$(dirname -- "$0")/removal.sh"'
+    if script.splitlines().count(include) != 1 or script.count(b"removal.sh") != 1:
+        raise ValueError(f"Expected exactly one removal.sh include in {path}")
+    return script.replace(include, removal)
 
-systemd_running() {
-    command -v systemctl >/dev/null 2>&1 && { [ -d /run/systemd/system ] || [ "${CENDELE_SYSTEMCTL_TEST:-0}" = "1" ]; }
-}
 
-is_valid_cendele_account() {
-    passwd_entry="$(getent passwd cendele 2>/dev/null || true)"
-    [ -n "$passwd_entry" ] || return 1
-    uid="$(id -u cendele 2>/dev/null || true)"
-    case "$uid" in
-        ""|0|*[!0-9]*) return 1 ;;
-    esac
-    [ "$(id -Gn cendele 2>/dev/null || true)" = "cendele" ] || return 1
-    [ "$(printf '%s\\n' "$passwd_entry" | cut -d: -f6-)" = "/var/lib/cendele:/usr/sbin/nologin" ] || return 1
-}
-
-is_root_marker() {
-    [ ! -L /var/lib/cendele-install ] && [ -d /var/lib/cendele-install ] &&
-    [ "$(stat -c '%u' /var/lib/cendele-install 2>/dev/null || true)" = "0" ] &&
-    [ ! -L "$1" ] && [ -f "$1" ] && [ "$(stat -c '%u' "$1" 2>/dev/null || true)" = "0" ]
-}
-
+def render_postrm(removal: bytes) -> bytes:
+    return b"#!/bin/sh\nset -eu\n\n" + removal + b"""
 case "${1:-}" in
-    remove)
-        if systemd_running; then
-            systemctl daemon-reload
-        fi
-        ;;
-    purge)
-        if [ -L /var/lib/cendele-install ]; then
-            echo "Refusing to purge with symlinked install metadata directory." >&2
-            exit 1
-        fi
-        delete_state=0
-        if is_root_marker /var/lib/cendele-install/configured; then
-            if [ -L /var/lib/cendele ] || [ -L /etc/cendele ]; then
-                echo "Refusing to purge symlinked state or config directory." >&2
-                exit 1
-            fi
-            delete_state=1
-        fi
-        delete_account=0
-        if is_root_marker /var/lib/cendele-install/created-account; then
-            if is_valid_cendele_account; then
-                delete_account=1
-            fi
-        fi
-        if [ "$delete_state" = "1" ]; then
-            if [ -d /var/lib/cendele ] && [ ! -L /var/lib/cendele ]; then
-                rm -rf -- /var/lib/cendele
-            fi
-            if [ -d /etc/cendele ] && [ ! -L /etc/cendele ]; then
-                rm -rf -- /etc/cendele
-            fi
-        fi
-        if [ "$delete_account" = "1" ]; then
-            userdel cendele || true
-            if getent group cendele >/dev/null 2>&1; then
-                groupdel cendele || true
-            fi
-        fi
-        removed_marker=0
-        if is_root_marker /var/lib/cendele-install/configured; then
-            rm -f -- /var/lib/cendele-install/configured
-            removed_marker=1
-        fi
-        if is_root_marker /var/lib/cendele-install/created-account; then
-            rm -f -- /var/lib/cendele-install/created-account
-            removed_marker=1
-        fi
-        if [ "$removed_marker" = "1" ] && [ ! -L /var/lib/cendele-install ] && [ -d /var/lib/cendele-install ] && [ "$(stat -c '%u' /var/lib/cendele-install 2>/dev/null || true)" = "0" ]; then
-            rmdir -- /var/lib/cendele-install 2>/dev/null || true
-        fi
-        if systemd_running; then
-            systemctl daemon-reload
-        fi
-        ;;
-    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
-        if systemd_running; then
-            systemctl daemon-reload
-        fi
-        ;;
+    purge) purge_managed_state ;;
+    remove|upgrade|failed-upgrade|abort-install|abort-upgrade|disappear) ;;
+    *) exit 0 ;;
 esac
+if command -v systemctl >/dev/null 2>&1 && systemd_active; then
+    systemctl daemon-reload
+fi
 """
-    return script.encode("utf-8")
 
 
 def build_agent_deb(
@@ -444,6 +375,7 @@ def build_agent_deb(
     curl_copying: bytes,
     curl_version: bytes,
     nvidia_copying: bytes,
+    removal: bytes,
 ) -> bytes:
     stock_service_sha256 = hashlib.sha256(stock_service_bytes).hexdigest()
     stock_service_text = stock_service_bytes.decode("utf-8")
@@ -464,7 +396,7 @@ def build_agent_deb(
         ("./md5sums", render_md5sums(data_entries), 0o644),
         ("./postinst", render_postinst(stock_service_sha256), 0o755),
         ("./prerm", render_prerm(), 0o755),
-        ("./postrm", render_postrm(), 0o755),
+        ("./postrm", render_postrm(removal), 0o755),
     ]
     control_tar_gz = build_tar_gz(control_entries, include_dot_root=True)
     data_tar_gz = build_tar_gz(data_entries, include_dot_root=True)
@@ -506,8 +438,11 @@ def package_release(options: argparse.Namespace, version: SemVer) -> None:
     hub_install_sh = read_text_lf(options.hub_install_sh)
     hub_install_ps1 = read_text_lf(options.hub_install_ps1)
     agent_install_sh = read_text_lf(options.agent_install_sh)
-    agent_installer_sh = read_text_lf(options.agent_installer_sh)
-    agent_uninstall_sh = read_text_lf(options.agent_uninstall_sh)
+    removal = read_text_lf(ROOT / "deploy" / "agent" / "removal.sh").strip()
+    if not removal:
+        raise ValueError("Empty agent removal policy")
+    agent_installer_sh = bundle_agent_script(options.agent_installer_sh, removal)
+    agent_uninstall_sh = bundle_agent_script(options.agent_uninstall_sh, removal)
     stock_service_bytes = read_text_lf(options.agent_service)
     license_bytes = read_text_lf(options.license)
 
@@ -520,6 +455,7 @@ def package_release(options: argparse.Namespace, version: SemVer) -> None:
         curl_copying=curl_copying,
         curl_version=curl_version,
         nvidia_copying=nvidia_copying,
+        removal=removal,
     )
 
     agent_prefix = f"cendele-agent_{version.plain}_linux_{options.agent_arch}"

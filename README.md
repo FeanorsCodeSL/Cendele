@@ -113,6 +113,8 @@ Choose **one** action using the verified installer. Upgrade to a new release for
 | Remove the agent and keep its pairing and configuration | `sudo sh install-agent.sh uninstall` |
 | **Permanently delete managed pairing credentials and configuration** when removing the agent | `sudo sh install-agent.sh uninstall --purge` |
 
+Purge removes the `cendele` account only if Cendelë created it and it still serves only the agent. Groups used by other accounts stay in place. If a process is still using the account, purge reports an error. Stop that process and repeat the same purge command. Credentials and configuration may already be gone.
+
 ## Find a model
 
 Each agent looks for vLLM on its own loopback port 8000. If a service uses a different local address, add it to `/etc/cendele/agent.json` on that Spark and restart the agent. For example, this also checks port 8100 locally.
