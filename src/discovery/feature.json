@@ -21,12 +21,14 @@
             "metrics.blood",
             "native/discovery.c",
             "native/discovery.h",
+            "native/listeners.c",
             "native/peers.c"
         ],
         "extern": "discovery.ffi",
         "link": {
             "c_sources": [
                 "native/discovery.c",
+                "native/listeners.c",
                 "native/peers.c"
             ]
         },

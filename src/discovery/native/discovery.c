@@ -11,20 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum {
-    LISTENER_UNKNOWN = 0,
-    LISTENER_SPECIFIC = 1,
-    LISTENER_WILDCARD = 2
-};
-
 struct source {
-    uint64_t due;
-    char cache[8192];
-    size_t saved;
-    bool was_local;
-    bool observed;
-    bool rotated;
-    uint8_t listener_kind;
     bool refresh;
     CURL *request;
     size_t limit;
@@ -33,6 +20,8 @@ struct source {
     char body[262144];
 };
 
+static struct listener_state listeners;
+static struct listener_plan plan;
 static struct source sources[MAX_SERVICES];
 static struct binding bindings[MAX_SERVICES];
 static size_t count;
@@ -97,7 +86,7 @@ static size_t append_body(char *data, size_t size, size_t n, void *target) {
     return bytes;
 }
 
-static bool enqueue(CURLM *multi, struct source *s, struct binding *b, bool inventory) {
+static bool enqueue(CURLM *multi, struct source *s, const struct binding *b, bool inventory) {
     char url[128];
     snprintf(url, sizeof url, "http://%s/%s", b->endpoint, inventory ? "v1/models" : "metrics");
     s->limit = inventory ? 65536 : sizeof s->body;
@@ -117,67 +106,16 @@ static bool enqueue(CURLM *multi, struct source *s, struct binding *b, bool inve
         curl_multi_add_handle(multi, r) == CURLM_OK;
 }
 
-static void clear_source(struct source *s) {
-    if (s->observed) s->rotated = true;
-    if (s->saved) memset(s->cache, 0, s->saved);
-    s->saved = 0;
-    s->due = 0;
-    s->observed = false;
-    s->listener_kind = LISTENER_UNKNOWN;
-}
-
-static void handoff_wildcard(struct source *s, struct source *rep) {
-    rep->due = 0;
-    if (!rep->observed && s->saved) {
-        memcpy(rep->cache, s->cache, s->saved);
-        rep->saved = s->saved;
-        rep->observed = true;
-        rep->listener_kind = LISTENER_WILDCARD;
-    }
-}
-
 static void acquire(bool inventory, uint64_t until) {
     CURLM *multi = curl_multi_init();
-    if (!inventory) {
-        for (size_t i = 0; i < count; ++i) {
-            struct source *s = &sources[i];
-            struct binding *b = &bindings[i];
-            if (b->local && !s->was_local) s->due = 0;
-            s->was_local = b->local;
-            if (b->duplicate || !b->local || !b->wildcard_known) continue;
-            if (s->listener_kind == LISTENER_SPECIFIC && b->wildcard) clear_source(s);
-        }
-        for (size_t i = 0; i < count; ++i) {
-            struct source *s = &sources[i];
-            struct binding *b = &bindings[i];
-            if (b->duplicate || !b->local || !b->wildcard_known) continue;
-            if (s->listener_kind == LISTENER_WILDCARD && b->specific) {
-                if (s->observed && b->handoff_to < count) handoff_wildcard(s, &sources[b->handoff_to]);
-                clear_source(s);
-            }
-        }
-        for (size_t i = 0; i < count; ++i) {
-            struct source *s = &sources[i];
-            struct binding *b = &bindings[i];
-            if (!b->duplicate) continue;
-            if (!b->local && s->listener_kind == LISTENER_SPECIFIC) continue;
-            if (s->observed && b->duplicate_of < count) {
-                struct source *rep = &sources[b->duplicate_of];
-                if (s->listener_kind != LISTENER_SPECIFIC) handoff_wildcard(s, rep);
-                else if (!rep->observed) rep->due = 0;
-            }
-            clear_source(s);
-        }
-    }
     for (size_t i = 0; i < count; ++i) {
         struct source *s = &sources[i];
-        struct binding *b = &bindings[i];
         if (s->received) memset(s->body, 0, s->received);
         s->received = 0;
         s->accepted = false;
-        bool requested = inventory ? s->refresh : tick >= s->due;
+        bool requested = inventory ? s->refresh : plan.scrape[i];
         s->refresh = false;
-        if (requested && multi && b->local && !b->duplicate && !enqueue(multi, s, b, inventory)) {
+        if (requested && multi && !enqueue(multi, s, &bindings[i], inventory)) {
             curl_easy_cleanup(s->request);
             s->request = NULL;
         }
@@ -217,7 +155,8 @@ static void acquire(bool inventory, uint64_t until) {
 
 static void *read_metrics(void *unused) {
     (void)unused;
-    inspect_links(bindings, count, deadline, tick);
+    struct listener_evidence evidence = inspect_links(bindings, count, deadline, tick);
+    plan = select_listeners(&listeners, bindings, count, &evidence, tick);
     acquire(false, deadline);
     return NULL;
 }
@@ -249,31 +188,30 @@ uint64_t agent_endpoint(uint64_t index, char *out, size_t capacity) {
 }
 
 uint64_t agent_service_cache(uint64_t index, char *out, size_t capacity) {
-    if (index >= count || sources[index].saved > capacity) return 0;
-    memcpy(out, sources[index].cache, sources[index].saved);
-    return sources[index].saved;
+    if (index >= count) return 0;
+    const struct service_cache *service = &listeners.services[index];
+    if (service->saved > capacity) return 0;
+    memcpy(out, service->data, service->saved);
+    return service->saved;
 }
 
 bool agent_service_rotated(uint64_t index) {
-    return index < count && sources[index].rotated;
+    return index < count && listeners.services[index].rotated;
 }
 
 void agent_save_service(uint64_t index, const char *data, size_t length, uint64_t due,
                         bool observed, bool available) {
-    if (index >= count || length > sizeof sources[index].cache) return;
-    struct source *s = &sources[index];
-    memcpy(s->cache, data, length);
-    s->saved = length;
-    s->observed = observed;
-    if (available) s->rotated = false;
-    if (!observed) {
-        s->listener_kind = LISTENER_UNKNOWN;
-    } else if (bindings[index].wildcard_known &&
-               (available || s->listener_kind == LISTENER_UNKNOWN)) {
-        if (bindings[index].wildcard) s->listener_kind = LISTENER_WILDCARD;
-        else if (bindings[index].specific) s->listener_kind = LISTENER_SPECIFIC;
+    if (index >= count || length > sizeof listeners.services[index].data) return;
+    struct service_cache *service = &listeners.services[index];
+    memcpy(service->data, data, length);
+    service->saved = length;
+    service->observed = observed;
+    if (available) service->rotated = false;
+    if (!observed) service->kind = LISTENER_UNKNOWN;
+    else if (plan.kind[index] != LISTENER_UNKNOWN && (available || service->kind == LISTENER_UNKNOWN)) {
+        service->kind = plan.kind[index];
     }
-    if (s->due <= tick) s->due = due;
+    if (service->due <= tick) service->due = due;
 }
 
 uint64_t agent_local_read(uint64_t index, char *out, size_t capacity) {
@@ -288,7 +226,7 @@ uint64_t agent_local_read(uint64_t index, char *out, size_t capacity) {
 }
 
 void agent_request_models(uint64_t index) {
-    if (index < count) sources[index].refresh = true;
+    if (index < count && plan.selected[index]) sources[index].refresh = true;
 }
 
 void agent_refresh_models(uint64_t budget) {
