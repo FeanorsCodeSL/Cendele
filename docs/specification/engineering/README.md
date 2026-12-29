@@ -5,7 +5,7 @@ How to change this repository: the rules to read for each kind of change, when t
 
 ## What it owns
 
-The repository's conventions, workspace and Docker ignore configuration (`workspace.blood`, `.dockerignore`), single-role build and verification scripts (`scripts/*.py`), test support harnesses and Blood unit test layout (`tests/support/**`, `tests/blood/**`), and the documentation checker (`scripts/docs/check_knowledge_base.py`) with its configuration (`docs/knowledge-base.json`).
+The repository's conventions, workspace and Docker ignore configuration (`workspace.blood`, `.dockerignore`), single-role build, release packaging, and verification scripts (`scripts/*.py`), GitHub Actions CI and tag-release workflows (`.github/workflows/ci.yml`, `.github/workflows/release.yml`), test support harnesses and Blood unit test layout (`tests/support/**`, `tests/blood/**`), the release installation product contract ([INST-01](stories/install.md)), and the documentation checker (`scripts/docs/check_knowledge_base.py`) with its configuration (`docs/knowledge-base.json`).
 
 ## Your change
 
@@ -25,7 +25,10 @@ Keep Blood compiler tests in `tests/blood/<area>/<role>/*_tests.blood`; staging 
 
 Release and test images build through the role-specific SDK targets (`hub-sdk`, `agent-sdk`, `measure-sdk`) in [deploy/hub/Dockerfile](../../../deploy/hub/Dockerfile). The `agent-sdk` stage supplies the static [HTTP archive](../discovery/models.md) (`/transport/libcendele_http.a`, `curl-COPYING`, `curl-version`) and checksum-pinned [NVIDIA headers](../hardware/gpu.md) (`/driver/driver_version.h`, SDK include trees and `/driver/COPYING`). When those paths exist, staging copies `/driver` inside the Blood package, enables `-DCENDELE_GB10`, links `libcendele_http.a` and exports `curl-COPYING`, `curl-version` and `nvidia-COPYING` beside the agent binary. A direct invocation of `scripts/build.py` in the base `toolchain` stage without `/transport` or `/driver` links system `libcurl` and compiles the NVML adapter for development. Measure exported builds.
 
+[The release packager](../../../scripts/package.py) assembles deterministic release bundles (`cendele-agent_<deb-ver>_arm64.deb`, `cendele-agent_<ver>_linux_arm64.tar.gz`, `cendele-measure_<ver>_linux_{amd64,arm64}.tar.gz`, version-pinned `compose.yaml`, `install-hub.sh`, `install-hub.ps1`, `install-agent.sh`, and `SHA256SUMS`) with normalized archive timestamps, root ownership, LF maintainer scripts, and `--select-aliases` semver alias gating. `.github/workflows/ci.yml` runs static documentation, Compose, POSIX shell, Windows PowerShell (`windows-scripts`), and full Gate 1 checks on pull requests and pushes; `.github/workflows/release.yml` validates semver `v*` tags, publishes immutable multi-architecture `ghcr.io/feanorscodesl/cendele-hub` images, verifies ARM64 `.deb` and `cendele-measure` archives, attaches `actions/attest-build-provenance` attestations for both the image digest and release files, creates the GitHub Release, and promotes `vX.Y` and `latest` aliases only after verification passes.
+
 ## Architectural decisions
 
 - [Use pinned Blood 0.0.24 with C FFI adapters and server-rendered HTML](../../adr/1100-blood-ffi-ssr-stack.md)
 - [Stage each Cendelë role into an isolated temporary Blood workspace](../../adr/1101-single-role-feature-staging.md)
+- [Publish multi-architecture GHCR Hub images and deterministic ARM64 Spark packages](../../adr/1102-release-packaging-and-distribution.md)

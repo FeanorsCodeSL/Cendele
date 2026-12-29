@@ -1,7 +1,7 @@
 {
   "checker_version": "1.0.0",
   "user_facing": true,
-  "source_areas": ["src/*", "deploy/*", "scripts/*.py"],
+  "source_areas": ["src/*", "deploy/*", "scripts/*.py", ".github/workflows/*"],
   "test_roots": ["tests"],
   "story_citation_patterns": ["STORY:([A-Z]+-[0-9]{2})", "test \"([A-Z]+-[0-9]{2})\\b"],
   "external_state": [],

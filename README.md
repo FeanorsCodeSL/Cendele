@@ -18,19 +18,42 @@ On a DGX Spark, the CPU and GPU share one unified memory pool, so every megabyte
 
 ## Start the Hub
 
-Use a machine with Docker Compose and a private IP address that stays the same. From this checkout on the Docker host, replace `192.168.1.30` in both places with that address. The first build downloads the compiler and libraries. It can take several minutes.
+Run the Hub in Docker on a DGX Spark, Linux host, TrueNAS, macOS, or Windows machine with Docker Compose and a private IP address or DNS name that stays the same. The prebuilt multi-architecture image (`ghcr.io/feanorscodesl/cendele-hub`) runs on both `amd64` and `arm64` without cloning the repository or compiling locally.
+
+### Linux, DGX Spark, TrueNAS, and macOS
+
+Download the installer and `SHA256SUMS` from a release (replacing `vX.Y.Z` with the release tag and `192.168.1.30` with your Hub’s address), verify the script checksum (or verify provenance with `gh attestation verify install-hub.sh --repo FeanorsCodeSL/Cendele`), and run it:
 
 ```sh
-cd deploy/hub
-export CENDELE_BIND=192.168.1.30
-docker compose build hub
-docker compose run --rm hub hub init --name 192.168.1.30
-docker compose run --rm -T --no-deps --entrypoint cat hub /data/issuer.crt > cendele.crt
-openssl x509 -in cendele.crt -noout -fingerprint -sha256
-docker compose up -d
+curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/install-hub.sh"
+curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
+sh install-hub.sh install --version vX.Y.Z --name 192.168.1.30
 ```
 
-Choose a 12 to 256 byte administrator password at the prompt. Keep it in a password manager. Setup runs once per volume. To use a private DNS name, give that name to `--name` and keep the IP address in `CENDELE_BIND`. Always open the exact name you chose.
+On Linux, DGX Spark, and TrueNAS, the installer binds only your private host IP by default (pass `--bind <private-ip>` when using a private DNS name for `--name`, and `--allow-public-bind` only if you intentionally expose a broader interface). On macOS Docker Desktop, port binding defaults to `0.0.0.0` so Sparks on your LAN can reach the Docker VM while `--name` sets the Hub’s TLS name or LAN IP.
+
+### Windows (PowerShell)
+
+Download `install-hub.ps1` and `SHA256SUMS` from the release, confirm the SHA-256 digest matches `SHA256SUMS` (`Get-FileHash install-hub.ps1 -Algorithm SHA256`), and run:
+
+```powershell
+.\install-hub.ps1 -Action install -Version vX.Y.Z -Name 192.168.1.30
+```
+
+On Windows Docker Desktop, `-Bind` defaults to `0.0.0.0` (overridable with `-Bind`) and `-Name` sets the LAN IP or DNS name in the Hub’s certificate.
+
+Choose a 12 to 256 byte administrator password at the prompt. Keep it in a password manager. Setup initializes the Docker volume once, exports `cendele.crt` beside `compose.yaml` in `$HOME/cendele-hub`, prints its SHA-256 certificate fingerprint, and starts the Hub. Always open the exact name you chose.
+
+To upgrade the Hub in place without losing your issuer certificate or paired Sparks, or to remove it cleanly:
+
+```sh
+sh install-hub.sh upgrade --version vX.Y.Z
+sh install-hub.sh uninstall
+sh install-hub.sh uninstall --purge
+```
+
+On Windows, run `.\install-hub.ps1 -Action upgrade -Version vX.Y.Z`, `.\install-hub.ps1 -Action uninstall` (keeps the data volume), or `.\install-hub.ps1 -Action uninstall -Purge` (removes the container, managed volume, and managed files).
 
 ## Open the dashboard
 
@@ -43,26 +66,48 @@ The Hub renews its website certificate automatically. If it reports a renewal fa
 
 ## Add each Spark
 
-Build the native ARM64 agent from the repository root on a computer with Docker Buildx. For a build on x86-64, enable Linux ARM64 emulation in Docker first.
+The native agent targets DGX Spark (Ubuntu 24.04 Linux ARM64 with systemd and OpenSSL 3) and ships as a `.deb` package (`cendele-agent_<version>_arm64.deb`) and tarball on GitHub Releases, including the required `curl-COPYING`, `curl-version`, and `nvidia-COPYING` notices under `/usr/share/doc/cendele-agent/`.
+
+### Recommended verified install
+
+Download the installer and `SHA256SUMS` from a pinned release tag on each Spark, verify the installer before running it as root (using `sha256sum` or `gh attestation verify install-agent.sh --repo FeanorsCodeSL/Cendele`), and run it. The installer also verifies the `.deb` package against `SHA256SUMS` before calling `apt-get`/`dpkg`:
 
 ```sh
-docker buildx build --platform linux/arm64 --target binary --build-arg ROLE=agent --output type=local,dest=.build/linux-arm64 -f deploy/hub/Dockerfile .
+curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/install-agent.sh"
+curl -fsSLO "https://github.com/FeanorsCodeSL/Cendele/releases/download/vX.Y.Z/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
+sudo sh install-agent.sh install --version vX.Y.Z
 ```
 
-On each Spark, put the `cendele` binary in `.build/linux-arm64/` beside the checkout’s `deploy/agent/` files. The service uses Linux with systemd and OpenSSL 3. On Ubuntu 24.04 the runtime package is `libssl3t64`. Keep `curl-COPYING`, `curl-version` and `nvidia-COPYING` beside the exported binary. The agent includes a small HTTP-only build of libcurl. Rebuild with `--pull --no-cache` and reinstall for libcurl security updates.
+For convenience when you trust HTTPS directly to GitHub Releases (payload checksum verification still runs before installation):
+
+```sh
+curl -fsSL https://github.com/FeanorsCodeSL/Cendele/releases/latest/download/install-agent.sh | sudo sh
+```
+
+Pass `--method tarball` to install the standalone tarball fallback instead of the `.deb` package.
 
 On DGX Spark with NVIDIA driver 580.196.07, the agent can read GPU counters directly from the driver. When the driver changes or shared readings are unavailable at startup, the agent tries NVIDIA’s management library. Memory and CPU use can then rise above the targets. [Check overhead](tests/hardware/protocol.md) again after upgrading drivers.
 
 1. In the dashboard choose **Add Spark**, enter a unique name and choose **Create pairing code**. Compare the fingerprint with the one from the Hub console.
-2. Run these commands from the checkout on the Spark. Replace the example address and `HEX` with the Hub’s address and fingerprint. Enter the one-use code at the prompt.
+2. Run these commands on the Spark. Replace the example address and `HEX` with the Hub’s address and fingerprint. Enter the one-use code at the prompt.
 
 ```sh
-sudo sh deploy/agent/install.sh .build/linux-arm64/cendele
-sudo -u cendele /usr/local/bin/cendele agent pair --hub https://192.168.1.30:8443 --fingerprint HEX
+sudo -u cendele cendele agent pair --hub https://192.168.1.30:8443 --fingerprint HEX
 sudo systemctl enable --now cendele-agent
 ```
 
 3. Open the Spark’s card and check its memory reading. Repeat with a different code for each Spark, including the machine running the Hub if you chose that location. Use the same trusted address on all three.
+
+To upgrade an agent in place (preserving its pairing credentials and `/etc/cendele/agent.json`, and restarting automatically if already running) or remove it:
+
+```sh
+sudo sh install-agent.sh upgrade --version vX.Y.Z
+sudo sh install-agent.sh uninstall
+sudo sh install-agent.sh uninstall --purge
+```
+
+`uninstall` keeps pairing credentials and config (`dpkg -r cendele-agent`); `--purge` deletes them (`dpkg -P cendele-agent`). Because the agent statically links a minimal HTTP-only build of libcurl, upgrade to a new release for libcurl security updates.
 
 Codes expire after ten minutes. Use **Cancel code** to withdraw an unused code. If pairing succeeded but the Spark lost its credential, stop the service with `sudo systemctl stop cendele-agent`. Choose **Replace credential** beside that name, repeat the pairing command and restart the service. The same card stays in place. Successful replacement disables the lost credential.
 
@@ -96,14 +141,38 @@ The Hub holds the latest 15 minutes in memory and clears the graphs on restart. 
 
 ## Compare the two locations
 
-Use the [trial guide](tests/hardware/protocol.md) to compare the same inference workload with monitoring off and on. Run at least three pairs for each location and scenario. You can build the comparison tool separately on Linux from the repository root.
+Use the [trial guide](tests/hardware/protocol.md) to compare the same inference workload with monitoring off and on. Run at least three pairs for each location and scenario. Download the prebuilt `cendele-measure_<version>_linux_<arch>.tar.gz` archive (`amd64` or `arm64`) from GitHub Releases, verify it against `SHA256SUMS`, extract it, and run:
 
 ```sh
-docker buildx build --target binary --build-arg ROLE=measure --output type=local,dest=.build/measure -f deploy/hub/Dockerfile .
-.build/measure/cendele measure compare --input trials.json --output report.json
+./cendele measure compare --input trials.json --output report.json
 ```
 
 The [input and report guide](docs/specification/measurement/comparison.md) explains the fields. Look for a repeated drop in tokens per second or a longer wait for the first token. Investigate either change even if memory, CPU and network use stay below target. An inconclusive result means the comparison needs more evidence. The tool reads your local file and never starts a workload or connects to a machine.
+
+## Build from source
+
+To build images and binaries locally from a checkout instead of using GitHub Releases:
+
+```sh
+cd deploy/hub
+export CENDELE_BIND=192.168.1.30
+docker compose build hub
+docker compose run --rm hub hub init --name 192.168.1.30
+docker compose run --rm -T --no-deps --entrypoint cat hub /data/issuer.crt > cendele.crt
+openssl x509 -in cendele.crt -noout -fingerprint -sha256
+docker compose up -d
+```
+
+To build the ARM64 Spark agent or the `measure` binary locally with Docker Buildx (enable Linux ARM64 emulation first on x86-64):
+
+```sh
+docker buildx build --platform linux/arm64 --target binary --build-arg ROLE=agent --output type=local,dest=.build/linux-arm64 -f deploy/hub/Dockerfile .
+sudo sh deploy/agent/install.sh .build/linux-arm64/cendele
+
+docker buildx build --target binary --build-arg ROLE=measure --output type=local,dest=.build/measure -f deploy/hub/Dockerfile .
+```
+
+To remove a local source-built agent install, run `sudo sh deploy/agent/uninstall.sh` (add `--purge` to delete state). Rebuild the agent with `--pull --no-cache` and reinstall for libcurl security updates.
 
 ## Map
 

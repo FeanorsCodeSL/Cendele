@@ -51,3 +51,4 @@ One record per decision that explains today's behavior, grouped by capability. A
 
 - [Use pinned Blood 0.0.24 with C FFI adapters and server-rendered HTML](1100-blood-ffi-ssr-stack.md)
 - [Stage each Cendelë role into an isolated temporary Blood workspace](1101-single-role-feature-staging.md)
+- [Publish multi-architecture GHCR Hub images and deterministic ARM64 Spark packages](1102-release-packaging-and-distribution.md)
