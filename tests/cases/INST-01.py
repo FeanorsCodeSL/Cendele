@@ -1220,6 +1220,15 @@ class WorkflowContracts(unittest.TestCase):
                 rel["jobs"]["release"]["steps"][push_idx].get("if"),
                 "steps.hub-tag-check.outputs.exists != 'true'",
             )
+            attest_img_idx = next(i for i, n in enumerate(steps) if "Attest Hub image digest" in n)
+            self.assertEqual(
+                rel["jobs"]["release"]["steps"][attest_img_idx].get("if"),
+                "github.event.repository.private == false",
+            )
+            self.assertEqual(
+                rel["jobs"]["release"]["steps"][attest_idx].get("if"),
+                "github.event.repository.private == false",
+            )
         else:
             self.assertIn("windows-latest", ci_text)
             self.assertIn("actions/attest-build-provenance", rel_text)

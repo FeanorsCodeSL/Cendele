@@ -79,6 +79,7 @@ jobs:
       - name: Check immutable Hub tag state
         id: hub-tag-check
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
           EXPECTED_SHA: ${{ github.sha }}
@@ -99,13 +100,27 @@ jobs:
           if proc.returncode != 0:
               combined = (proc.stderr + "\n" + proc.stdout).strip()
               lower = combined.lower()
-              auth_or_net = ("unauthorized", "denied", "forbidden", "401", "403", "dial tcp", "timeout", "500", "502", "503", "504")
+              net_or_server = ("dial tcp", "timeout", "500", "502", "503", "504")
+              auth_err = ("unauthorized", "denied", "forbidden", "401", "403")
               is_absent = (f"{ref.lower()}: not found" in lower or "manifest_unknown" in lower or "manifest unknown" in lower)
-              if is_absent and not any(tok in lower for tok in auth_or_net):
+              if is_absent and not any(tok in lower for tok in auth_err + net_or_server):
                   with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                       fh.write("exists=false\n")
                       fh.write("digest=\n")
                   sys.exit(0)
+              if any(tok in lower for tok in ("denied", "forbidden", "403")) and not any(tok in lower for tok in net_or_server):
+                  pkg = subprocess.run(
+                      ["gh", "api", "orgs/FeanorsCodeSL/packages/container/cendele-hub"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  pkg_text = (pkg.stderr + "\n" + pkg.stdout).lower()
+                  if pkg.returncode != 0 and "package not found" in pkg_text and "404" in pkg_text:
+                      with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                          fh.write("exists=false\n")
+                          fh.write("digest=\n")
+                      print("Package ghcr.io/feanorscodesl/cendele-hub does not exist yet; proceeding with initial publish.")
+                      sys.exit(0)
               sys.stderr.write(f"Failed to verify immutable Hub tag {ref}: {combined}\n")
               sys.exit(1)
 
@@ -291,12 +306,14 @@ jobs:
               '
           done
       - name: Attest Hub image digest
+        if: github.event.repository.private == false
         uses: actions/attest-build-provenance@v2
         with:
           subject-name: ghcr.io/feanorscodesl/cendele-hub
           subject-digest: ${{ steps.hub-digest.outputs.digest }}
           push-to-registry: true
       - name: Attest release artifacts
+        if: github.event.repository.private == false
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: ".dist/release/*"
