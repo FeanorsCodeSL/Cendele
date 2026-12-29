@@ -28,6 +28,7 @@ Update these documents in the same change as the code.
 | A change to packaging, release installers, or private trust | [Setup](../README.md), [Hub trust and renewal](specification/access/hub.md), [Pairing and agent installation](specification/registration/pairing.md), [Engineering](specification/engineering/README.md), [Install contract](specification/engineering/stories/install.md), and [verification](agents/verify.md) |
 | A change to build staging, Docker SDK targets, CI/release workflows, or test harnesses | [Engineering](specification/engineering/README.md) and [verification](agents/verify.md) |
 | A benchmark definition, denominator, target or matching rule | [Comparison](specification/measurement/comparison.md), [trial protocol](../tests/hardware/protocol.md), [engineering](specification/engineering/README.md#your-change) and [verification](agents/verify.md) |
+| Public reporting or contribution guidance | [Contributing](../CONTRIBUTING.md), [Security policy](../SECURITY.md) and the affected templates in `.github/` |
 | A kind of change this table does not name | A new row in this table |
 
 ## Ownership
