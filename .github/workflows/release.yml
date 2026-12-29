@@ -193,16 +193,45 @@ jobs:
         env:
           HUB_DIGEST: ${{ steps.hub-digest.outputs.digest }}
         run: |
-          set -eu
-          test -n "${HUB_DIGEST}"
-          for arch in amd64 arm64; do
-            set +e
-            usage="$(docker run --rm --platform "linux/${arch}" "ghcr.io/feanorscodesl/cendele-hub@${HUB_DIGEST}" hub 2>&1)"
-            rc=$?
-            set -e
-            test "$rc" -eq 2
-            printf '%s\n' "$usage" | grep -q "Usage: cendele hub"
-          done
+          python3 -c '
+          import json, os, subprocess, sys
+
+          hub_digest = os.environ["HUB_DIGEST"]
+          if not hub_digest:
+              sys.stderr.write("Missing HUB_DIGEST\n")
+              sys.exit(1)
+
+          raw = subprocess.check_output(
+              ["docker", "buildx", "imagetools", "inspect", "--raw", f"ghcr.io/feanorscodesl/cendele-hub@{hub_digest}"],
+              text=True,
+          )
+          index = json.loads(raw)
+          by_arch = {}
+          for manifest in index.get("manifests") or []:
+              ann = manifest.get("annotations") or {}
+              if ann.get("vnd.docker.reference.type") == "attestation-manifest":
+                  continue
+              plat = manifest.get("platform") or {}
+              if plat.get("os") == "linux" and plat.get("architecture") in ("amd64", "arm64"):
+                  by_arch[plat["architecture"]] = manifest["digest"]
+
+          for arch in ("amd64", "arm64"):
+              child_digest = by_arch.get(arch)
+              if not child_digest:
+                  sys.stderr.write(f"Published Hub index {hub_digest} is missing linux/{arch} manifest.\n")
+                  sys.exit(1)
+              ref = f"ghcr.io/feanorscodesl/cendele-hub@{child_digest}"
+              res = subprocess.run(
+                  ["docker", "run", "--rm", "--pull", "always", "--platform", f"linux/{arch}", ref, "hub"],
+                  capture_output=True,
+                  text=True,
+              )
+              combined = (res.stdout + "\n" + res.stderr).strip()
+              if res.returncode != 2 or "Usage: cendele hub" not in combined:
+                  sys.stderr.write(f"Hub smoke test failed for linux/{arch} ({ref}), rc={res.returncode}:\n{combined}\n")
+                  sys.exit(1)
+              print(f"Verified linux/{arch} Hub manifest {child_digest}")
+          '
       - name: Export release binaries
         run: |
           set -eu
@@ -243,7 +272,7 @@ jobs:
           DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
         run: |
           set -eu
-          docker run --rm --platform linux/arm64 \
+          docker run --rm --pull always --platform linux/arm64 \
             -e DEB_FILE="cendele-agent_${DEB_VERSION}_arm64.deb" \
             -v "${PWD}/.dist/release:/release:ro" \
             ubuntu:24.04 sh -eu -c '
@@ -285,7 +314,7 @@ jobs:
         run: |
           set -eu
           for arch in amd64 arm64; do
-            docker run --rm --platform "linux/${arch}" \
+            docker run --rm --pull always --platform "linux/${arch}" \
               -e ARCH="${arch}" \
               -e RELEASE_VERSION="${RELEASE_VERSION}" \
               -v "${PWD}/.dist/release:/release:ro" \
@@ -301,8 +330,10 @@ jobs:
                 usage="$("$bin" 2>&1)"
                 rc=$?
                 set -e
-                test "$rc" -eq 2
-                printf "%s\n" "$usage" | grep -q "Usage: cendele measure compare"
+                if [ "$rc" -ne 2 ] || ! printf "%s\n" "$usage" | grep -q "Usage: cendele measure compare"; then
+                  printf "%s\n" "$usage" >&2
+                  exit 1
+                fi
               '
           done
       - name: Attest Hub image digest
