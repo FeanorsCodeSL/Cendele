@@ -98,24 +98,116 @@ test "a pending model cannot affect the deployment until its assigned second" {
     head.admitted = 1
     let reading = match_reading(4, true)
     reading.services[0].generation = "incoming"
-    let incoming = match_source("head", reading, 4, 3700, .Some(head.clone()))
-    incoming.admitted = 2
     state.sources.insert("head", head)
-    state.pending.insert("head|4", incoming)
-    let _ = advance_membership(mut state, 3)
+    state.admitted = 1
+    let report = MembershipReport { id: "head", sample: reading, slot: 4 }
+    let changes = transition_membership(mut state, 3700, .Some(report))
+    assert changes.point[0].generation == "incoming"
+    assert changes.revisions.is_empty()
+    let _ = transition_membership(mut state, 3999, .None)
     let current = match_candidates(membership_sources(state), 3999)
     assert current[0].row.generation == "run"
-    let _ = advance_membership(mut state, 4)
+    let _ = transition_membership(mut state, 4000, .None)
     let next = match_candidates(membership_sources(state), 4000)
     assert next[0].row.generation == "incoming"
+}
+
+test "GROUP-01 late admission evaluates a point at slot end and live evidence at receipt" {
+    let state = MembershipState { choices: [] }
+    let worker = MembershipReport { id: "worker", sample: match_reading(1, false), slot: 2 }
+    let _ = transition_membership(mut state, 2000, .Some(worker))
+    let head = MembershipReport { id: "head", sample: match_reading(2, true), slot: 4 }
+    let late = transition_membership(mut state, 5000, .Some(head))
+    assert late.point[0].workers == ["worker"]
+    assert late.point[0].reviewable
+    assert late.revisions.is_empty()
+    let live = match_candidates(membership_sources(state), 5000)
+    assert live[0].row.basis == "stale"
+    assert !live[0].row.reviewable
+}
+
+test "GROUP-01 promotion revises only the held point when a linked worker expires at slot start" {
+    let state = MembershipState { choices: [] }
+    let worker = MembershipReport { id: "worker", sample: match_reading(1, false), slot: 1 }
+    let _ = transition_membership(mut state, 1000, .Some(worker))
+    let head = MembershipReport { id: "head", sample: match_reading(2, true), slot: 4 }
+    let held = transition_membership(mut state, 3999, .Some(head))
+    assert held.point[0].workers == ["worker"]
+    assert held.point[0].reviewable
+    assert held.revisions.is_empty()
+    assert match_candidates(membership_sources(state), 3999).is_empty()
+    let promoted = transition_membership(mut state, 4000, .None)
+    assert promoted.revisions.len() == 1
+    assert promoted.revisions[0].slot == 4
+    assert promoted.revisions[0].id == "head"
+    assert promoted.revisions[0].rows[0].basis == "stale"
+    assert !promoted.revisions[0].rows[0].reviewable
+    let repeated = transition_membership(mut state, 4001, .None)
+    assert repeated.revisions.is_empty()
+}
+
+test "GROUP-01 admission captures a due match before revising it with the arriving peer" {
+    let state = MembershipState { choices: [] }
+    let head = MembershipReport { id: "head", sample: match_reading(1, true), slot: 4 }
+    let _ = transition_membership(mut state, 3800, .Some(head))
+    let worker = MembershipReport { id: "worker", sample: match_reading(1, false), slot: 4 }
+    let admitted = transition_membership(mut state, 4100, .Some(worker))
+    assert admitted.revisions.len() == 2
+    assert admitted.revisions[0].id == "head" && admitted.revisions[0].slot == 4
+    assert admitted.revisions[0].rows[0].status == "independent"
+    assert admitted.revisions[1].id == "head" && admitted.revisions[1].slot == 4
+    assert admitted.revisions[1].rows[0].workers == ["worker"]
+    assert admitted.revisions[1].rows[0].status == "unresolved"
+    assert admitted.point[0].revision == admitted.revisions[1].rows[0].revision
+}
+
+test "GROUP-01 a clock jump captures complete slots in order before choices and sources expire" {
+    let head = match_source("head", match_reading(1, true), 4, 3800, .None)
+    head.admitted = 1
+    let replacement = match_reading(2, true)
+    replacement.services[0].generation = "replacement"
+    let next = match_source("head", replacement, 5, 4000, .Some(head.clone()))
+    next.admitted = 2
+    let worker = match_source("worker", match_reading(1, false), 4, 4000, .None)
+    worker.admitted = 3
+    let rows = match_candidates([head.clone(), worker.clone()], 4000)
+    let choice = MatchChoice {
+        id: rows[0].row.id.clone(), head: "head", workers: ["worker"], status: "confirmed"
+        identity: rows[0].identity.clone(), evidence: rows[0].evidence.clone()
+    }
+    let state = MembershipState { choices: [choice], admitted: 3 }
+    state.pending.insert("head|5", next)
+    state.pending.insert("worker|4", worker)
+    state.pending.insert("head|4", head)
+    let changes = transition_membership(mut state, 905000, .None)
+    assert changes.revisions.len() == 3
+    let agents = Vec.new<str>()
+    for i in 0..2 {
+        let revision = changes.revisions[i]
+        agents.push(revision.id.clone())
+        assert revision.slot == 4
+        assert revision.rows.len() == 1
+        assert revision.rows[0].generation == "run"
+        assert revision.rows[0].status == "confirmed"
+        assert revision.rows[0].workers == ["worker"]
+    }
+    agents.sort()
+    assert agents == ["head", "worker"]
+    assert changes.revisions[2].id == "head"
+    assert changes.revisions[2].slot == 5
+    assert changes.revisions[2].rows[0].generation == "replacement"
+    assert changes.revisions[2].rows[0].status == "unresolved"
+    assert !changes.revisions[2].rows[0].eligible
+    assert state.pending.is_empty() && state.sources.is_empty() && state.preserved.is_empty()
+    assert state.choices.is_empty() && state.retired.is_empty() && state.dirty
 }
 
 test "the volatile membership cache drops an expired source even without further reports" {
     let state = MembershipState { choices: [] }
     state.sources.insert("head", steady_peer("head", match_reading(3, true)))
-    let _ = advance_membership(mut state, 902)
+    let _ = transition_membership(mut state, 902000, .None)
     assert state.sources.contains("head")
-    let _ = advance_membership(mut state, 903)
+    let _ = transition_membership(mut state, 903000, .None)
     assert state.sources.is_empty()
 }
 
@@ -129,7 +221,7 @@ test "a re-anchored live source preserves an older held future slot without rewi
     live.admitted = 3
     state.sources.insert("head", live)
     state.pending.insert("head|4", held)
-    let _ = advance_membership(mut state, 4)
+    let _ = transition_membership(mut state, 4000, .None)
     assert match_candidates(membership_sources(state), 4000).is_empty()
     let (at_slot, overridden) = slot_sources(state, 4)
     assert overridden
@@ -137,7 +229,7 @@ test "a re-anchored live source preserves an older held future slot without rewi
     assert slot_rows.len() == 1
     assert slot_rows[0].row.head == "head"
     assert slot_rows[0].row.model == "Model"
-    let _ = advance_membership(mut state, 6)
+    let _ = transition_membership(mut state, 6000, .None)
     assert state.preserved.is_empty()
 }
 
@@ -185,7 +277,7 @@ test "slot_sources excludes later-slot sources and choices_at respects decision 
     let detached_at_4: Vec<MatchSource> = [head, match_source("worker", detached, 4, 4950, .None)]
     let detached_rows = match_candidates(detached_at_4, 4950)
     assert choices_at(state, 4, source_map(detached_at_4), detached_rows, 4950).is_empty()
-    let _ = advance_membership(mut state, 6)
+    let _ = transition_membership(mut state, 6000, .None)
     assert state.retired.is_empty()
 }
 
