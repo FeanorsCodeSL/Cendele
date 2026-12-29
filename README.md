@@ -60,9 +60,9 @@ On Windows, run `.\install-hub.ps1 -Action upgrade -Version vX.Y.Z`, `.\install-
 1. Transfer only the public file `cendele.crt` to each viewing device. Compare its SHA-256 fingerprint with the one printed during setup. Ignore letter case and separators.
 2. Install the matching certificate as a trusted website issuer in the browser or device trust settings. On a shared computer, prefer a dedicated browser profile with its own certificate store. A trusted issuer can authenticate websites, so keep its private key on the Hub and protect the Docker volume.
 3. Open `https://192.168.1.30:8443/` using your chosen address and enter the administrator password. If the browser warns about the connection, stop and check the name and fingerprint.
-4. Sign out when finished. To stop the Hub and keep its identity, use `docker compose down` from the same directory. Bring it back with `docker compose up -d`.
+4. Sign out when finished. To stop the Hub and keep its identity, run `docker compose down` from your Hub installation directory (`$HOME/cendele-hub` or `%USERPROFILE%\cendele-hub`, or `deploy/hub` for a source build). Bring it back with `docker compose up -d`.
 
-The Hub renews its website certificate automatically. If it reports a renewal failure, check that the volume is writable and contains the original issuer. Run `docker compose exec hub cendele hub renew` after correcting the problem. A replacement issuer requires a fresh trust check on every device.
+The Hub renews its website certificate automatically. If it reports a renewal failure, check that the volume is writable and contains the original issuer. Run `docker compose exec hub cendele hub renew` from that same Hub directory after correcting the problem. A replacement issuer requires a fresh trust check on every device.
 
 ## Add each Spark
 

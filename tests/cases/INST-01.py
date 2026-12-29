@@ -53,7 +53,7 @@ def free_loopback_port() -> int:
 
 
 def make_distinct_hub_image(base_image: str, tag: str) -> str:
-    dockerfile = f"FROM {base_image}\nLABEL org.cendele.test.version=\"{tag}\"\n"
+    dockerfile = f'FROM {base_image}\nLABEL org.cendele.test.version="{tag}"\n'
     proc = subprocess.run(
         ["docker", "build", "-q", "-t", tag, "-"],
         input=dockerfile.encode("utf-8"),
@@ -149,10 +149,11 @@ class HubInstallLifecycle(unittest.TestCase):
     def test_release_compose_and_posix_installer(self) -> None:
         for bind in ("127.0.0.1", "::1", "0.0.0.0"):
             res = run_cmd(
-                ["docker", "compose", "-f", "deploy/hub/compose.release.yaml", "config", "-q"],
+                ["docker", "compose", "-f", "deploy/hub/compose.release.yaml", "config"],
                 env={**os.environ, "CENDELE_BIND": bind},
             )
             self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertRegex(res.stdout, r"(?m)^name:\s*cendele-hub\r?$")
         missing_env = {k: v for k, v in os.environ.items() if k != "CENDELE_BIND"}
         missing = run_cmd(
             ["docker", "compose", "-f", "deploy/hub/compose.release.yaml", "config", "-q"],
@@ -171,12 +172,11 @@ class HubInstallLifecycle(unittest.TestCase):
             shutil.copyfile(ROOT / "deploy" / "hub" / "install.sh", tmp_path / "install.sh")
             shutil.copyfile(ROOT / "deploy" / "hub" / "compose.release.yaml", tmp_path / "compose.release.yaml")
             test_script = """
-import hashlib, http.server, json, os, pathlib, shutil, socket, subprocess, tempfile, threading
+import hashlib, http.server, json, os, pathlib, re, shutil, socket, subprocess, tempfile, threading
 
 work = pathlib.Path("/work")
 install_sh = work / "install.sh"
 compose_tpl = work / "compose.release.yaml"
-issuer_pem = (work / "issuer.crt").read_bytes()
 expected_fp = os.environ["EXPECTED_FP"]
 
 assert b"\\r" not in install_sh.read_bytes()
@@ -211,6 +211,10 @@ try:
                 self.send_header("Content-Length", "2")
                 self.end_headers()
                 self.wfile.write(b"ok")
+                return
+            if p.startswith("/broken/"):
+                self.send_response(404)
+                self.end_headers()
                 return
             parts = p.lstrip("/").split("/")
             if len(parts) == 4 and parts[0] == "releases" and parts[1] == "download":
@@ -247,6 +251,7 @@ args = sys.argv[1:]
 with log_path.open("a", encoding="utf-8") as fh:
     fh.write(json.dumps({
         "args": args,
+        "COMPOSE_PROJECT_NAME": os.environ.get("COMPOSE_PROJECT_NAME"),
         "CENDELE_IMAGE": os.environ.get("CENDELE_IMAGE"),
         "CENDELE_BIND": os.environ.get("CENDELE_BIND"),
         "CENDELE_PORT": os.environ.get("CENDELE_PORT"),
@@ -273,8 +278,23 @@ if len(args) >= 3 and args[0] == "volume" and args[1] == "inspect":
     vol = args[-1]
     vols = read_json("volumes.json", {})
     if vol in vols:
-        print(vols[vol])
+        info = vols[vol]
+        print(f"{info['project']}|{info['logical']}")
         raise SystemExit(0)
+    sys.stderr.write(f"Error response from daemon: No such volume: {vol}" + chr(10))
+    raise SystemExit(1)
+if len(args) >= 3 and args[0] == "volume" and args[1] == "rm":
+    vol = args[-1]
+    vols = read_json("volumes.json", {})
+    if vol in vols:
+        vols.pop(vol, None)
+        write_json("volumes.json", vols)
+        inited = read_json("inited.json", {})
+        inited.pop(vol, None)
+        write_json("inited.json", inited)
+        print(vol)
+        raise SystemExit(0)
+    sys.stderr.write(f"Error: No such volume: {vol}" + chr(10))
     raise SystemExit(1)
 if len(args) >= 4 and args[0] == "inspect":
     cid = args[-1]
@@ -300,9 +320,9 @@ if args and args[0] == "compose":
         inited[vol_name] = True
         write_json("inited.json", inited)
         vols = read_json("volumes.json", {})
-        vols[vol_name] = project
+        vols[vol_name] = {"project": project, "logical": "state"}
         write_json("volumes.json", vols)
-        print("/data/issuer.crt " + os.environ["EXPECTED_FP"])
+        print("Hub initialized.")
         raise SystemExit(0)
     if "/data/issuer.crt" in args and "cat" in args:
         sys.stdout.buffer.write(pathlib.Path(os.environ["ISSUER_PEM"]).read_bytes())
@@ -321,16 +341,10 @@ if args and args[0] == "compose":
             print(cid)
         raise SystemExit(0)
     if "down" in args:
+        assert "-v" not in args, "Purge must never pass -v to docker compose down"
         containers = read_json("containers.json", {})
         containers.pop(f"cid-{project}", None)
         write_json("containers.json", containers)
-        if "-v" in args:
-            vols = read_json("volumes.json", {})
-            vols.pop(vol_name, None)
-            write_json("volumes.json", vols)
-            inited = read_json("inited.json", {})
-            inited.pop(vol_name, None)
-            write_json("inited.json", inited)
         raise SystemExit(0)
 raise SystemExit(0)
 ''', encoding="utf-8")
@@ -339,7 +353,10 @@ raise SystemExit(0)
         "ghcr.io/feanorscodesl/cendele-hub:v1.0.0": "sha256:" + ("1" * 64),
         "ghcr.io/feanorscodesl/cendele-hub:v2.0.0": "sha256:" + ("2" * 64),
     }))
-    (state_dir / "volumes.json").write_text(json.dumps({"cendele_state": "cendele"}))
+    (state_dir / "volumes.json").write_text(json.dumps({
+        "cendele_state": {"project": "cendele", "logical": "state"},
+        "hub-v6_reports": {"project": "hub-v6", "logical": "reports"},
+    }))
 
     uname_shim = bin_dir / "uname"
     uname_shim.write_text('''#!/bin/sh
@@ -377,25 +394,51 @@ if [ "${1:-}" = -s ]; then printf '%s' "${MOCK_UNAME:-Linux}"; printf '\\n'; els
         r = run_sh(bad)
         assert r.returncode == 2, f"Expected exit 2 for {bad}, got {r.returncode}: {r.stderr}"
 
+    unres = run_sh(["install", "--name", "192.168.1.30", "--dir", str(tmp / "unres"),
+                    "--release-base", f"http://127.0.0.1:{port}/broken", "--no-pull"])
+    assert unres.returncode == 1 and not (tmp / "unres").exists(), "Unresolvable latest must fail closed"
+
+    unmarked_conflict = tmp / "existing-unmarked"
+    unmarked_conflict.mkdir()
+    (unmarked_conflict / ".env").write_text("USER_SECRET=keep\\n")
+    (unmarked_conflict / "compose.yaml").write_text("services: {}\\n")
+    conflict_r = run_sh(["install", "--name", "192.168.1.30", "--dir", str(unmarked_conflict),
+                         "--release-base", f"http://127.0.0.1:{port}/releases", "--no-pull"])
+    assert conflict_r.returncode == 1, "Unmarked directory with conflicting files must be refused"
+    assert (unmarked_conflict / ".env").read_text() == "USER_SECRET=keep\\n"
+    assert (unmarked_conflict / "compose.yaml").read_text() == "services: {}\\n"
+    assert not (unmarked_conflict / ".cendele-hub-install").exists()
+
     tamper_dir = tmp / "tamper"
     r = run_sh(["install", "--name", "192.168.1.30", "--version", "v0.9.9", "--dir", str(tamper_dir),
                 "--release-base", f"http://127.0.0.1:{port}/releases", "--no-pull"])
     assert r.returncode == 1 and not tamper_dir.exists(), f"Tamper must fail closed: {r.returncode} {r.stderr}"
+
+    bad_pem = tmp / "malformed.crt"
+    bad_pem.write_text("-----BEGIN CERTIFICATE-----\\nNOT_VALID_BASE64!!!\\n-----END CERTIFICATE-----\\n")
+    bad_fp = run_sh(
+        ["install", "--name", "10.10.0.9", "--dir", str(tmp / "badpem-hub"), "--project", "hub-badpem",
+         "--release-base", f"http://127.0.0.1:{port}/releases", "--no-pull"],
+        env={**base_env, "ISSUER_PEM": str(bad_pem)},
+    )
+    assert bad_fp.returncode == 1, f"Malformed PEM must fail DER decode: {bad_fp.stdout} {bad_fp.stderr}"
+    assert "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" not in bad_fp.stdout
 
     ipv6_dir = tmp / "ipv6-hub"
     r = run_sh(["install", "--name", "[fd00::1]", "--dir", str(ipv6_dir), "--project", "hub-v6",
                 "--release-base", f"http://127.0.0.1:{port}/releases", "--no-pull"])
     assert r.returncode == 0, f"IPv6 install failed: {r.stderr}\\n{r.stdout}"
     assert "https://[fd00::1]:8443/" in r.stdout
-    assert expected_fp in r.stdout.lower()
+    assert re.search(rf"(?m)^Issuer SHA-256: {re.escape(expected_fp)}$", r.stdout), f"Missing own fingerprint line: {r.stdout}"
     assert (ipv6_dir / ".env").stat().st_mode & 0o777 == 0o600
     env_text = (ipv6_dir / ".env").read_text()
+    assert "COMPOSE_PROJECT_NAME=hub-v6" in env_text
     assert "CENDELE_BIND=fd00::1" in env_text
     assert "CENDELE_IMAGE=ghcr.io/feanorscodesl/cendele-hub:v1.0.0" in env_text
 
     no_openssl_bin = tmp / "no-openssl-bin"
     no_openssl_bin.mkdir()
-    for tool in ("sh", "env", "awk", "base64", "sha256sum", "curl", "mkdir", "chmod", "cp", "mv", "rm", "rmdir", "cat", "tr", "cut", "grep", "head", "mktemp", "dirname", "basename", "id", "stat"):
+    for tool in ("sh", "env", "awk", "base64", "od", "sha256sum", "curl", "mkdir", "chmod", "cp", "mv", "rm", "rmdir", "cat", "tr", "cut", "grep", "head", "mktemp", "dirname", "basename", "id", "stat"):
         found = shutil.which(tool)
         if found:
             os.symlink(found, no_openssl_bin / tool)
@@ -408,7 +451,15 @@ if [ "${1:-}" = -s ]; then printf '%s' "${MOCK_UNAME:-Linux}"; printf '\\n'; els
         env={**base_env, "PATH": str(no_openssl_bin)},
     )
     assert r.returncode == 0, f"Fallback DER fingerprint failed: {r.stderr}\\n{r.stdout}"
-    assert expected_fp in r.stdout.lower(), f"Fallback fingerprint mismatch: {r.stdout}"
+    assert re.search(rf"(?m)^Issuer SHA-256: {re.escape(expected_fp)}$", r.stdout), f"Fallback fingerprint mismatch: {r.stdout}"
+
+    bad_fb = run_sh(
+        ["install", "--name", "10.10.0.10", "--dir", str(tmp / "badpem-fb"), "--project", "hub-badfb",
+         "--release-base", f"http://127.0.0.1:{port}/releases", "--no-pull"],
+        env={**base_env, "PATH": str(no_openssl_bin), "ISSUER_PEM": str(bad_pem)},
+    )
+    assert bad_fb.returncode == 1, "Fallback decoder must reject malformed PEM"
+    assert "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" not in bad_fb.stdout
 
     mac_dir = tmp / "mac-hub"
     r = run_sh(
@@ -456,9 +507,13 @@ if [ "${1:-}" = -s ]; then printf '%s' "${MOCK_UNAME:-Linux}"; printf '\\n'; els
     assert keep.returncode == 0
     assert (ipv6_dir / "compose.yaml").is_file()
     purge = run_sh(["uninstall", "--dir", str(ipv6_dir), "--purge"])
-    assert purge.returncode == 0
+    assert purge.returncode == 0, f"Purge failed: {purge.stderr}"
     assert not (ipv6_dir / "compose.yaml").exists()
     assert (ipv6_dir / "extra.txt").is_file()
+    vols_after = json.loads((state_dir / "volumes.json").read_text())
+    assert "hub-v6_state" not in vols_after
+    assert "hub-v6_reports" in vols_after, "Additional user volume must be preserved on purge"
+    assert "cendele_state" in vols_after, "Foreign source-build volume must be preserved"
 
     purge_mac = run_sh(["uninstall", "--dir", str(mac_dir), "--purge"], env={**base_env, "MOCK_UNAME": "Darwin"})
     assert purge_mac.returncode == 0 and not mac_dir.exists()
@@ -482,7 +537,7 @@ finally:
         ps_script = ROOT / "deploy" / "hub" / "install.ps1"
         if os.name != "nt":
             text = ps_script.read_text(encoding="utf-8")
-            for required in ("-Action", "$AllowPublicBind", "$Purge", "X509Certificate2", ".cendele-hub-install"):
+            for required in ("-Action", "$AllowPublicBind", "$Purge", "X509Certificate2", ".cendele-hub-install", "COMPOSE_PROJECT_NAME"):
                 self.assertIn(required.lstrip("-"), text)
             return
 
@@ -490,7 +545,9 @@ finally:
         v2_tag = f"cendele/hub:inst01-ps-v2-{secrets.token_hex(4)}"
         v2_id = make_distinct_hub_image(base_image, v2_tag)
         project = f"cendele-inst01-ps-{secrets.token_hex(4)}"
-        foreign_vol = f"cendele_foreign_{secrets.token_hex(4)}_state"
+        foreign_proj = f"cendele-foreign-{secrets.token_hex(4)}"
+        foreign_vol = f"{foreign_proj}_state"
+        extra_vol = f"{project}_reports"
         port = free_loopback_port()
 
         with tempfile.TemporaryDirectory(prefix="cendele-win-hub-") as tmp:
@@ -509,7 +566,23 @@ finally:
             foreign_dir = tmp_path / "foreign"
             foreign_dir.mkdir()
             (foreign_dir / "keep.txt").write_text("owned", encoding="utf-8")
+            conflict_dir = tmp_path / "unmarked-conflict"
+            conflict_dir.mkdir()
+            (conflict_dir / ".env").write_text("EXISTING=1\n", encoding="utf-8")
+            (conflict_dir / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
             tamper_dir = tmp_path / "tamper"
+
+            foreign_vol_dir = tmp_path / "foreign-vol-dir"
+            foreign_vol_dir.mkdir()
+            (foreign_vol_dir / "compose.yaml").write_bytes(compose_bytes)
+            (foreign_vol_dir / ".env").write_text(
+                f"COMPOSE_PROJECT_NAME={foreign_proj}\nCENDELE_IMAGE={base_image}\nCENDELE_BIND=127.0.0.1\nCENDELE_PORT={port}\nCENDELE_NAME=localhost\n",
+                encoding="utf-8",
+            )
+            (foreign_vol_dir / ".cendele-hub-install").write_text(
+                f"MANAGED_BY=cendele-hub-installer\nPROJECT={foreign_proj}\nVOLUME={foreign_vol}\n",
+                encoding="utf-8",
+            )
 
             docker("volume", "create", foreign_vol)
             try:
@@ -522,6 +595,23 @@ finally:
                             env=env,
                             stdin_text=stdin_text,
                         )
+
+                    bad_unres = run_ps([
+                        "-Action", "install", "-Name", "localhost", "-Bind", "127.0.0.1", "-Port", str(port),
+                        "-Dir", str(tmp_path / "unres"),
+                        "-ReleaseBase", f"http://127.0.0.1:{srv.port}/missing-endpoint", "-NoPull",
+                    ])
+                    self.assertEqual(bad_unres.returncode, 1)
+                    self.assertFalse((tmp_path / "unres").exists())
+
+                    bad_conflict = run_ps([
+                        "-Action", "install", "-Name", "localhost", "-Bind", "127.0.0.1", "-Port", str(port),
+                        "-Dir", str(conflict_dir), "-Image", base_image, "-Project", project,
+                        "-ComposeFile", str(ROOT / "deploy" / "hub" / "compose.release.yaml"), "-NoPull",
+                    ])
+                    self.assertEqual(bad_conflict.returncode, 1)
+                    self.assertEqual((conflict_dir / ".env").read_text(encoding="utf-8"), "EXISTING=1\n")
+                    self.assertFalse((conflict_dir / ".cendele-hub-install").exists())
 
                     bad_tamper = run_ps([
                         "-Action", "install", "-Name", "localhost", "-Bind", "127.0.0.1", "-Port", str(port),
@@ -543,7 +633,11 @@ finally:
                     self.assertTrue(cert_path.is_file())
                     issuer_pem = cert_path.read_text(encoding="utf-8")
                     expected_fp = fingerprint(ssl.PEM_cert_to_DER_cert(issuer_pem))
-                    self.assertIn(expected_fp, inst.stdout.lower())
+                    self.assertRegex(inst.stdout, rf"(?im)^Issuer SHA-256:\s*{re.escape(expected_fp)}\r?$")
+
+                    bare_cfg = run_cmd(["docker", "compose", "config"], cwd=install_dir)
+                    self.assertEqual(bare_cfg.returncode, 0, bare_cfg.stderr)
+                    self.assertRegex(bare_cfg.stdout, rf"(?m)^name:\s*{re.escape(project)}\r?$")
 
                     ctx = ssl.create_default_context(cadata=issuer_pem)
                     ctx.hostname_checks_common_name = False
@@ -576,20 +670,30 @@ finally:
                     self.assertEqual(run_ps(["-Action", "uninstall", "-Dir", str(foreign_dir), "-Purge"]).returncode, 1)
                     self.assertTrue((foreign_dir / "keep.txt").is_file())
                     self.assertEqual(run_ps(["-Action", "uninstall", "-Dir", str(install_dir), "-Project", "cendele", "-Purge"]).returncode, 1)
+                    self.assertEqual(run_ps(["-Action", "uninstall", "-Dir", str(foreign_vol_dir), "-Purge"]).returncode, 1)
+                    docker("volume", "inspect", foreign_vol)
+
+                    docker("volume", "create", "--label", f"com.docker.compose.project={project}", "--label", "com.docker.compose.volume=reports", extra_vol)
+                    compose_with_extra = (install_dir / "compose.yaml").read_text(encoding="utf-8") + "  reports:\n"
+                    (install_dir / "compose.yaml").write_text(compose_with_extra, encoding="utf-8")
 
                     (install_dir / "user-note.txt").write_text("keep", encoding="utf-8")
                     self.assertEqual(run_ps(["-Action", "uninstall", "-Dir", str(install_dir)]).returncode, 0)
                     self.assertTrue((install_dir / "compose.yaml").is_file())
-                    self.assertEqual(run_ps(["-Action", "uninstall", "-Dir", str(install_dir), "-Purge"]).returncode, 0)
+                    purge_r = run_ps(["-Action", "uninstall", "-Dir", str(install_dir), "-Purge"])
+                    self.assertEqual(purge_r.returncode, 0, f"{purge_r.stderr}\n{purge_r.stdout}")
                     self.assertFalse((install_dir / "compose.yaml").exists())
                     self.assertTrue((install_dir / "user-note.txt").is_file())
+                    docker("volume", "inspect", extra_vol)
+                    gone = subprocess.run(["docker", "volume", "inspect", f"{project}_state"], capture_output=True)
+                    self.assertNotEqual(gone.returncode, 0)
             finally:
                 subprocess.run(
-                    ["docker", "compose", "-p", project, "-f", str(ROOT / "deploy" / "hub" / "compose.release.yaml"), "down", "-v"],
+                    ["docker", "compose", "-p", project, "-f", str(ROOT / "deploy" / "hub" / "compose.release.yaml"), "down"],
                     env={**os.environ, "CENDELE_BIND": "127.0.0.1", "CENDELE_PORT": str(port), "CENDELE_IMAGE": base_image},
                     capture_output=True,
                 )
-                subprocess.run(["docker", "volume", "rm", "-f", foreign_vol], capture_output=True)
+                subprocess.run(["docker", "volume", "rm", "-f", f"{project}_state", extra_vol, foreign_vol], capture_output=True)
                 subprocess.run(["docker", "rmi", "-f", v2_tag], capture_output=True)
 
 
@@ -603,6 +707,17 @@ class ReleasePackagingAndDebLifecycle(unittest.TestCase):
             package_release_dir("v0.1.0", out_a)
             package_release_dir("v0.1.0", out_b)
             package_release_dir("v0.1.1-rc.1", pre_out)
+
+            reuse = run_cmd([
+                sys.executable,
+                str(ROOT / "scripts" / "package.py"),
+                "--version", "v0.2.0",
+                "--out", str(out_a),
+                "--agent-dir", os.environ["CENDELE_EXPORT_AGENT_ARM64"],
+                "--measure-amd64-dir", os.environ["CENDELE_EXPORT_MEASURE_AMD64"],
+                "--measure-arm64-dir", os.environ["CENDELE_EXPORT_MEASURE_ARM64"],
+            ])
+            self.assertEqual(reuse.returncode, 2)
 
             expected_files = sorted([
                 "SHA256SUMS",
@@ -697,30 +812,48 @@ chmod 0755 /tmp/shim/systemctl
 export PATH="/tmp/shim:$PATH"
 export CENDELE_SYSTEMCTL_TEST=1
 
-install -D -m 0755 /bin/true /usr/local/bin/cendele
-install -D -m 0644 /work/stock.service /etc/systemd/system/cendele-agent.service
-mkdir -p /etc/systemd/system/multi-user.target.wants
-ln -s /etc/systemd/system/cendele-agent.service /etc/systemd/system/multi-user.target.wants/cendele-agent.service
-touch /tmp/sc-enabled /tmp/sc-active
-: > /tmp/systemctl.log
+for pair in 1:1 1:0 0:1 0:0; do
+  en="${pair%:*}"
+  ac="${pair#*:}"
+  rm -f /tmp/sc-enabled /tmp/sc-active
+  if [ "$en" = 1 ]; then touch /tmp/sc-enabled; fi
+  if [ "$ac" = 1 ]; then touch /tmp/sc-active; fi
+  install -D -m 0755 /bin/true /usr/local/bin/cendele
+  install -D -m 0644 /work/stock.service /etc/systemd/system/cendele-agent.service
+  mkdir -p /etc/systemd/system/multi-user.target.wants
+  ln -sf /etc/systemd/system/cendele-agent.service /etc/systemd/system/multi-user.target.wants/cendele-agent.service
+  : > /tmp/systemctl.log
+  dpkg --force-depends -i "$deb1"
+  test -x /usr/bin/cendele
+  test -f /lib/systemd/system/cendele-agent.service
+  test ! -e /etc/systemd/system/cendele-agent.service
+  test ! -e /etc/systemd/system/multi-user.target.wants/cendele-agent.service
+  test ! -e /usr/local/bin/cendele
+  grep -q "^daemon-reload$" /tmp/systemctl.log
+  if [ "$en" = 1 ]; then
+    grep -q "^reenable cendele-agent.service$" /tmp/systemctl.log
+  else
+    if grep -q "^reenable cendele-agent.service$" /tmp/systemctl.log; then exit 1; fi
+  fi
+  if [ "$ac" = 1 ]; then
+    grep -q "^restart cendele-agent.service$" /tmp/systemctl.log
+  else
+    if grep -q "^restart cendele-agent.service$" /tmp/systemctl.log; then exit 1; fi
+  fi
+  dpkg -P cendele-agent
+done
 
 dpkg --force-depends -i "$deb1"
-test -x /usr/bin/cendele
-test -f /lib/systemd/system/cendele-agent.service
 grep -q "^ExecStart=/usr/bin/cendele agent run$" /lib/systemd/system/cendele-agent.service
 test -f /usr/share/doc/cendele-agent/copyright
 test -f /usr/share/doc/cendele-agent/curl-COPYING
 test -f /usr/share/doc/cendele-agent/curl-version
 test -f /usr/share/doc/cendele-agent/nvidia-COPYING
-test ! -e /etc/systemd/system/cendele-agent.service
-test ! -e /etc/systemd/system/multi-user.target.wants/cendele-agent.service
-test ! -e /usr/local/bin/cendele
-test -f /var/lib/cendele/.cendele-managed-account
+test -f /var/lib/cendele-install/configured
+test -f /var/lib/cendele-install/created-account
 test "$(stat -c %a /var/lib/cendele)" = "700"
 test "$(stat -c %a /etc/cendele)" = "755"
-grep -q "^daemon-reload$" /tmp/systemctl.log
-grep -q "^reenable cendele-agent.service$" /tmp/systemctl.log
-grep -q "^restart cendele-agent.service$" /tmp/systemctl.log
+test "$(stat -c %a /var/lib/cendele-install)" = "700"
 
 set +e
 usage="$(/usr/bin/cendele 2>&1)"
@@ -739,7 +872,7 @@ rm -f /tmp/sc-active
 dpkg --force-depends -i "$deb2"
 test -f /var/lib/cendele/agent.json
 test -f /etc/cendele/agent.json
-! grep -q "^restart cendele-agent.service$" /tmp/systemctl.log
+if grep -q "^restart cendele-agent.service$" /tmp/systemctl.log; then exit 1; fi
 
 touch /tmp/sc-active
 : > /tmp/systemctl.log
@@ -753,15 +886,36 @@ getent passwd cendele >/dev/null
 dpkg -P cendele-agent
 test ! -e /var/lib/cendele
 test ! -e /etc/cendele
-! getent passwd cendele >/dev/null
+test ! -e /var/lib/cendele-install
+if getent passwd cendele >/dev/null; then exit 1; fi
 
 install -D -m 0755 /bin/true /usr/local/bin/cendele
 printf '[Unit]\nDescription=Custom\n' > /etc/systemd/system/cendele-agent.service
-err="$(dpkg --force-depends -i "$deb1" 2>&1)"
+dpkg --force-depends -i "$deb1" 2>/tmp/custom.err
 test -f /etc/systemd/system/cendele-agent.service
 test -f /usr/local/bin/cendele
 dpkg -P cendele-agent
 rm -f /etc/systemd/system/cendele-agent.service /usr/local/bin/cendele
+
+printf 'keep-preexisting-etc\n' > /etc/cendele
+set +e
+dpkg --force-depends -i "$deb1"
+file_etc_rc=$?
+set -e
+test "$file_etc_rc" -ne 0
+dpkg -P cendele-agent
+test -f /etc/cendele
+grep -q "^keep-preexisting-etc$" /etc/cendele
+rm -f /etc/cendele
+
+useradd --system --user-group --home-dir /var/lib/cendele --no-create-home --shell /usr/sbin/nologin cendele
+dpkg --force-depends -i "$deb1"
+test ! -e /var/lib/cendele-install/created-account
+su -s /bin/sh cendele -c 'printf "forged\n" > /var/lib/cendele/.cendele-managed-account'
+dpkg -P cendele-agent
+getent passwd cendele >/dev/null
+userdel cendele
+if getent group cendele >/dev/null 2>&1; then groupdel cendele || true; fi
 
 useradd --system --shell /bin/bash --home-dir /tmp/custom-cendele cendele
 set +e
@@ -784,8 +938,8 @@ echo "DEB_ARM64_OK"
     def test_verified_agent_installer_script_and_fallback(self) -> None:
         with tempfile.TemporaryDirectory(prefix="cendele-agent-inst-") as tmp:
             tmp_path = Path(tmp)
-            v1 = tmp_path / "v1"
-            v2 = tmp_path / "v2"
+            v1 = tmp_path / "v0.1.0"
+            v2 = tmp_path / "v0.2.0"
             bad = tmp_path / "bad"
             package_release_dir("v0.1.0", v1)
             package_release_dir("v0.2.0", v2)
@@ -812,7 +966,20 @@ import http.server, pathlib, subprocess, threading
 root = pathlib.Path("/work")
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        target = root / self.path.split("?", 1)[0].lstrip("/")
+        p = self.path.split("?", 1)[0]
+        if p == "/releases/latest":
+            self.send_response(302)
+            self.send_header("Location", "/releases/tag/v0.1.0")
+            self.end_headers()
+            return
+        if p == "/releases/tag/v0.1.0":
+            self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers()
+            self.wfile.write(b"ok"); return
+        if p.startswith("/releases/download/"):
+            parts = p.lstrip("/").split("/", 3)
+            target = root / parts[2] / parts[3] if len(parts) == 4 else root / "__missing__"
+        else:
+            target = root / p.lstrip("/")
         if not target.is_file():
             self.send_response(404); self.end_headers(); return
         data = target.read_bytes()
@@ -824,49 +991,63 @@ port = httpd.server_address[1]
 t = threading.Thread(target=httpd.serve_forever, daemon=True)
 t.start()
 try:
-    bad_r = subprocess.run(["/bin/sh", "/work/v1/install-agent.sh", "install",
+    bad_r = subprocess.run(["/bin/sh", "/work/v0.1.0/install-agent.sh", "install",
                             "--release-base", f"http://127.0.0.1:{port}/bad", "--no-apt"],
                            capture_output=True, text=True)
     assert bad_r.returncode == 1, f"Expected tamper rejection: {bad_r.returncode} {bad_r.stderr}"
     assert not pathlib.Path("/usr/bin/cendele").exists()
 
-    ok_deb = subprocess.run(["/bin/sh", "/work/v1/install-agent.sh", "install",
-                             "--release-base", f"http://127.0.0.1:{port}/v1"],
-                            capture_output=True, text=True)
-    assert ok_deb.returncode == 0, f"deb install failed: {ok_deb.stderr}\n{ok_deb.stdout}"
+    ok_latest = subprocess.run(["/bin/sh", "/work/v0.1.0/install-agent.sh", "install",
+                                "--release-base", f"http://127.0.0.1:{port}/releases"],
+                               capture_output=True, text=True)
+    assert ok_latest.returncode == 0, f"latest deb install failed: {ok_latest.stderr}\n{ok_latest.stdout}"
     assert pathlib.Path("/usr/bin/cendele").is_file()
     pathlib.Path("/var/lib/cendele/agent.json").write_text("{\"id\":\"keep\"}\n")
 
-    upg_deb = subprocess.run(["/bin/sh", "/work/v2/install-agent.sh", "upgrade",
-                              "--release-base", f"http://127.0.0.1:{port}/v2", "--no-apt"],
+    upg_deb = subprocess.run(["/bin/sh", "/work/v0.2.0/install-agent.sh", "upgrade",
+                              "--version", "v0.2.0",
+                              "--release-base", f"http://127.0.0.1:{port}/releases", "--no-apt"],
                              capture_output=True, text=True)
     assert upg_deb.returncode == 0, f"deb upgrade failed: {upg_deb.stderr}\n{upg_deb.stdout}"
     assert pathlib.Path("/var/lib/cendele/agent.json").read_text() == "{\"id\":\"keep\"}\n"
 
-    un_keep = subprocess.run(["/bin/sh", "/work/v2/install-agent.sh", "uninstall"],
+    un_keep = subprocess.run(["/bin/sh", "/work/v0.2.0/install-agent.sh", "uninstall"],
                              capture_output=True, text=True)
     assert un_keep.returncode == 0
     assert pathlib.Path("/var/lib/cendele/agent.json").is_file()
 
-    un_purge = subprocess.run(["/bin/sh", "/work/v2/install-agent.sh", "uninstall", "--purge"],
-                              capture_output=True, text=True)
-    assert un_purge.returncode == 0
-    assert not pathlib.Path("/var/lib/cendele").exists()
-
-    ok_tar = subprocess.run(["/bin/sh", "/work/v1/install-agent.sh", "install",
-                             "--method", "tarball",
-                             "--release-base", f"http://127.0.0.1:{port}/v1"],
-                            capture_output=True, text=True)
-    assert ok_tar.returncode == 0, f"tarball install failed: {ok_tar.stderr}\n{ok_tar.stdout}"
+    ok_tar_cross = subprocess.run(["/bin/sh", "/work/v0.1.0/install-agent.sh", "install",
+                                   "--method", "tarball",
+                                   "--release-base", f"http://127.0.0.1:{port}/releases"],
+                                  capture_output=True, text=True)
+    assert ok_tar_cross.returncode == 0, f"cross tarball install failed: {ok_tar_cross.stderr}\n{ok_tar_cross.stdout}"
     assert pathlib.Path("/usr/local/bin/cendele").is_file()
-    assert pathlib.Path("/usr/local/share/doc/cendele-agent/curl-COPYING").is_file()
-    assert pathlib.Path("/usr/local/share/doc/cendele-agent/nvidia-COPYING").is_file()
 
-    tar_purge = subprocess.run(["/bin/sh", "/work/v1/install-agent.sh", "uninstall", "--purge"],
-                               capture_output=True, text=True)
-    assert tar_purge.returncode == 0
+    upg_tar = subprocess.run(["/bin/sh", "/work/v0.2.0/install-agent.sh", "upgrade",
+                              "--method", "tarball", "--version", "v0.2.0",
+                              "--release-base", f"http://127.0.0.1:{port}/releases"],
+                             capture_output=True, text=True)
+    assert upg_tar.returncode == 0, f"tarball upgrade failed: {upg_tar.stderr}\n{upg_tar.stdout}"
+    assert pathlib.Path("/var/lib/cendele/agent.json").read_text() == "{\"id\":\"keep\"}\n"
+
+    cross_un_keep = subprocess.run(["/bin/sh", "/work/v0.2.0/install-agent.sh", "uninstall"],
+                                   capture_output=True, text=True)
+    assert cross_un_keep.returncode == 0, f"cross uninstall failed: {cross_un_keep.stderr}"
+    assert not pathlib.Path("/usr/local/bin/cendele").exists(), "Tarball binary remained after cross-method uninstall"
+    assert not pathlib.Path("/etc/systemd/system/cendele-agent.service").exists()
+    assert pathlib.Path("/var/lib/cendele/agent.json").is_file()
+
+    ok_tar_2 = subprocess.run(["/bin/sh", "/work/v0.2.0/install-agent.sh", "install",
+                               "--method", "tarball", "--version", "v0.2.0",
+                               "--release-base", f"http://127.0.0.1:{port}/releases"],
+                              capture_output=True, text=True)
+    assert ok_tar_2.returncode == 0
+    cross_un_purge = subprocess.run(["/bin/sh", "/work/v0.2.0/install-agent.sh", "uninstall", "--purge"],
+                                    capture_output=True, text=True)
+    assert cross_un_purge.returncode == 0, f"cross purge failed: {cross_un_purge.stderr}"
     assert not pathlib.Path("/usr/local/bin/cendele").exists()
     assert not pathlib.Path("/var/lib/cendele").exists()
+    assert not pathlib.Path("/var/lib/cendele-install").exists()
     print("AGENT_INSTALLER_OK")
 finally:
     httpd.shutdown()
@@ -905,12 +1086,16 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(rel["permissions"]["contents"], "write")
             self.assertEqual(rel["jobs"]["release"]["needs"], "validate")
             steps = [s.get("name") or s.get("uses", "") for s in rel["jobs"]["release"]["steps"]]
+            immut_idx = next(i for i, n in enumerate(steps) if "Verify immutable Hub tag" in n)
             push_idx = next(i for i, n in enumerate(steps) if "immutable Hub image" in n)
+            smoke_idx = next(i for i, n in enumerate(steps) if "Smoke test published multi-architecture Hub digest" in n)
             deb_idx = next(i for i, n in enumerate(steps) if "Verify ARM64 agent .deb" in n)
             attest_idx = next(i for i, n in enumerate(steps) if "Attest release artifacts" in n)
             pub_idx = next(i for i, n in enumerate(steps) if "Publish GitHub Release" in n)
             promote_idx = next(i for i, n in enumerate(steps) if "Promote mutable Hub image aliases" in n)
-            self.assertLess(push_idx, deb_idx)
+            self.assertLess(immut_idx, push_idx)
+            self.assertLess(push_idx, smoke_idx)
+            self.assertLess(smoke_idx, deb_idx)
             self.assertLess(deb_idx, attest_idx)
             self.assertLess(attest_idx, pub_idx)
             self.assertLess(pub_idx, promote_idx)
@@ -918,12 +1103,15 @@ class WorkflowContracts(unittest.TestCase):
             self.assertIn("windows-latest", ci_text)
             self.assertIn("actions/attest-build-provenance", rel_text)
 
+        self.assertIn('for script in ', ci_text)
+        self.assertIn('sh -n "$script"', ci_text)
         self.assertIn("python3 scripts/check.py all", ci_text)
         self.assertIn("python3 scripts/check.py INST-01", rel_text)
         self.assertIn("scripts/package.py --select-aliases", rel_text)
         self.assertIn("--prerelease", rel_text)
         self.assertIn("SHA256SUMS", rel_text)
         self.assertNotIn("ghcr.io/feanorscodesl/cendele-hub:latest", rel_text)
+        self.assertNotIn("\n              ! getent", rel_text)
 
 
 if __name__ == "__main__":

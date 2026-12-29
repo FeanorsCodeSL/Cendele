@@ -76,6 +76,15 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify immutable Hub tag does not already exist
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -eu
+          if docker buildx imagetools inspect "ghcr.io/feanorscodesl/cendele-hub:${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Immutable Hub tag ghcr.io/feanorscodesl/cendele-hub:${RELEASE_TAG} already exists." >&2
+            exit 1
+          fi
       - name: Build and push immutable Hub image
         id: hub-image
         uses: docker/build-push-action@v6
@@ -95,6 +104,20 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.title=Cendelë Hub
+      - name: Smoke test published multi-architecture Hub digest
+        env:
+          HUB_DIGEST: ${{ steps.hub-image.outputs.digest }}
+        run: |
+          set -eu
+          test -n "${HUB_DIGEST}"
+          for arch in amd64 arm64; do
+            set +e
+            usage="$(docker run --rm --platform "linux/${arch}" "ghcr.io/feanorscodesl/cendele-hub@${HUB_DIGEST}" hub 2>&1)"
+            rc=$?
+            set -e
+            test "$rc" -eq 2
+            printf '%s\n' "$usage" | grep -q "Usage: cendele hub"
+          done
       - name: Export release binaries
         run: |
           set -eu
@@ -152,7 +175,8 @@ jobs:
               test -f /usr/share/doc/cendele-agent/curl-COPYING
               test -f /usr/share/doc/cendele-agent/curl-version
               test -f /usr/share/doc/cendele-agent/nvidia-COPYING
-              test -f /var/lib/cendele/.cendele-managed-account
+              test -f /var/lib/cendele-install/configured
+              test -f /var/lib/cendele-install/created-account
               set +e
               usage="$(/usr/bin/cendele 2>&1)"
               rc=$?
@@ -165,7 +189,8 @@ jobs:
               dpkg -P cendele-agent
               test ! -e /var/lib/cendele
               test ! -e /etc/cendele
-              ! getent passwd cendele >/dev/null
+              test ! -e /var/lib/cendele-install
+              if getent passwd cendele >/dev/null; then exit 1; fi
               dpkg -i "$deb"
               dpkg -P cendele-agent
             '

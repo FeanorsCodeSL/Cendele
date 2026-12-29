@@ -1,4 +1,4 @@
-name: cendele
+name: ${COMPOSE_PROJECT_NAME:-cendele-hub}
 services:
   hub:
     image: ${CENDELE_IMAGE:-ghcr.io/feanorscodesl/cendele-hub:latest}

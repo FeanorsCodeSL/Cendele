@@ -9,7 +9,9 @@ BINARY_PATH="/usr/local/bin/cendele"
 DOC_DIR="/usr/local/share/doc/cendele-agent"
 STATE_DIR="/var/lib/cendele"
 CONFIG_DIR="/etc/cendele"
-MANAGED_MARKER="/var/lib/cendele/.cendele-managed-account"
+INSTALL_META_DIR="/var/lib/cendele-install"
+CONFIGURED_MARKER="${INSTALL_META_DIR}/configured"
+ACCOUNT_MARKER="${INSTALL_META_DIR}/created-account"
 
 workdir=""
 
@@ -62,6 +64,12 @@ file_sha256() {
     sha256sum -- "$1" | cut -d' ' -f1
 }
 
+is_root_marker() {
+    [ ! -L "$INSTALL_META_DIR" ] && [ -d "$INSTALL_META_DIR" ] &&
+    [ "$(stat -c '%u' "$INSTALL_META_DIR")" = 0 ] &&
+    [ ! -L "$1" ] && [ -f "$1" ] && [ "$(stat -c '%u' "$1")" = 0 ]
+}
+
 is_dedicated_service_account() {
     getent passwd cendele >/dev/null 2>&1 || return 1
     [ "$(id -u cendele)" != 0 ] &&
@@ -78,9 +86,15 @@ require_value() {
 }
 
 uninstall_manual() {
-    if [ "$purge" -eq 1 ]; then
-        ensure_dir_safe "$STATE_DIR"
-        ensure_dir_safe "$CONFIG_DIR"
+    manual_purge="$1"
+    managed_state=0
+    if [ "$manual_purge" -eq 1 ]; then
+        refuse_symlink "$INSTALL_META_DIR"
+        if is_root_marker "$CONFIGURED_MARKER"; then
+            managed_state=1
+            ensure_dir_safe "$STATE_DIR"
+            ensure_dir_safe "$CONFIG_DIR"
+        fi
     fi
 
     if systemd_active; then
@@ -117,16 +131,20 @@ uninstall_manual() {
         systemctl daemon-reload
     fi
 
-    if [ "$purge" -eq 1 ]; then
+    if [ "$manual_purge" -eq 1 ]; then
         managed_account=0
-        if [ ! -L "$MANAGED_MARKER" ] && [ -f "$MANAGED_MARKER" ] && [ "$(stat -c '%u' "$MANAGED_MARKER")" = 0 ]; then
+        if is_root_marker "$ACCOUNT_MARKER"; then
             managed_account=1
         fi
-        if [ -d "$STATE_DIR" ]; then
-            rm -rf -- "$STATE_DIR"
-        fi
-        if [ -d "$CONFIG_DIR" ]; then
-            rm -rf -- "$CONFIG_DIR"
+        if [ "$managed_state" -eq 1 ]; then
+            if [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ]; then
+                rm -rf -- "$STATE_DIR"
+            fi
+            if [ -d "$CONFIG_DIR" ] && [ ! -L "$CONFIG_DIR" ]; then
+                rm -rf -- "$CONFIG_DIR"
+            fi
+        else
+            echo "Preserving /var/lib/cendele and /etc/cendele (no root-owned Cendelë install record)." >&2
         fi
         if [ "$managed_account" -eq 1 ] && getent passwd cendele >/dev/null 2>&1; then
             if is_dedicated_service_account; then
@@ -143,10 +161,19 @@ uninstall_manual() {
         elif getent passwd cendele >/dev/null 2>&1; then
             echo "Preserving pre-existing cendele account."
         fi
-        echo "Removed Cendelë agent and purged local state."
+        if [ ! -L "$INSTALL_META_DIR" ] && [ -d "$INSTALL_META_DIR" ] && [ "$(stat -c '%u' "$INSTALL_META_DIR")" = 0 ]; then
+            rm -rf -- "$INSTALL_META_DIR"
+        fi
+        echo "Removed Cendelë agent and purged managed local state."
     else
         echo "Removed Cendelë agent. Preserved /var/lib/cendele, /etc/cendele, and the cendele account."
     fi
+}
+
+has_manual_install() {
+    [ -e "$BINARY_PATH" ] || [ -L "$BINARY_PATH" ] ||
+    [ -e "$UNIT_PATH" ] || [ -L "$UNIT_PATH" ] ||
+    [ -e "$DOC_DIR" ] || [ -L "$DOC_DIR" ]
 }
 
 run_uninstall() {
@@ -154,18 +181,32 @@ run_uninstall() {
     if command -v dpkg-query >/dev/null 2>&1; then
         pkg_status="$(dpkg-query -W -f='${Status}\n' cendele-agent 2>/dev/null || true)"
     fi
+    manual_present=0
+    if has_manual_install; then
+        manual_present=1
+    fi
     case "$pkg_status" in
         ""|*" not-installed")
-            uninstall_manual
+            uninstall_manual "$purge"
             ;;
         *" config-files")
-            if [ "$purge" -eq 1 ]; then
+            if [ "$manual_present" -eq 1 ]; then
+                if [ "$purge" -eq 1 ]; then
+                    uninstall_manual 0
+                    dpkg -P cendele-agent
+                else
+                    uninstall_manual 0
+                fi
+            elif [ "$purge" -eq 1 ]; then
                 dpkg -P cendele-agent
             else
                 echo "cendele-agent package is already removed; state in /var/lib/cendele and /etc/cendele was preserved."
             fi
             ;;
         *)
+            if [ "$manual_present" -eq 1 ]; then
+                uninstall_manual 0
+            fi
             if [ "$purge" -eq 1 ]; then
                 dpkg -P cendele-agent
             else
@@ -235,7 +276,8 @@ resolve_download_base() {
                     download_base="${origin}${redirect_target%/SHA256SUMS}"
                     ;;
                 *)
-                    download_base="$base"
+                    echo "Failed to resolve concrete release tag from ${base}." >&2
+                    exit 1
                     ;;
             esac
             ;;

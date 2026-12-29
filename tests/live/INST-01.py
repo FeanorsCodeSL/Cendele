@@ -2,6 +2,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import secrets
 import socket
 import ssl
@@ -9,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 from agents import SNAPSHOT, issue_code
@@ -228,8 +228,18 @@ def main() -> None:
 
                 issuer_pem = (install_dir / "cendele.crt").read_text(encoding="utf-8")
                 issuer_fp = fingerprint(ssl.PEM_cert_to_DER_cert(issuer_pem))
-                if issuer_fp not in res.stdout.lower():
-                    raise AssertionError("Hub installer did not print matching DER SHA-256 fingerprint")
+                if not re.search(rf"(?im)^Issuer SHA-256:\s*{re.escape(issuer_fp)}\r?$", res.stdout):
+                    raise AssertionError("Hub installer did not print its own Issuer SHA-256 line matching DER digest")
+
+                bare_cfg = subprocess.run(
+                    ["docker", "compose", "config"],
+                    cwd=install_dir,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+                if not re.search(rf"(?m)^name:\s*{re.escape(project)}\r?$", bare_cfg):
+                    raise AssertionError(f"Bare docker compose in install_dir resolved wrong project:\n{bare_cfg}")
 
                 hub = InstalledHub("hub", port, password, issuer_pem)
                 wait_hub_ready(hub)
@@ -275,6 +285,7 @@ def main() -> None:
                 ver_v1 = docker("exec", agent_container, "dpkg-query", "-W", "-f=${Version}", "cendele-agent")
                 if ver_v1 != "0.1.0":
                     raise AssertionError(f"Expected installed agent version 0.1.0, got {ver_v1}")
+                inode_v1 = docker("exec", agent_container, "stat", "-c", "%i", "/usr/bin/cendele").strip()
 
                 docker(
                     "exec", "-i", agent_container,
@@ -286,8 +297,20 @@ def main() -> None:
                 docker(
                     "exec", "-d", agent_container,
                     "su", "-s", "/bin/sh", "cendele", "-c",
-                    "exec /usr/bin/cendele agent run >/tmp/agent-v1.log 2>&1",
+                    "echo $$ > /tmp/agent-v1.pid; exec /usr/bin/cendele agent run >/tmp/agent-v1.log 2>&1",
                 )
+
+                wait_until(
+                    lambda: subprocess.run(
+                        ["docker", "exec", agent_container, "test", "-s", "/tmp/agent-v1.pid"],
+                        capture_output=True,
+                    ).returncode == 0,
+                    "Waiting for v1 agent PID file",
+                    timeout=15,
+                )
+                pid_v1 = docker("exec", agent_container, "cat", "/tmp/agent-v1.pid").strip()
+                if not pid_v1.isdigit():
+                    raise AssertionError(f"Invalid v1 agent PID: {pid_v1}")
 
                 def has_memory(min_seq: int = 1) -> bool:
                     row = agent_row(admin, spark_name)
@@ -304,6 +327,7 @@ def main() -> None:
                 if before_row is None:
                     raise AssertionError("Missing Spark row after pairing")
                 agent_id_before = before_row["id"]
+                generation_before = before_row["latest"]["generation"]
                 seq_before = before_row["latest"]["sequence"]
                 mem_before = before_row["latest"]["measurements"]["memory_available"]
 
@@ -318,11 +342,19 @@ def main() -> None:
                     raise AssertionError(f"Hub upgrade failed: {upg.stderr}\n{upg.stdout}")
                 wait_hub_ready(hub)
 
-                docker(
-                    "exec", agent_container, "/bin/sh", "-c",
-                    "for p in /proc/[0-9]*/comm; do if [ \"$(cat \"$p\" 2>/dev/null)\" = cendele ]; then "
-                    "kill \"${p#/proc/}\" 2>/dev/null || true; fi; done; sleep 1",
+                comm_v1 = docker("exec", agent_container, "cat", f"/proc/{pid_v1}/comm").strip()
+                if comm_v1 != "cendele":
+                    raise AssertionError(f"Expected PID {pid_v1} to be cendele, got {comm_v1}")
+                docker("exec", agent_container, "kill", pid_v1)
+                wait_until(
+                    lambda: subprocess.run(
+                        ["docker", "exec", agent_container, "test", "!", "-d", f"/proc/{pid_v1}"],
+                        capture_output=True,
+                    ).returncode == 0,
+                    f"Waiting for original agent PID {pid_v1} to terminate",
+                    timeout=15,
                 )
+
                 docker(
                     "exec", agent_container, "/bin/sh", "/releases/v0.2.0/install-agent.sh",
                     "upgrade", "--release-base", "http://127.0.0.1:18080/v0.2.0", "--no-apt",
@@ -330,28 +362,80 @@ def main() -> None:
                 ver_v2 = docker("exec", agent_container, "dpkg-query", "-W", "-f=${Version}", "cendele-agent")
                 if ver_v2 != "0.2.0":
                     raise AssertionError(f"Expected upgraded agent version 0.2.0, got {ver_v2}")
+                inode_v2 = docker("exec", agent_container, "stat", "-c", "%i", "/usr/bin/cendele").strip()
+                if inode_v2 == inode_v1:
+                    raise AssertionError(f"Expected dpkg upgrade to replace /usr/bin/cendele inode, still {inode_v2}")
 
                 docker(
                     "exec", "-d", agent_container,
                     "su", "-s", "/bin/sh", "cendele", "-c",
-                    "exec /usr/bin/cendele agent run >/tmp/agent-v2.log 2>&1",
+                    "echo $$ > /tmp/agent-v2.pid; exec /usr/bin/cendele agent run >/tmp/agent-v2.log 2>&1",
                 )
+                wait_until(
+                    lambda: subprocess.run(
+                        ["docker", "exec", agent_container, "test", "-s", "/tmp/agent-v2.pid"],
+                        capture_output=True,
+                    ).returncode == 0,
+                    "Waiting for v2 agent PID file",
+                    timeout=15,
+                )
+                pid_v2 = docker("exec", agent_container, "cat", "/tmp/agent-v2.pid").strip()
+                if not pid_v2.isdigit() or pid_v2 == pid_v1:
+                    raise AssertionError(f"Expected distinct v2 agent PID, got v1={pid_v1}, v2={pid_v2}")
+
+                def v2_exec_ready() -> bool:
+                    res_comm = subprocess.run(
+                        ["docker", "exec", agent_container, "cat", f"/proc/{pid_v2}/comm"],
+                        capture_output=True, text=True,
+                    )
+                    return res_comm.returncode == 0 and res_comm.stdout.strip() == "cendele"
+
+                wait_until(v2_exec_ready, f"Waiting for PID {pid_v2} to exec /usr/bin/cendele", timeout=15)
+                cmdline_v2 = subprocess.run(
+                    ["docker", "exec", agent_container, "/bin/sh", "-c", f"tr '\\0' ' ' < /proc/{pid_v2}/cmdline"],
+                    capture_output=True, text=True, check=True,
+                ).stdout.strip()
+                if not cmdline_v2.endswith("/usr/bin/cendele agent run"):
+                    raise AssertionError(f"Unexpected upgraded agent cmdline: {cmdline_v2!r}")
+                running_cendele = subprocess.run(
+                    ["docker", "exec", agent_container, "/bin/sh", "-c",
+                     'for p in /proc/[0-9]*/comm; do if [ "$(cat "$p" 2>/dev/null)" = cendele ]; then basename "$(dirname "$p")"; fi; done'],
+                    capture_output=True, text=True, check=True,
+                ).stdout.split()
+                if running_cendele != [pid_v2]:
+                    raise AssertionError(f"Expected only upgraded agent PID {pid_v2} running, found {running_cendele}")
 
                 admin_after = Client(hub)
                 admin_after.sign_in()
 
-                def resumed_after_upgrade() -> bool:
+                def resumed_from_upgraded_agent() -> bool:
                     row = agent_row(admin_after, spark_name)
                     if not row or not row.get("latest"):
                         return False
-                    return row["latest"].get("measurements", {}).get("memory_available") is not None
+                    latest = row["latest"]
+                    return (
+                        latest.get("generation") != generation_before
+                        and latest.get("sequence", 0) >= 2
+                        and latest.get("measurements", {}).get("memory_available") is not None
+                    )
 
-                wait_until(resumed_after_upgrade, "Waiting for live reading after Hub + .deb upgrade", timeout=30)
+                wait_until(resumed_from_upgraded_agent, "Waiting for fresh readings from upgraded .deb agent", timeout=30)
                 after_row = agent_row(admin_after, spark_name)
                 if after_row is None or after_row["id"] != agent_id_before:
                     raise AssertionError("Agent identity changed across Hub + agent upgrade")
+                generation_after = after_row["latest"]["generation"]
                 seq_after = after_row["latest"]["sequence"]
                 mem_after = after_row["latest"]["measurements"]["memory_available"]
+
+                docker("exec", agent_container, "kill", pid_v2)
+                wait_until(
+                    lambda: subprocess.run(
+                        ["docker", "exec", agent_container, "test", "!", "-d", f"/proc/{pid_v2}"],
+                        capture_output=True,
+                    ).returncode == 0,
+                    f"Waiting for upgraded agent PID {pid_v2} to terminate",
+                    timeout=15,
+                )
 
                 docker(
                     "exec", agent_container, "/bin/sh", "/releases/v0.2.0/install-agent.sh", "uninstall",
@@ -361,6 +445,7 @@ def main() -> None:
                     "exec", agent_container, "/bin/sh", "/releases/v0.2.0/install-agent.sh", "uninstall", "--purge",
                 )
                 docker("exec", agent_container, "test", "!", "-e", "/var/lib/cendele")
+                docker("exec", agent_container, "test", "!", "-e", "/var/lib/cendele-install")
 
                 un_keep = run_hub_installer("uninstall", install_dir=install_dir, project=project, port=port, image=hub_v2_tag)
                 if un_keep.returncode != 0:
@@ -383,8 +468,15 @@ def main() -> None:
                     "issuer_sha256": issuer_fp,
                     "agent_version_v1": ver_v1,
                     "agent_version_v2": ver_v2,
+                    "agent_pid_v1": int(pid_v1),
+                    "agent_pid_v2": int(pid_v2),
+                    "agent_inode_v1": inode_v1,
+                    "agent_inode_v2": inode_v2,
+                    "agent_cmdline_v2": cmdline_v2,
                     "agent_id": agent_id_before,
                     "same_identity_after_upgrade": after_row["id"] == agent_id_before,
+                    "generation_before_upgrade": generation_before,
+                    "generation_after_upgrade": generation_after,
                     "sequence_before_upgrade": seq_before,
                     "sequence_after_upgrade": seq_after,
                     "memory_available_before": mem_before,
@@ -398,10 +490,11 @@ def main() -> None:
         finally:
             subprocess.run(["docker", "rm", "-fv", agent_container], capture_output=True)
             subprocess.run(
-                ["docker", "compose", "-p", project, "-f", str(ROOT / "deploy" / "hub" / "compose.release.yaml"), "down", "-v"],
+                ["docker", "compose", "-p", project, "-f", str(ROOT / "deploy" / "hub" / "compose.release.yaml"), "down"],
                 env={**os.environ, "CENDELE_BIND": "127.0.0.1", "CENDELE_PORT": str(port), "CENDELE_IMAGE": hub_v1_image},
                 capture_output=True,
             )
+            subprocess.run(["docker", "volume", "rm", "-f", f"{project}_state"], capture_output=True)
             subprocess.run(["docker", "rmi", "-f", hub_v2_tag], capture_output=True)
 
 

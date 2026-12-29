@@ -362,9 +362,14 @@ sha256_file() {
 
 cert_der_sha256() {
     _cd_cert="$1"
-    _cd_hash=""
+    make_work_tmp
+    _cd_der="${WORK_TMP}/issuer.der"
+    _cd_b64="${WORK_TMP}/issuer.b64"
+    rm -f -- "$_cd_der" "$_cd_b64"
     if command -v openssl >/dev/null 2>&1; then
-        _cd_hash="$(openssl x509 -in "$_cd_cert" -outform der 2>/dev/null | sha256_stdin || true)"
+        if ! openssl x509 -in "$_cd_cert" -outform der -out "$_cd_der" >/dev/null 2>&1; then
+            fail "Failed to decode X.509 certificate $_cd_cert."
+        fi
     else
         if printf 'QQ==' | base64 -d >/dev/null 2>&1; then
             _cd_b64_flag="-d"
@@ -373,16 +378,44 @@ cert_der_sha256() {
         else
             fail "Cannot compute DER SHA-256 fingerprint: neither openssl nor base64 decoder is available."
         fi
-        _cd_hash="$(awk '
+        if ! awk '
+            BEGIN { inside = 0; closed = 0; lines = 0 }
             { sub(/\r$/, "") }
-            /^-----BEGIN CERTIFICATE-----$/ { inside = 1; next }
-            /^-----END CERTIFICATE-----$/ { exit }
+            /^-----BEGIN CERTIFICATE-----$/ {
+                if (inside || closed) exit 1
+                inside = 1
+                next
+            }
+            /^-----END CERTIFICATE-----$/ {
+                if (!inside) exit 1
+                inside = 0
+                closed = 1
+                next
+            }
             inside {
                 gsub(/[ \t\r\n]/, "")
-                if (length($0) > 0) print $0
+                if (length($0) > 0) {
+                    if ($0 !~ /^[A-Za-z0-9+\/=]+$/) exit 1
+                    print $0
+                    lines++
+                }
             }
-        ' "$_cd_cert" | base64 "$_cd_b64_flag" | sha256_stdin || true)"
+            END { exit((closed && !inside && lines > 0) ? 0 : 1) }
+        ' "$_cd_cert" > "$_cd_b64"; then
+            fail "Malformed PEM certificate $_cd_cert."
+        fi
+        if ! base64 "$_cd_b64_flag" < "$_cd_b64" > "$_cd_der" 2>/dev/null; then
+            fail "Failed to base64-decode certificate $_cd_cert."
+        fi
     fi
+    if [ ! -s "$_cd_der" ]; then
+        fail "Decoded DER certificate for $_cd_cert is empty."
+    fi
+    _cd_first_byte="$(od -An -N1 -tx1 "$_cd_der" 2>/dev/null | awk '{print tolower($1)}')"
+    if [ "$_cd_first_byte" != "30" ]; then
+        fail "Decoded DER certificate for $_cd_cert is not an ASN.1 SEQUENCE."
+    fi
+    _cd_hash="$(sha256_file "$_cd_der")"
     if ! printf '%s\n' "$_cd_hash" | awk 'NR==1 && length($0) == 64 && /^[0-9a-f]+$/ { ok=1 } END { exit(ok ? 0 : 1) }'; then
         fail "Failed to compute DER SHA-256 fingerprint for $_cd_cert."
     fi
@@ -496,8 +529,7 @@ resolve_release_download_base() {
             fi
             ;;
     esac
-    RESOLVED_DOWNLOAD_BASE="${_rr_base}/latest/download"
-    RESOLVED_TAG=""
+    fail "Unable to resolve a concrete release tag for --version latest from ${_rr_base}; pass an explicit --version vX.Y.Z."
 }
 
 verify_compose_checksum() {
@@ -592,11 +624,12 @@ write_env_file() {
     _we_bind="$3"
     _we_port="$4"
     _we_name="$5"
+    _we_project="$6"
     ensure_not_symlink "$_we_dest"
     _we_parent="$(dirname -- "$_we_dest")"
     _we_tmp="$(umask 077 && mktemp "${_we_parent}/.cendele-env.XXXXXX")"
-    printf 'CENDELE_IMAGE=%s\nCENDELE_BIND=%s\nCENDELE_PORT=%s\nCENDELE_NAME=%s\n' \
-        "$_we_image" "$_we_bind" "$_we_port" "$_we_name" > "$_we_tmp"
+    printf 'COMPOSE_PROJECT_NAME=%s\nCENDELE_IMAGE=%s\nCENDELE_BIND=%s\nCENDELE_PORT=%s\nCENDELE_NAME=%s\n' \
+        "$_we_project" "$_we_image" "$_we_bind" "$_we_port" "$_we_name" > "$_we_tmp"
     chmod 600 "$_we_tmp"
     mv -f -- "$_we_tmp" "$_we_dest"
 }
@@ -648,10 +681,40 @@ require_docker_compose() {
 }
 
 run_compose() {
+    COMPOSE_PROJECT_NAME="$PROJECT" \
     CENDELE_IMAGE="$COMPOSE_ENV_IMAGE" \
     CENDELE_BIND="$COMPOSE_ENV_BIND" \
     CENDELE_PORT="$COMPOSE_ENV_PORT" \
     docker compose -p "$PROJECT" --env-file "$COMPOSE_ENV_FILE" -f "$COMPOSE_FILE_ARG" "$@"
+}
+
+inspect_state_volume() {
+    _iv_vol="$1"
+    _iv_proj="$2"
+    VOLUME_EXISTS=0
+    make_work_tmp
+    _iv_out="${WORK_TMP}/vol.out"
+    _iv_err="${WORK_TMP}/vol.err"
+    if docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}|{{index .Labels "com.docker.compose.volume"}}' "$_iv_vol" >"$_iv_out" 2>"$_iv_err"; then
+        VOLUME_EXISTS=1
+        _iv_labels="$(cat "$_iv_out")"
+        _iv_vproj="${_iv_labels%%|*}"
+        _iv_vname="${_iv_labels#*|}"
+        if [ "$_iv_vproj" != "$_iv_proj" ] || { [ -n "$_iv_vname" ] && [ "$_iv_vname" != "state" ]; }; then
+            fail "Refusing to operate on foreign Docker volume '$_iv_vol' (labels: '$_iv_labels', expected project '$_iv_proj' volume 'state')."
+        fi
+        return 0
+    fi
+    _iv_errmsg="$(cat "$_iv_err" 2>/dev/null || true)"
+    case "$_iv_errmsg" in
+        *"No such volume"*|*"no such volume"*|*"not found"*|*"Not Found"*)
+            VOLUME_EXISTS=0
+            return 0
+            ;;
+        *)
+            fail "Failed to inspect Docker volume '$_iv_vol': ${_iv_errmsg}"
+            ;;
+    esac
 }
 
 resolve_install_host_and_bind() {
@@ -760,6 +823,12 @@ do_install() {
 
     if [ -f "${INSTALL_DIR}/${MARKER_NAME}" ]; then
         load_and_verify_marker "$INSTALL_DIR"
+    else
+        for _di_conflict in compose.yaml .env cendele.crt; do
+            if [ -e "${INSTALL_DIR}/${_di_conflict}" ]; then
+                fail "Refusing to overwrite existing unmanaged file '${INSTALL_DIR}/${_di_conflict}' in unmarked directory '${INSTALL_DIR}'."
+            fi
+        done
     fi
 
     stage_compose_file
@@ -781,7 +850,7 @@ do_install() {
     validate_safe_value "image" "$TARGET_IMAGE"
 
     _di_stage_env="${WORK_TMP}/stage.env"
-    write_env_file "$_di_stage_env" "$TARGET_IMAGE" "$BIND_IP" "$PORT" "$HOST_NAME"
+    write_env_file "$_di_stage_env" "$TARGET_IMAGE" "$BIND_IP" "$PORT" "$HOST_NAME" "$PROJECT"
 
     COMPOSE_FILE_ARG="${WORK_TMP}/compose.yaml"
     COMPOSE_ENV_FILE="$_di_stage_env"
@@ -797,12 +866,7 @@ do_install() {
     fi
 
     _di_volume="${PROJECT}_state"
-    if docker volume inspect "$_di_volume" >/dev/null 2>&1; then
-        _di_vol_proj="$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "$_di_volume" 2>/dev/null || true)"
-        if [ "$_di_vol_proj" != "$PROJECT" ]; then
-            fail "Docker volume '$_di_volume' already exists and does not belong to Compose project '$PROJECT'."
-        fi
-    fi
+    inspect_state_volume "$_di_volume" "$PROJECT"
 
     _di_probe="$(run_compose run --rm -T --no-deps --entrypoint /bin/sh hub -c 'if [ -f /data/issuer.crt ]; then printf INITIALIZED; else printf EMPTY; fi')"
     if [ "$_di_probe" = "INITIALIZED" ]; then
@@ -823,7 +887,7 @@ do_install() {
     _di_cert="${INSTALL_DIR}/cendele.crt"
 
     write_file_atomic "$_di_compose" 644 "${WORK_TMP}/compose.yaml"
-    write_env_file "$_di_env" "$TARGET_IMAGE" "$BIND_IP" "$PORT" "$HOST_NAME"
+    write_env_file "$_di_env" "$TARGET_IMAGE" "$BIND_IP" "$PORT" "$HOST_NAME" "$PROJECT"
     write_marker_file "$_di_marker" "$PROJECT"
 
     COMPOSE_FILE_ARG="$_di_compose"
@@ -927,7 +991,7 @@ do_upgrade() {
         fail "Target Hub image '$TARGET_IMAGE' is not available locally."
     fi
 
-    write_env_file "$_du_env" "$TARGET_IMAGE" "$_du_bind" "$_du_port" "$_du_name"
+    write_env_file "$_du_env" "$TARGET_IMAGE" "$_du_bind" "$_du_port" "$_du_name" "$PROJECT"
     run_compose up -d --force-recreate --remove-orphans hub
 
     _du_cid="$(run_compose ps -q hub | awk 'NR==1 { print $1 }')"
@@ -997,14 +1061,12 @@ do_uninstall() {
     if [ "$MARKER_VOLUME" != "${PROJECT}_state" ]; then
         fail "Recorded volume '$MARKER_VOLUME' does not match project volume '${PROJECT}_state'."
     fi
-    if docker volume inspect "$MARKER_VOLUME" >/dev/null 2>&1; then
-        _dn_vol_proj="$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "$MARKER_VOLUME" 2>/dev/null || true)"
-        if [ "$_dn_vol_proj" != "$PROJECT" ]; then
-            fail "Refusing to purge foreign Docker volume '$MARKER_VOLUME' (project label: '$_dn_vol_proj')."
-        fi
-    fi
+    inspect_state_volume "$MARKER_VOLUME" "$PROJECT"
 
-    run_compose down -v
+    run_compose down
+    if [ "$VOLUME_EXISTS" -eq 1 ]; then
+        docker volume rm -- "$MARKER_VOLUME" >/dev/null
+    fi
 
     for _dn_name in compose.yaml .env cendele.crt "$MARKER_NAME"; do
         _dn_path="${INSTALL_DIR}/${_dn_name}"

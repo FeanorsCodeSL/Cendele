@@ -231,8 +231,8 @@ is_valid_cendele_account() {
 
 case "${1:-}" in
     configure)
-        if [ -L /var/lib/cendele ] || [ -L /etc/cendele ]; then
-            echo "Refusing to configure Cendelë with symlinked state or config directory." >&2
+        if [ -L /var/lib/cendele ] || [ -L /etc/cendele ] || [ -L /var/lib/cendele-install ]; then
+            echo "Refusing to configure Cendelë with symlinked state, config, or install metadata directory." >&2
             exit 1
         fi
         if [ -e /var/lib/cendele ] && [ ! -d /var/lib/cendele ]; then
@@ -241,6 +241,10 @@ case "${1:-}" in
         fi
         if [ -e /etc/cendele ] && [ ! -d /etc/cendele ]; then
             echo "Refusing to configure Cendelë: /etc/cendele is not a directory." >&2
+            exit 1
+        fi
+        if [ -e /var/lib/cendele-install ] && [ ! -d /var/lib/cendele-install ]; then
+            echo "Refusing to configure Cendelë: /var/lib/cendele-install is not a directory." >&2
             exit 1
         fi
 
@@ -254,20 +258,21 @@ case "${1:-}" in
             exit 1
         fi
 
-        install -d -m 0700 -o cendele -g cendele /var/lib/cendele
-        install -d -m 0755 -o root -g root /etc/cendele
+        install -d -m 0700 -o root -g root /var/lib/cendele-install
         if [ "$created_account" = "1" ]; then
-            if [ -L /var/lib/cendele/.cendele-managed-account ] || [ -d /var/lib/cendele/.cendele-managed-account ]; then
+            if [ -L /var/lib/cendele-install/created-account ] || [ -d /var/lib/cendele-install/created-account ]; then
                 echo "Refusing to overwrite unexpected managed-account marker path." >&2
                 exit 1
             fi
-            (
-                umask 077
-                printf 'managed-by=cendele-agent\\n' > /var/lib/cendele/.cendele-managed-account
-            )
-            chown root:root /var/lib/cendele/.cendele-managed-account
-            chmod 0600 /var/lib/cendele/.cendele-managed-account
+            install -m 0600 -o root -g root /dev/null /var/lib/cendele-install/created-account
         fi
+        install -d -m 0700 -o cendele -g cendele /var/lib/cendele
+        install -d -m 0755 -o root -g root /etc/cendele
+        if [ -L /var/lib/cendele-install/configured ] || [ -d /var/lib/cendele-install/configured ]; then
+            echo "Refusing to overwrite unexpected install metadata marker path." >&2
+            exit 1
+        fi
+        install -m 0600 -o root -g root /dev/null /var/lib/cendele-install/configured
 
         stock_unit_sha256="__STOCK_UNIT_SHA256__"
         legacy_unit="/etc/systemd/system/cendele-agent.service"
@@ -359,6 +364,12 @@ is_valid_cendele_account() {
     [ "$(printf '%s\\n' "$passwd_entry" | cut -d: -f6-)" = "/var/lib/cendele:/usr/sbin/nologin" ] || return 1
 }
 
+is_root_marker() {
+    [ ! -L /var/lib/cendele-install ] && [ -d /var/lib/cendele-install ] &&
+    [ "$(stat -c '%u' /var/lib/cendele-install 2>/dev/null || true)" = "0" ] &&
+    [ ! -L "$1" ] && [ -f "$1" ] && [ "$(stat -c '%u' "$1" 2>/dev/null || true)" = "0" ]
+}
+
 case "${1:-}" in
     remove)
         if systemd_running; then
@@ -366,22 +377,40 @@ case "${1:-}" in
         fi
         ;;
     purge)
-        if [ -L /var/lib/cendele ] || [ -L /etc/cendele ]; then
-            echo "Refusing to purge symlinked state or config directory." >&2
+        if [ -L /var/lib/cendele-install ]; then
+            echo "Refusing to purge with symlinked install metadata directory." >&2
             exit 1
         fi
+        delete_state=0
+        if is_root_marker /var/lib/cendele-install/configured; then
+            if [ -L /var/lib/cendele ] || [ -L /etc/cendele ]; then
+                echo "Refusing to purge symlinked state or config directory." >&2
+                exit 1
+            fi
+            delete_state=1
+        fi
         delete_account=0
-        if [ -f /var/lib/cendele/.cendele-managed-account ] && [ ! -L /var/lib/cendele/.cendele-managed-account ]; then
+        if is_root_marker /var/lib/cendele-install/created-account; then
             if is_valid_cendele_account; then
                 delete_account=1
             fi
         fi
-        rm -rf -- /var/lib/cendele /etc/cendele
+        if [ "$delete_state" = "1" ]; then
+            if [ -d /var/lib/cendele ] && [ ! -L /var/lib/cendele ]; then
+                rm -rf -- /var/lib/cendele
+            fi
+            if [ -d /etc/cendele ] && [ ! -L /etc/cendele ]; then
+                rm -rf -- /etc/cendele
+            fi
+        fi
         if [ "$delete_account" = "1" ]; then
             userdel cendele || true
             if getent group cendele >/dev/null 2>&1; then
                 groupdel cendele || true
             fi
+        fi
+        if [ ! -L /var/lib/cendele-install ] && [ -d /var/lib/cendele-install ] && [ "$(stat -c '%u' /var/lib/cendele-install 2>/dev/null || true)" = "0" ]; then
+            rm -rf -- /var/lib/cendele-install
         fi
         if systemd_running; then
             systemctl daemon-reload
@@ -519,6 +548,11 @@ def package_release(options: argparse.Namespace, version: SemVer) -> None:
         ("install-agent.sh", agent_installer_sh, True),
     ]
 
+    if out_dir.exists():
+        if not out_dir.is_dir():
+            raise ValueError(f"Output path exists and is not a directory: {out_dir}")
+        if any(out_dir.iterdir()):
+            raise ValueError(f"Output directory must be empty: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     checksum_lines: list[str] = []
     for filename, payload, executable in sorted(artifacts, key=lambda item: item[0]):

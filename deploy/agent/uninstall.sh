@@ -8,7 +8,9 @@ BINARY_PATH="/usr/local/bin/cendele"
 DOC_DIR="/usr/local/share/doc/cendele-agent"
 STATE_DIR="/var/lib/cendele"
 CONFIG_DIR="/etc/cendele"
-MANAGED_MARKER="/var/lib/cendele/.cendele-managed-account"
+INSTALL_META_DIR="/var/lib/cendele-install"
+CONFIGURED_MARKER="${INSTALL_META_DIR}/configured"
+ACCOUNT_MARKER="${INSTALL_META_DIR}/created-account"
 
 usage() {
     echo "Usage: sudo sh deploy/agent/uninstall.sh [--purge] [--force]"
@@ -35,6 +37,12 @@ ensure_dir_safe() {
 
 file_sha256() {
     sha256sum -- "$1" | cut -d' ' -f1
+}
+
+is_root_marker() {
+    [ ! -L "$INSTALL_META_DIR" ] && [ -d "$INSTALL_META_DIR" ] &&
+    [ "$(stat -c '%u' "$INSTALL_META_DIR")" = 0 ] &&
+    [ ! -L "$1" ] && [ -f "$1" ] && [ "$(stat -c '%u' "$1")" = 0 ]
 }
 
 is_dedicated_service_account() {
@@ -72,8 +80,13 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 if [ "$purge" -eq 1 ]; then
-    ensure_dir_safe "$STATE_DIR"
-    ensure_dir_safe "$CONFIG_DIR"
+    refuse_symlink "$INSTALL_META_DIR"
+    managed_state=0
+    if is_root_marker "$CONFIGURED_MARKER"; then
+        managed_state=1
+        ensure_dir_safe "$STATE_DIR"
+        ensure_dir_safe "$CONFIG_DIR"
+    fi
 fi
 
 if systemd_active; then
@@ -112,14 +125,18 @@ fi
 
 if [ "$purge" -eq 1 ]; then
     managed_account=0
-    if [ ! -L "$MANAGED_MARKER" ] && [ -f "$MANAGED_MARKER" ] && [ "$(stat -c '%u' "$MANAGED_MARKER")" = 0 ]; then
+    if is_root_marker "$ACCOUNT_MARKER"; then
         managed_account=1
     fi
-    if [ -d "$STATE_DIR" ]; then
-        rm -rf -- "$STATE_DIR"
-    fi
-    if [ -d "$CONFIG_DIR" ]; then
-        rm -rf -- "$CONFIG_DIR"
+    if [ "$managed_state" -eq 1 ]; then
+        if [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ]; then
+            rm -rf -- "$STATE_DIR"
+        fi
+        if [ -d "$CONFIG_DIR" ] && [ ! -L "$CONFIG_DIR" ]; then
+            rm -rf -- "$CONFIG_DIR"
+        fi
+    else
+        echo "Preserving /var/lib/cendele and /etc/cendele (no root-owned Cendelë install record)." >&2
     fi
     if [ "$managed_account" -eq 1 ] && getent passwd cendele >/dev/null 2>&1; then
         if is_dedicated_service_account; then
@@ -136,7 +153,10 @@ if [ "$purge" -eq 1 ]; then
     elif getent passwd cendele >/dev/null 2>&1; then
         echo "Preserving pre-existing cendele account."
     fi
-    echo "Removed Cendelë agent and purged local state."
+    if [ ! -L "$INSTALL_META_DIR" ] && [ -d "$INSTALL_META_DIR" ] && [ "$(stat -c '%u' "$INSTALL_META_DIR")" = 0 ]; then
+        rm -rf -- "$INSTALL_META_DIR"
+    fi
+    echo "Removed Cendelë agent and purged managed local state."
 else
     echo "Removed Cendelë agent. Preserved /var/lib/cendele, /etc/cendele, and the cendele account."
 fi

@@ -34,7 +34,9 @@ jobs:
       - name: Check POSIX shell syntax
         run: |
           set -eu
-          sh -n deploy/hub/install.sh deploy/agent/install.sh deploy/agent/uninstall.sh deploy/agent/install-agent.sh
+          for script in deploy/hub/install.sh deploy/agent/install.sh deploy/agent/uninstall.sh deploy/agent/install-agent.sh; do
+            sh -n "$script"
+          done
       - name: Check Python and workflow YAML syntax
         run: |
           set -eu
@@ -104,6 +106,7 @@ jobs:
             '    sys.stdout.write("sha256:" + ("a" * 64) + "\n")',
             '    raise SystemExit(0)',
             'if len(args) >= 2 and args[0] == "volume" and args[1] == "inspect":',
+            '    sys.stderr.write("Error response from daemon: No such volume\n")',
             '    raise SystemExit(1)',
             'if "printf INITIALIZED" in joined and "printf EMPTY" in joined:',
             '    sys.stdout.write("EMPTY")',
@@ -111,7 +114,7 @@ jobs:
             'if "test -f /data/issuer.crt" in joined or "[ -f /data/issuer.crt ]" in joined:',
             '    raise SystemExit(1)',
             'if "init" in args and "hub" in args:',
-            '    sys.stdout.write("Issuer fingerprint: " + os.environ["CENDELE_SHIM_FP"] + "\n")',
+            '    sys.stdout.write("Hub initialized.\n")',
             '    raise SystemExit(0)',
             'if "/data/issuer.crt" in joined and ("cat" in args or "/bin/cat" in args):',
             '    sys.stdout.buffer.write(pathlib.Path(os.environ["CENDELE_SHIM_PEM"]).read_bytes())',
@@ -215,8 +218,8 @@ jobs:
             if (!(Test-Path (Join-Path $okDir "cendele.crt"))) {
               throw "Missing exported cendele.crt"
             }
-            if (-not $installOutput.ToLowerInvariant().Contains($expectedDerHex)) {
-              throw "Expected DER SHA-256 fingerprint $expectedDerHex in install.ps1 output"
+            if ($installOutput -notmatch "(?im)^Issuer SHA-256:\s*$([regex]::Escape($expectedDerHex))\r?$") {
+              throw "Expected Installer Issuer SHA-256 line $expectedDerHex in install.ps1 output"
             }
           } finally {
             $ErrorActionPreference = "Stop"

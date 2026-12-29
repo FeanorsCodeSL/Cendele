@@ -557,10 +557,7 @@ function Resolve-ReleaseDownloadBase {
             }
         }
     }
-    return [PSCustomObject]@{
-        DownloadBase = "$cleanBase/latest/download"
-        ResolvedTag = ''
-    }
+    Exit-Error "Unable to resolve a concrete release tag for -Version latest from ${cleanBase}; pass an explicit -Version vX.Y.Z." 1
 }
 
 function Invoke-HttpDownloadFile {
@@ -655,9 +652,10 @@ function Write-EnvFile {
         [string]$ImageValue,
         [string]$BindValue,
         [string]$PortValue,
-        [string]$NameValue
+        [string]$NameValue,
+        [string]$ProjectValue
     )
-    $text = "CENDELE_IMAGE=$ImageValue`nCENDELE_BIND=$BindValue`nCENDELE_PORT=$PortValue`nCENDELE_NAME=$NameValue`n"
+    $text = "COMPOSE_PROJECT_NAME=$ProjectValue`nCENDELE_IMAGE=$ImageValue`nCENDELE_BIND=$BindValue`nCENDELE_PORT=$PortValue`nCENDELE_NAME=$NameValue`n"
     Write-BytesAtomic -DestPath $DestPath -Content ($Utf8NoBom.GetBytes($text))
 }
 
@@ -711,23 +709,33 @@ function Assert-VolumeOwnership {
     )
     $volInspect = Invoke-DockerCapture -DockerExe $DockerExe -Arguments @('volume', 'inspect', '-f', '{{json .Labels}}', $VolumeName)
     if ($volInspect.ExitCode -ne 0) {
-        return
+        $errText = $volInspect.StderrText.Trim()
+        if ($errText -match '(?i)no such volume|not found') {
+            return $false
+        }
+        Exit-Error "Failed to inspect Docker volume '${VolumeName}': $errText" 1
     }
     $rawJson = $volInspect.StdoutText.Trim()
     $volProject = ''
+    $volLogical = ''
     if (-not [string]::IsNullOrEmpty($rawJson) -and $rawJson -ne 'null') {
         try {
             $labels = $rawJson | ConvertFrom-Json
             if ($null -ne $labels -and $labels.PSObject.Properties['com.docker.compose.project']) {
                 $volProject = [string]$labels.'com.docker.compose.project'
             }
+            if ($null -ne $labels -and $labels.PSObject.Properties['com.docker.compose.volume']) {
+                $volLogical = [string]$labels.'com.docker.compose.volume'
+            }
         } catch {
             $volProject = ''
+            $volLogical = ''
         }
     }
-    if ($volProject -ne $ExpectedProject) {
-        Exit-Error "Refusing to operate on foreign Docker volume '$VolumeName' (project label: '$volProject', expected: '$ExpectedProject')." 1
+    if ($volProject -ne $ExpectedProject -or ((-not [string]::IsNullOrEmpty($volLogical)) -and $volLogical -ne 'state')) {
+        Exit-Error "Refusing to operate on foreign Docker volume '$VolumeName' (project label: '$volProject', volume label: '$volLogical', expected: '$ExpectedProject'/'state')." 1
     }
+    return $true
 }
 
 function Build-ComposeArgs {
@@ -811,6 +819,13 @@ try {
         if ([System.IO.File]::Exists($existingMarker)) {
             $verified = Read-AndVerifyMarker -InstallDir $InstallDir -IsProjectExplicit $ProjectExplicit -RequestedProject $Project
             $Project = $verified.Project
+        } else {
+            foreach ($conflictName in @('compose.yaml', '.env', 'cendele.crt')) {
+                $conflictPath = Join-Path $InstallDir $conflictName
+                if ([System.IO.File]::Exists($conflictPath) -or [System.IO.Directory]::Exists($conflictPath)) {
+                    Exit-Error "Refusing to overwrite existing unmanaged file '$conflictPath' in unmarked directory '$InstallDir'." 1
+                }
+            }
         }
 
         [void][System.IO.Directory]::CreateDirectory($WorkTmp)
@@ -848,8 +863,9 @@ try {
         Assert-SafeValue 'image' $targetImage
 
         $stageEnvPath = Join-Path $WorkTmp 'stage.env'
-        Write-EnvFile -DestPath $stageEnvPath -ImageValue $targetImage -BindValue $BindIp -PortValue $Port -NameValue $HostName
+        Write-EnvFile -DestPath $stageEnvPath -ImageValue $targetImage -BindValue $BindIp -PortValue $Port -NameValue $HostName -ProjectValue $Project
         $envOverrides = @{
+            COMPOSE_PROJECT_NAME = $Project
             CENDELE_IMAGE = $targetImage
             CENDELE_BIND = $BindIp
             CENDELE_PORT = $Port
@@ -865,7 +881,7 @@ try {
         }
 
         $volumeName = "${Project}_state"
-        Assert-VolumeOwnership -DockerExe $dockerExe -VolumeName $volumeName -ExpectedProject $Project
+        [void](Assert-VolumeOwnership -DockerExe $dockerExe -VolumeName $volumeName -ExpectedProject $Project)
 
         $probeArgs = Build-ComposeArgs -ProjectName $Project -EnvPath $stageEnvPath -ComposePath $stagedCompose -TailArgs @(
             'run', '--rm', '-T', '--no-deps', '--entrypoint', '/bin/sh', 'hub', '-c',
@@ -894,7 +910,7 @@ try {
         $destCert = Join-Path $InstallDir 'cendele.crt'
 
         Write-BytesAtomic -DestPath $destCompose -Content ([System.IO.File]::ReadAllBytes($stagedCompose))
-        Write-EnvFile -DestPath $destEnv -ImageValue $targetImage -BindValue $BindIp -PortValue $Port -NameValue $HostName
+        Write-EnvFile -DestPath $destEnv -ImageValue $targetImage -BindValue $BindIp -PortValue $Port -NameValue $HostName -ProjectValue $Project
         Write-MarkerFile -DestPath $destMarker -ProjectValue $Project
 
         $nonInteractive = [Console]::IsInputRedirected -or ($null -ne $PipedInput)
@@ -986,6 +1002,7 @@ try {
         }
 
         $envOverrides = @{
+            COMPOSE_PROJECT_NAME = $Project
             CENDELE_IMAGE = $targetImage
             CENDELE_BIND = $savedBind
             CENDELE_PORT = $savedPort
@@ -1001,7 +1018,7 @@ try {
             Exit-Error "Target Hub image '$targetImage' is not available locally." 1
         }
 
-        Write-EnvFile -DestPath $destEnv -ImageValue $targetImage -BindValue $savedBind -PortValue $savedPort -NameValue $savedName
+        Write-EnvFile -DestPath $destEnv -ImageValue $targetImage -BindValue $savedBind -PortValue $savedPort -NameValue $savedName -ProjectValue $Project
 
         $upArgs = Build-ComposeArgs -ProjectName $Project -EnvPath $destEnv -ComposePath $destCompose -TailArgs @('up', '-d', '--force-recreate', '--remove-orphans', 'hub')
         Invoke-DockerPassthrough -DockerExe $dockerExe -Arguments $upArgs -EnvOverrides $envOverrides -FailureMessage 'Failed to recreate Hub container during upgrade.'
@@ -1064,6 +1081,7 @@ try {
         $savedBind = if ($envMap.ContainsKey('CENDELE_BIND') -and -not [string]::IsNullOrEmpty($envMap['CENDELE_BIND'])) { $envMap['CENDELE_BIND'] } else { '127.0.0.1' }
         $savedPort = if ($envMap.ContainsKey('CENDELE_PORT') -and -not [string]::IsNullOrEmpty($envMap['CENDELE_PORT'])) { $envMap['CENDELE_PORT'] } else { $DefaultPort }
         $envOverrides = @{
+            COMPOSE_PROJECT_NAME = $Project
             CENDELE_IMAGE = $savedImage
             CENDELE_BIND = $savedBind
             CENDELE_PORT = $savedPort
@@ -1077,10 +1095,17 @@ try {
             if ($markerVolume -ne "${Project}_state") {
                 Exit-Error "Recorded volume '$markerVolume' does not match project volume '${Project}_state'." 1
             }
-            Assert-VolumeOwnership -DockerExe $dockerExe -VolumeName $markerVolume -ExpectedProject $Project
+            $volumeExists = Assert-VolumeOwnership -DockerExe $dockerExe -VolumeName $markerVolume -ExpectedProject $Project
 
-            $downArgs = Build-ComposeArgs -ProjectName $Project -EnvPath $destEnv -ComposePath $destCompose -TailArgs @('down', '-v')
-            Invoke-DockerPassthrough -DockerExe $dockerExe -Arguments $downArgs -EnvOverrides $envOverrides -FailureMessage 'Failed to purge Hub container and volume.'
+            $downArgs = Build-ComposeArgs -ProjectName $Project -EnvPath $destEnv -ComposePath $destCompose -TailArgs @('down')
+            Invoke-DockerPassthrough -DockerExe $dockerExe -Arguments $downArgs -EnvOverrides $envOverrides -FailureMessage 'Failed to stop Hub container during purge.'
+
+            if ($volumeExists) {
+                $rmRes = Invoke-DockerCapture -DockerExe $dockerExe -Arguments @('volume', 'rm', $markerVolume)
+                if ($rmRes.ExitCode -ne 0) {
+                    Exit-Error "Failed to remove Hub state volume '$markerVolume': $($rmRes.StderrText.Trim())" 1
+                }
+            }
 
             foreach ($managedName in @('compose.yaml', '.env', 'cendele.crt', $MarkerName)) {
                 $managedPath = Join-Path $InstallDir $managedName

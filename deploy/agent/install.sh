@@ -29,6 +29,7 @@ fi
 
 ensure_dir_safe /var/lib/cendele
 ensure_dir_safe /etc/cendele
+ensure_dir_safe /var/lib/cendele-install
 refuse_symlink /usr/local/bin/cendele
 refuse_symlink /etc/systemd/system/cendele-agent.service
 
@@ -51,14 +52,17 @@ if [ "$(id -u cendele)" = 0 ] || [ "$(id -Gn cendele)" != cendele ] ||
     exit 1
 fi
 
-install -d -m 0700 -o cendele -g cendele /var/lib/cendele
+install -d -m 0700 -o root -g root /var/lib/cendele-install
 if [ "$created_account" -eq 1 ]; then
-    refuse_symlink /var/lib/cendele/.cendele-managed-account
-    install -m 0600 -o root -g root /dev/null /var/lib/cendele/.cendele-managed-account
+    refuse_symlink /var/lib/cendele-install/created-account
+    install -m 0600 -o root -g root /dev/null /var/lib/cendele-install/created-account
 fi
+install -d -m 0700 -o cendele -g cendele /var/lib/cendele
 install -d -m 0755 -o root -g root /etc/cendele
 install -D -m 0755 -o root -g root -- "$1" /usr/local/bin/cendele
 install -D -m 0644 -o root -g root -- "$unit" /etc/systemd/system/cendele-agent.service
+refuse_symlink /var/lib/cendele-install/configured
+install -m 0600 -o root -g root /dev/null /var/lib/cendele-install/configured
 
 for notice in curl-COPYING curl-version nvidia-COPYING; do
     if [ -f "$source_dir/$notice" ]; then
