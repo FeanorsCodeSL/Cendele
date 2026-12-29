@@ -1010,7 +1010,23 @@ def reading(admin: Client, check: Callable[[dict], bool], description: str, afte
     return result
 
 
+def verify_listener_selection() -> None:
+    root = Path(__file__).resolve().parents[2]
+    compiler = docker("build", "-q", "--target", "toolchain", "-f", "deploy/hub/Dockerfile", ".")
+    result = docker(
+        "run", "--rm", "--network", "none",
+        "-v", f"{root / 'src/discovery/native'}:/native:ro",
+        "-v", f"{root / 'tests/native/discovery'}:/cases:ro",
+        compiler, "sh", "-ec",
+        "clang -Wall -Wextra -Werror -I/native /native/listeners.c /cases/listeners.c -o /tmp/listeners && /tmp/listeners",
+    )
+    if not result:
+        raise AssertionError("No listener transitions ran")
+    print(result, flush=True)
+
+
 def main() -> None:
+    verify_listener_selection()
     with installation(native_arch()) as hub:
         hub.init()
         hub.start()

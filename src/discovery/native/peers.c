@@ -28,12 +28,6 @@ static struct connection links[32];
 static size_t peer_count;
 static bool worker;
 static uint64_t next_inventory;
-static bool cached_v4_valid;
-static bool cached_v4_specific[MAX_SERVICES];
-static uint8_t cached_v4_wildcard[MAX_SERVICES];
-static bool cached_v6_valid;
-static bool cached_v6_specific[MAX_SERVICES];
-static uint8_t cached_v6_wildcard[MAX_SERVICES];
 
 void agent_coordination(uint64_t port) {
     if (port > 0 && port <= 65535) coordination = port;
@@ -82,18 +76,9 @@ static bool registered_address(const char *text) {
     return false;
 }
 
-static void interface_addresses(struct binding *bindings, size_t count) {
+static void interface_addresses(const struct binding *bindings, size_t count, bool *local) {
     struct ifaddrs *list;
     address_count = 0;
-    for (size_t i = 0; i < count; ++i) {
-        bindings[i].local = false;
-        bindings[i].duplicate = false;
-        bindings[i].specific = false;
-        bindings[i].wildcard = false;
-        bindings[i].wildcard_known = false;
-        bindings[i].duplicate_of = MAX_SERVICES;
-        bindings[i].handoff_to = MAX_SERVICES;
-    }
     if (getifaddrs(&list) != 0) return;
     for (struct ifaddrs *it = list; it; it = it->ifa_next) {
         if (!it->ifa_addr || !(it->ifa_flags & IFF_UP)) continue;
@@ -105,7 +90,7 @@ static void interface_addresses(struct binding *bindings, size_t count) {
         char ip[INET6_ADDRSTRLEN];
         if (!inet_ntop(family, address, ip, sizeof ip)) continue;
         for (size_t i = 0; i < count; ++i) {
-            if (bindings[i].port != coordination && !strcmp(bindings[i].ip, ip)) bindings[i].local = true;
+            if (bindings[i].port != coordination && !strcmp(bindings[i].ip, ip)) local[i] = true;
         }
         if (it->ifa_flags & IFF_LOOPBACK || address_count == 32 || registered_address(ip)) continue;
         strcpy(addresses[address_count++], ip);
@@ -116,15 +101,10 @@ static void interface_addresses(struct binding *bindings, size_t count) {
 struct inspection {
     int fd;
     uint32_t seq;
-    struct binding *bindings;
+    const struct binding *bindings;
     size_t count;
     uint64_t deadline;
-    bool specific_v4[MAX_SERVICES];
-    bool specific_v6[MAX_SERVICES];
-    uint8_t wildcard_v4[MAX_SERVICES];
-    uint8_t wildcard_v6[MAX_SERVICES];
-    bool specific[MAX_SERVICES];
-    uint8_t wildcard[MAX_SERVICES];
+    struct listener_evidence evidence;
 };
 
 static bool ipv6_dual_stack(const struct nlmsghdr *msg) {
@@ -147,78 +127,6 @@ static bool ipv6_dual_stack(const struct nlmsghdr *msg) {
     return false;
 }
 
-static bool same_wildcard(const struct binding *a, const struct binding *b,
-                          uint8_t flags, bool v4_ok, bool v6_ok) {
-    if (a->port != b->port) return false;
-    bool dual = v4_ok && v6_ok && flags == 4;
-    bool same_v4 = ((v4_ok && (flags & 1) != 0) || (v4_ok && v6_ok && (flags & 4) != 0)) &&
-        a->family == AF_INET && b->family == AF_INET;
-    bool same_v6 = v6_ok && (flags & 6) != 0 &&
-        a->family == AF_INET6 && b->family == AF_INET6;
-    return dual || same_v4 || same_v6;
-}
-
-static void apply_wildcards(const struct inspection *scan, bool v4_ok, bool v6_ok) {
-    for (size_t i = 0; i < scan->count; ++i) {
-        struct binding *a = &scan->bindings[i];
-        uint8_t flags = scan->wildcard[i];
-        if (scan->specific[i]) {
-            a->specific = true;
-            a->wildcard = false;
-            a->wildcard_known = true;
-            continue;
-        }
-        if (a->family == AF_INET6) {
-            a->wildcard_known = v6_ok;
-            a->wildcard = v6_ok && (flags & 6) != 0;
-        } else if (v4_ok && (flags & 1) != 0) {
-            a->wildcard_known = true;
-            a->wildcard = true;
-        } else if (v4_ok && v6_ok) {
-            a->wildcard_known = true;
-            a->wildcard = (flags & 4) != 0;
-        } else {
-            a->wildcard_known = false;
-            a->wildcard = false;
-        }
-        if (!flags || !a->local) continue;
-        for (size_t j = 0; j < i; ++j) {
-            struct binding *prev = &scan->bindings[j];
-            if (!prev->local || scan->specific[j]) continue;
-            if (same_wildcard(a, prev, flags, v4_ok, v6_ok)) {
-                a->duplicate = true;
-                a->duplicate_of = (uint8_t)j;
-                break;
-            }
-        }
-    }
-    for (size_t i = 0; i < scan->count; ++i) {
-        struct binding *a = &scan->bindings[i];
-        uint8_t flags = scan->wildcard[i];
-        if (!flags) continue;
-        if (!a->local && !scan->specific[i]) {
-            for (size_t j = 0; j < scan->count; ++j) {
-                struct binding *rep = &scan->bindings[j];
-                if (!rep->local || rep->duplicate || scan->specific[j]) continue;
-                if (same_wildcard(a, rep, flags, v4_ok, v6_ok)) {
-                    a->duplicate = true;
-                    a->duplicate_of = (uint8_t)j;
-                    break;
-                }
-            }
-        } else if (scan->specific[i]) {
-            for (size_t j = 0; j < scan->count; ++j) {
-                struct binding *rep = &scan->bindings[j];
-                if (!rep->local || rep->duplicate || scan->specific[j]) continue;
-                if (same_wildcard(a, rep, flags, v4_ok, v6_ok)) {
-                    a->handoff_to = (uint8_t)j;
-                    break;
-                }
-            }
-        }
-    }
-}
-
 static bool ip_address(const void *raw, int family, char *out) {
     struct in6_addr v6;
     if (family == AF_INET6) {
@@ -236,15 +144,14 @@ static void observe_socket(struct inspection *scan, const struct nlmsghdr *msg,
     if (family != AF_INET && family != AF_INET6) return;
     unsigned a = ntohs(row->id.idiag_sport), b = ntohs(row->id.idiag_dport);
     if (row->idiag_state == TCP_LISTEN) {
+        struct listener_scan *listeners = family == AF_INET ? &scan->evidence.v4 : &scan->evidence.v6;
         const uint32_t zero[4] = {0};
         size_t bytes = family == AF_INET ? 4 : 16;
         if (!memcmp(row->id.idiag_src, zero, bytes)) {
-            uint8_t bit = family == AF_INET ? 1 : (ipv6_dual_stack(msg) ? 4 : 2);
+            uint8_t bit = family == AF_INET ? WILDCARD_IPV4 :
+                (ipv6_dual_stack(msg) ? WILDCARD_DUAL : WILDCARD_IPV6);
             for (size_t i = 0; i < scan->count; ++i) {
-                if (scan->bindings[i].port == a) {
-                    if (family == AF_INET) scan->wildcard_v4[i] |= bit;
-                    else scan->wildcard_v6[i] |= bit;
-                }
+                if (scan->bindings[i].port == a) listeners->wildcard[i] |= bit;
             }
         } else {
             char ip[INET6_ADDRSTRLEN];
@@ -256,10 +163,9 @@ static void observe_socket(struct inspection *scan, const struct nlmsghdr *msg,
             }
             if (ip_address(row->id.idiag_src, family, ip)) {
                 for (size_t i = 0; i < scan->count; ++i) {
-                    struct binding *entry = &scan->bindings[i];
+                    const struct binding *entry = &scan->bindings[i];
                     if (entry->family == match_family && entry->port == a && !strcmp(entry->ip, ip)) {
-                        if (family == AF_INET) scan->specific_v4[i] = true;
-                        else scan->specific_v6[i] = true;
+                        listeners->specific[i] = true;
                     }
                 }
             }
@@ -391,38 +297,12 @@ static bool check_links(struct inspection *scan, size_t previous, bool refresh) 
         }
         unsigned char bc[MAX_SERVICES * 12];
         size_t bc_len = port_bytecode(bc, ports, nports);
-        bool v4_ok = sockets(scan, AF_INET, 1U << TCP_LISTEN, NULL, bc, bc_len);
-        if (!v4_ok) reopen_netlink(scan);
-        bool v6_ok = sockets(scan, AF_INET6, 1U << TCP_LISTEN, NULL, bc, bc_len);
-        if (!v6_ok) reopen_netlink(scan);
-        if (v4_ok) {
-            memcpy(cached_v4_specific, scan->specific_v4, sizeof cached_v4_specific);
-            memcpy(cached_v4_wildcard, scan->wildcard_v4, sizeof cached_v4_wildcard);
-            cached_v4_valid = true;
-        } else if (cached_v4_valid) {
-            memcpy(scan->specific_v4, cached_v4_specific, sizeof scan->specific_v4);
-            memcpy(scan->wildcard_v4, cached_v4_wildcard, sizeof scan->wildcard_v4);
-        } else {
-            memset(scan->specific_v4, 0, sizeof scan->specific_v4);
-            memset(scan->wildcard_v4, 0, sizeof scan->wildcard_v4);
-        }
-        if (v6_ok) {
-            memcpy(cached_v6_specific, scan->specific_v6, sizeof cached_v6_specific);
-            memcpy(cached_v6_wildcard, scan->wildcard_v6, sizeof cached_v6_wildcard);
-            cached_v6_valid = true;
-        } else if (cached_v6_valid) {
-            memcpy(scan->specific_v6, cached_v6_specific, sizeof scan->specific_v6);
-            memcpy(scan->wildcard_v6, cached_v6_wildcard, sizeof scan->wildcard_v6);
-        } else {
-            memset(scan->specific_v6, 0, sizeof scan->specific_v6);
-            memset(scan->wildcard_v6, 0, sizeof scan->wildcard_v6);
-        }
-        for (size_t i = 0; i < scan->count; ++i) {
-            scan->specific[i] = scan->specific_v4[i] || scan->specific_v6[i];
-            scan->wildcard[i] = scan->wildcard_v4[i] | scan->wildcard_v6[i];
-        }
-        apply_wildcards(scan, v4_ok || cached_v4_valid, v6_ok || cached_v6_valid);
-        if (!v4_ok || !v6_ok) complete = false;
+        scan->evidence.attempted = true;
+        scan->evidence.v4.complete = sockets(scan, AF_INET, 1U << TCP_LISTEN, NULL, bc, bc_len);
+        if (!scan->evidence.v4.complete) reopen_netlink(scan);
+        scan->evidence.v6.complete = sockets(scan, AF_INET6, 1U << TCP_LISTEN, NULL, bc, bc_len);
+        if (!scan->evidence.v6.complete) reopen_netlink(scan);
+        complete = scan->evidence.v4.complete && scan->evidence.v6.complete;
     }
     if (refresh) {
         unsigned char bc[20];
@@ -439,16 +319,17 @@ static bool check_links(struct inspection *scan, size_t previous, bool refresh) 
     return complete;
 }
 
-void inspect_links(struct binding *bindings, size_t count, uint64_t deadline, uint64_t tick) {
+struct listener_evidence inspect_links(const struct binding *bindings, size_t count,
+                                       uint64_t deadline, uint64_t tick) {
     uint64_t until = discovery_now() + 40000000;
     if (until > deadline) until = deadline;
-    interface_addresses(bindings, count);
+    struct inspection scan = {.bindings = bindings, .count = count, .deadline = until};
+    interface_addresses(bindings, count, scan.evidence.local);
     bool refresh = tick >= next_inventory;
-    if (!refresh && !peer_count && count <= 1) return;
+    if (!refresh && !peer_count && count <= 1) return scan.evidence;
     size_t previous = peer_count;
     peer_count = 0;
-    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
-    struct inspection scan = {.fd = fd, .bindings = bindings, .count = count, .deadline = until};
+    scan.fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
     bool complete = scan.fd >= 0 && check_links(&scan, previous, refresh);
     if (scan.fd >= 0) close(scan.fd);
     if (!complete) {
@@ -458,6 +339,7 @@ void inspect_links(struct binding *bindings, size_t count, uint64_t deadline, ui
         next_inventory = tick + (peer_count ? 15 : 4);
     }
     worker = peer_count && worker_present(until, tick);
+    return scan.evidence;
 }
 
 uint64_t agent_peer_data(char *out, size_t capacity) {

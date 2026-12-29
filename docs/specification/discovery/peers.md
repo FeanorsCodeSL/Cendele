@@ -8,10 +8,10 @@ Read this for how the Spark agent enumerates active local interface addresses, i
 Socket and worker diagnostics run inside `inspect_links(bindings, count, deadline, tick)` (`src/discovery/native/peers.c`, declared in `src/discovery/native/discovery.h`), called at the start of the background `read_metrics` thread (`src/discovery/native/discovery.c`) before `/metrics` scraping.
 
 1. `inspect_links()` sets its deadline to `until = min(discovery_now() + 40 ms, deadline)`, where `deadline` is capped at `240 ms` by `agent_discover()` ([Local models and metrics](models.md)).
-2. `interface_addresses(bindings, count)` resets `address_count = 0` and clears `local` and `duplicate` on every `struct binding`, then walks `getifaddrs()` over interfaces with `IFF_UP` and `AF_INET` or `AF_INET6` addresses. For each canonical IP address, it marks `bindings[i].local = true` whenever `bindings[i].port != coordination` (default `29501`, set via `agent_coordination()` for ports `1..=65535`) and `bindings[i].ip` matches; loopback addresses can satisfy `local` for HTTP bindings. Unique non-loopback (`!(ifa_flags & IFF_LOOPBACK)`) addresses are appended to `addresses[]` up to `32` entries.
+2. `interface_addresses(bindings, count, scan.evidence.local)` resets `address_count = 0` and starts with an empty `listener_evidence.local` array, then walks `getifaddrs()` over interfaces with `IFF_UP` and `AF_INET` or `AF_INET6` addresses. For each canonical IP address, it marks `local[i] = true` whenever `bindings[i].port != coordination` (default `29501`, set via `agent_coordination()` for ports `1..=65535`) and `bindings[i].ip` matches; loopback addresses can satisfy `local` for HTTP bindings. Unique non-loopback (`!(ifa_flags & IFF_LOOPBACK)`) addresses are appended to `addresses[]` up to `32` entries.
 3. `inspect_links()` computes `refresh = tick >= next_inventory` (`next_inventory` starts at `0`, so the first tick performs a full dump). When `!refresh && peer_count == 0 && count <= 1`, `inspect_links()` returns immediately without opening a netlink socket.
 4. Otherwise `inspect_links()` records `previous = peer_count`, resets `peer_count = 0`, opens a `NETLINK_SOCK_DIAG` raw socket (`SOCK_CLOEXEC`), and invokes `check_links()`:
-   - When `count > 1`, requests separate `AF_INET` and `AF_INET6` dumps for `1U << TCP_LISTEN`. `INET_DIAG_REQ_BYTECODE` filters to the configured ports before the row limit applies. A failed dump reopens the netlink socket. [Listener selection](#listener-selection) merges the two results.
+   - When `count > 1`, requests separate `AF_INET` and `AF_INET6` dumps for `1U << TCP_LISTEN`. `INET_DIAG_REQ_BYTECODE` filters to the configured ports before the row limit applies. A failed dump reopens the netlink socket. The scan records completion separately for each family and returns both results for [listener selection](#listener-selection).
    - When `refresh` is true, sends separate `AF_INET` and `AF_INET6` `SOCK_DIAG_BY_FAMILY` dumps for `1U << TCP_ESTABLISHED` filtered via `INET_DIAG_REQ_BYTECODE` (`INET_DIAG_BC_S_EQ` or `INET_DIAG_BC_D_EQ`) to `coordination`, reopening the socket if `AF_INET` fails.
    - When `!refresh`, sends one targeted `SOCK_DIAG_BY_FAMILY` lookup (`NLM_F_REQUEST`, `1U << TCP_ESTABLISHED`) for each prior `links[i]` entry using its cached `family` and exact `struct inet_diag_sockid` (socket tuple, `idiag_if`, and 64-bit `idiag_cookie`).
 5. `sockets()` polls and reads non-blocking `recv(..., MSG_TRUNC)` replies into a `32,768`-byte buffer until `until`. Any timeout, poll/receive error, truncated frame (`bytes > 32768`), mismatched `nlmsg_seq`, `NLM_F_DUMP_INTR`, non-zero `NLMSG_DONE` status, malformed or trailing bytes, row count exceeding `8,192`, or targeted lookup mismatch returns `false`.
@@ -27,19 +27,26 @@ Socket and worker diagnostics run inside `inspect_links(bindings, count, deadlin
 
 ## Listener selection
 
-`interface_addresses()` marks a binding local when its IP belongs to an active interface and its port differs from the coordination port. For each address family, `check_links()` replaces the cache only after a complete listener scan. A failed scan discards partial rows and uses the last complete result for that family, if available. This fallback applies only to listeners. A failed scan still withdraws coordination peers and schedules a full retry on the next tick.
+`inspect_links()` returns `struct listener_evidence` for the configured bindings in registration order. Each `local[i]` records an active interface address on a port other than the coordination port. For each binding on a matching port, `observe_socket()` records wildcard flags from the listener dump. IPv4 `0.0.0.0` sets `WILDCARD_IPV4`. IPv6 `[::]` sets `WILDCARD_DUAL` when `INET_DIAG_SKV6ONLY` is present and zero, or `WILDCARD_IPV6` otherwise. IPv4-mapped specific addresses in the IPv6 dump match IPv4 bindings.
 
-`observe_socket()` records wildcard flags per port. IPv4 `0.0.0.0` sets bit `1`. IPv6 `[::]` sets `4` when `INET_DIAG_SKV6ONLY` is present and zero, or `2` otherwise. IPv4-mapped specific addresses match IPv4 bindings.
+`select_listeners()` in `src/discovery/native/listeners.c` consumes this evidence, the immutable bindings, the tick and the prior `listener_state`. It updates the bounded state in place and returns a `listener_plan` before any HTTP request.
 
-`apply_wildcards()` treats a family as known when a current or cached complete result exists. `same_wildcard()` compares bindings on the same port under these rules.
+- When no listener dump starts (one binding or the initial netlink socket fails to open), each local binding is eligible with unknown listener kind. The cache stays intact.
+- When a dump starts, only complete per-family results update the cache. An incomplete family contributes its last complete result if one exists. Partial rows are discarded. Any failed inspection still withdraws coordination peers and schedules a full retry on the next tick.
+- A specific listener stays independent. For each wildcard scope on a port, the first local binding without a specific listener represents that scope. Unknown bindings remain independent.
 
 | Bindings | Evidence needed to share one listener |
 |---|---|
-| IPv4 and IPv6 | Both families known and the dual-stack wildcard alone (`flags == 4`). Separate IPv4 and IPv6 wildcards stay independent. |
+| IPv4 and IPv6 | Both families known and the dual-stack wildcard alone. Separate IPv4 and IPv6 wildcards stay independent. |
 | IPv4 only | Known IPv4 wildcard, or both families known with a dual-stack wildcard. |
 | IPv6 only | Known IPv6 wildcard of either kind. |
 
-An address-specific binding stays independent and can hand off its former wildcard state through `handoff_to`. Other aliases point `duplicate_of` at the earliest local representative, including when a formerly local binding loses its address. If the evidence cannot establish wildcard status, `wildcard_known` stays false. See [collection flow](models.md#collection-flow-backoff-and-payload-cap) for cache transfer and generation changes.
+The order of cache changes matters when a specific listener moves between two bindings in one tick.
+
+1. Wake newly local bindings. Clear a selected wildcard binding's former specific history before accepting a handoff.
+2. When a local specific listener displaces a wildcard, hand the wildcard history to its eligible fallback before clearing the displaced binding.
+3. Retire wildcard aliases, including departed addresses. A departed binding with a known specific service keeps its independent history. An observed wildcard or unknown alias wakes the representative and transfers history only if the representative has no observed service. An observed specific alias wakes an unseen representative once without transferring history. An unobserved alias leaves the representative's backoff intact.
+4. Clearing an observed cache marks that endpoint for [generation rotation](models.md#model-naming-and-generation-rotation). Only selected bindings whose retry tick has arrived receive a metrics request. [Collection](models.md#collection-flow-backoff-and-payload-cap) applies response-dependent updates.
 
 ## Limits
 
