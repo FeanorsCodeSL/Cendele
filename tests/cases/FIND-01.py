@@ -213,14 +213,27 @@ threading.Event().wait()
 """
 
 
+def create_internal_subnet_network(prefix: str) -> tuple[str, str]:
+    last_error: RuntimeError | None = None
+    for _ in range(16):
+        third = secrets.randbelow(200) + 20
+        subnet = f"10.244.{third}.0/24"
+        name = f"{prefix}-{secrets.token_hex(6)}"
+        try:
+            network = docker("network", "create", "--internal", "--subnet", subnet, name)
+            return network, subnet
+        except RuntimeError as err:
+            last_error = err
+    raise AssertionError(f"Unable to allocate internal Docker subnet network: {last_error}")
+
+
 def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
     eth0_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
                      hub.network).strip()
-    network = docker("network", "create", "--internal", "cendele-dedup-" + secrets.token_hex(6))
+    network, subnet = create_internal_subnet_network("cendele-dedup")
     connected = False
     fixture = ""
     try:
-        subnet = docker("network", "inspect", "-f", "{{(index .IPAM.Config 0).Subnet}}", network).strip()
         extra_ip = str(ipaddress.ip_network(subnet)[50])
         fixture = docker("run", "-d", "--network", "container:" + hub.network, "--entrypoint", "python3",
                          IMAGE, "-u", "-c", REUSEPORT_AND_SWITCH_FIXTURE, eth0_ip)
@@ -558,11 +571,10 @@ threading.Event().wait()
 def verify_failover_fault_isolation(hub: Hub, admin: Client) -> None:
     eth0_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
                      hub.network).strip()
-    network = docker("network", "create", "--internal", "cendele-fault-" + secrets.token_hex(6))
+    network, subnet = create_internal_subnet_network("cendele-fault")
     connected = False
     fixture = ""
     try:
-        subnet = docker("network", "inspect", "-f", "{{(index .IPAM.Config 0).Subnet}}", network).strip()
         extra_ip = str(ipaddress.ip_network(subnet)[51])
         fixture = docker("run", "-d", "--network", "container:" + hub.network, "--entrypoint", "python3",
                          IMAGE, "-u", "-c", FAULT_ISOLATION_FIXTURE, eth0_ip)
