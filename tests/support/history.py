@@ -2,7 +2,7 @@ import json
 import socket
 import time
 import unittest
-from http.client import HTTPSConnection
+from http.client import HTTPSConnection, RemoteDisconnected
 from urllib.parse import urlencode
 
 from agents import REPORTS, SNAPSHOT, Credential, issue_code, pair, report, require_private
@@ -13,12 +13,21 @@ from web import Client, Reply
 
 class Channel:
     def __init__(self, client: Client):
-        hub = client.hub
-        self.connection = HTTPSConnection(hub.name, hub.port, context=hub.trust, timeout=5)
-        self.connection.sock = hub.connect()
-        self.headers = {"Host": f"{hub.name}:{hub.port}"}
+        self.client = client
+        self.headers = {"Host": f"{client.hub.name}:{client.hub.port}"}
         if client.cookies:
             self.headers["Cookie"] = client.cookies.output(attrs=[], header="", sep="; ").strip()
+        self.connection = self._open()
+
+    def _open(self) -> HTTPSConnection:
+        hub = self.client.hub
+        connection = HTTPSConnection(hub.name, hub.port, context=hub.trust, timeout=5)
+        connection.sock = hub.connect()
+        return connection
+
+    def _reconnect(self) -> None:
+        self.connection.close()
+        self.connection = self._open()
 
     def close(self) -> None:
         self.connection.close()
@@ -31,8 +40,16 @@ class Channel:
 
     def snapshot(self, ms: int, cursor: str = "") -> dict:
         parameters = {"history_ms": ms, "cursor": cursor}
-        self.connection.request("GET", SNAPSHOT + "?" + urlencode(parameters), headers=self.headers)
-        return json.loads(self.receive(200).text)
+        path = SNAPSHOT + "?" + urlencode(parameters)
+        for attempt in range(2):
+            try:
+                self.connection.request("GET", path, headers=self.headers)
+                return json.loads(self.receive(200).text)
+            except (RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                if attempt == 1:
+                    raise
+                self._reconnect()
+        raise AssertionError("Unreachable")
 
     def stall(self) -> None:
         self.connection.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
@@ -41,8 +58,17 @@ class Channel:
     def send(self, ms: int, credential: Credential, observation: dict, expected: int = 204) -> None:
         headers = {**self.headers, "Content-Type": "application/json",
                    "Authorization": "Bearer " + credential.token}
-        self.connection.request("POST", f"{REPORTS}?history_ms={ms}", json.dumps(observation).encode(), headers)
-        self.receive(expected)
+        body = json.dumps(observation).encode()
+        path = f"{REPORTS}?history_ms={ms}"
+        for attempt in range(2):
+            try:
+                self.connection.request("POST", path, body, headers)
+                self.receive(expected)
+                return
+            except (RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+                if attempt == 1:
+                    raise
+                self._reconnect()
 
 
 def row(snapshot: dict, name: str) -> dict:
