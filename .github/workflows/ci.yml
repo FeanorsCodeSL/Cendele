@@ -40,7 +40,7 @@ jobs:
       - name: Check Python and workflow YAML syntax
         run: |
           set -eu
-          python3 -m py_compile scripts/build.py scripts/check.py scripts/harness.py scripts/live.py scripts/package.py
+          python3 -m py_compile scripts/build.py scripts/check.py scripts/check_release.py scripts/harness.py scripts/live.py scripts/package.py
           python3 -c "import glob, pathlib, yaml; [yaml.safe_load(pathlib.Path(p).read_text(encoding='utf-8')) for p in sorted(glob.glob('.github/workflows/*.yml'))]"
 
   windows-scripts:
