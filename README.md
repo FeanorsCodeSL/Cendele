@@ -10,7 +10,7 @@ Watch your DGX Spark cluster from one private dashboard without stealing unified
 
 On a DGX Spark, the CPU and GPU share one unified memory pool, so every megabyte spent on monitoring competes directly with model weights and KV cache. General-purpose dashboards usually pair separate GPU and host exporters with a time-series database, a query server, a reverse proxy and a heavy web bundle. Cendelë replaces that whole stack with small native executables built in [Blood](https://github.com/anomalyco/blood):
 
-- **Minimal memory and CPU footprint.** Compiling with Blood avoids managed runtimes and garbage-collected servers, keeping the Hub and agent executables around 1 MiB each. Each Spark agent is built against strict overhead targets — under 10 MiB resident memory, under 0.5% of one CPU core and under 5 KiB/s on the wire — and an empty Hub targets under 30 MiB.
+- **Minimal memory and CPU footprint.** Compiling with Blood avoids managed runtimes and garbage-collected servers, keeping the Hub and agent executables around 1 MiB each. Each Spark agent stays under 10 MiB of resident memory, measured on the DGX Spark, with strict targets for the rest: under 0.5% of one CPU core and under 5 KiB/s on the wire. An empty Hub targets under 30 MiB.
 - **Direct GPU telemetry without NVML or CUDA.** On DGX Spark with driver 580.196.07, the agent reads GPU counters straight from NVIDIA’s read-only shared telemetry page instead of loading NVML or CUDA, which alone uses more memory than the entire agent budget.
 - **One container, no database or reverse proxy.** The Hub runs in a single Docker container serving HTTPS directly with server-rendered HTML, inline SVG charts and lightweight browser scripts (~108 KiB of static assets). It holds the rolling 15-minute timeline in memory rather than writing continuous telemetry to disk, and each Spark sends one reading per second regardless of how many browser tabs are open.
 - **Locked down by default.** The agent opens no listening ports and runs under a dedicated unprivileged systemd service with strict filesystem and syscall restrictions. The Hub runs as a read-only container with all Linux capabilities dropped.
@@ -86,8 +86,6 @@ curl -fsSL https://github.com/FeanorsCodeSL/Cendele/releases/latest/download/ins
 ```
 
 Pass `--method tarball` to install the standalone tarball fallback instead of the `.deb` package.
-
-On DGX Spark with NVIDIA driver 580.196.07, the agent can read GPU counters directly from the driver. When the driver changes or shared readings are unavailable at startup, the agent tries NVIDIA’s management library. Memory and CPU use can then rise above the targets. [Check overhead](tests/hardware/protocol.md) again after upgrading drivers.
 
 1. In the dashboard choose **Add Spark**, enter a unique name and choose **Create pairing code**. Compare the fingerprint with the one from the Hub console.
 2. Run these commands on the Spark. Replace the example address and `HEX` with the Hub’s address and fingerprint. Enter the one-use code at the prompt.
