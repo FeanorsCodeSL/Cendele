@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are published for the latest release in the current minor series (`0.1.x`). Because the native DGX Spark agent statically links a minimal HTTP-only build of `libcurl`, upgrade to the latest release to receive `libcurl` and dependency security updates.
+Security fixes are published for the latest release in the current minor series. Because the native DGX Spark agent statically links a minimal HTTP-only build of `libcurl`, upgrade to the latest release to receive `libcurl` and dependency security updates.
 
 ## Reporting a vulnerability
 
