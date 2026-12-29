@@ -5,7 +5,7 @@ Read this for how the Hub derives per-engine and per-service generation rates, w
 
 ## Derive service readings
 
-`src/inference/feature.json` binds `record_inference(id, sample, mut fields)` to the `derive_history` hook. `record_history` invokes `record_inference` before appending `sample` to `history_source(id)` and before stripping `engine.buckets` from the plotted observation.
+`src/inference/feature.json` binds `record_inference(id, sample, mut fields)` to the [derivation hook](../registration/contracts.md#hub-extension-hooks). History has assigned the display slot when this hook runs. Inference reads `history_source(id)` in arrival order before History appends `sample` or strips `engine.buckets` from the plotted observation. Slot order has no role in counter continuity.
 
 1. When `sample.services` is empty, `record_inference` appends `"inference":[]` to the point JSON. Otherwise it calls `inference_services(id, sample, history_source(id))` and encodes the returned `Vec<InferenceService>`.
 2. `inference_services` deduplicates `sample.services` by `"${service.endpoint}|${service.generation}"` in first-seen order and collects each unique `engine.scope` across rows sharing that `(endpoint, generation)`.

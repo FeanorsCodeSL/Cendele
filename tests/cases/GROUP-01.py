@@ -810,6 +810,22 @@ class FourNodeMembershipCase(HistoryCase):
 class PendingChoices(FourNodeMembershipCase):
     subnet_offset = 50
 
+    def test_promotion_during_admission_retries_a_locked_revocation_before_restart(self) -> None:
+        self.send_at(1000, *PARTIAL)
+        confirmed = self.decide(1000)
+        self.assertEqual(confirmed["status"], "confirmed")
+        self.send_at(1800, *PARTIAL, model="Birch", order=(HEAD,))
+        self.sender.send(self.start + 1900, self.nodes[OTHER], {"version": 1, "tick": "bad"}, expected=400)
+        self.assertEqual(self.head_row(1900), confirmed)
+        with hold_database_lock(self.hub, "IMMEDIATE"):
+            self.send_at(2000, *PARTIAL, order=(OTHER,))
+        promoted = self.head_row(2000)
+        self.assertEqual((promoted["model"], promoted["status"]), ("Birch", "unresolved"))
+        self.hub.restart()
+        self.connect()
+        self.send_at(1000, *PARTIAL)
+        self.assertEqual(self.head_row(1000)["status"], "unresolved")
+
     def test_future_pending_model_change_keeps_live_choice_until_its_slot_and_survives_restart(self) -> None:
         for verb, expected_status in (("confirm", "confirmed"), ("dismiss", "dismissed")):
             with self.subTest(verb=verb):
@@ -853,12 +869,14 @@ class PendingChoices(FourNodeMembershipCase):
                           by_head[self.nodes[HEAD].id]["reviewable"]), ("unresolved", "competing", True))
         self.assertEqual((by_head[self.nodes[SOUTH].id]["status"], by_head[self.nodes[SOUTH].id]["basis"],
                           by_head[self.nodes[SOUTH].id]["reviewable"]), ("unresolved", "competing", True))
-        north_delta, = [a for a in delta["agents"] if a["id"] == self.nodes[NORTH].id]
-        slot2, = [p for p in north_delta["points"] if p["slot"] == delta["now"]]
-        head_point_row, = [row for row in slot2["membership"] if row["head"] == self.nodes[HEAD].id]
-        self.assertEqual((head_point_row["status"], head_point_row["basis"], head_point_row["reviewable"]),
-                         ("unresolved", "competing", True))
-        self.assertFalse(any(p["slot"] == slot1 for p in north_delta["points"]))
+        for name in (NORTH, SOUTH):
+            agent, = [a for a in delta["agents"] if a["id"] == self.nodes[name].id]
+            promoted, = agent["points"]
+            self.assertEqual((promoted["slot"], promoted["receipt_ms"]), (slot1 + 1, self.start + 1800))
+            expected = (HEAD, SOUTH) if name == NORTH else (SOUTH,)
+            self.assertCountEqual(promoted["membership"], [by_head[self.nodes[head].id] for head in expected])
+        unchanged, = [a for a in delta["agents"] if a["id"] == self.nodes[HEAD].id]
+        self.assertEqual(unchanged["points"], [])
         self.send_at(3000, one_sided, heads=(HEAD,))
         self.assertEqual(self.head_row(3000)["status"], "unresolved")
 

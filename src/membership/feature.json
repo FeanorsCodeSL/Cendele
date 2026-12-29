@@ -18,9 +18,8 @@
         },
         "hooks": {
             "start_features": "if !start_membership() { return false }",
-            "tick_features": "expire_membership(history_now_ms())",
-            "history_advanced": "sync_membership(now_ms)",
-            "derive_history": "admit_membership(id, sample, receipt_ms, mut fields)",
+            "history_advanced": "let _ = sync_membership(now_ms)",
+            "derive_history": "admit_membership(id, sample, receipt_ms, slot, mut fields)",
             "project_history": "project_membership(roster, now_ms, mut fields)",
             "history_eligible": "eligible_membership(now_ms, mut ids)",
             "overview_panels": "panels.push(membership_panel())",
