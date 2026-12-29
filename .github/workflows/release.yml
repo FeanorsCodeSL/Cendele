@@ -190,48 +190,10 @@ jobs:
           fi
           printf 'digest=%s\n' "${digest}" >> "${GITHUB_OUTPUT}"
       - name: Smoke test published multi-architecture Hub digest
+        id: smoke-hub
         env:
           HUB_DIGEST: ${{ steps.hub-digest.outputs.digest }}
-        run: |
-          python3 -c '
-          import json, os, subprocess, sys
-
-          hub_digest = os.environ["HUB_DIGEST"]
-          if not hub_digest:
-              sys.stderr.write("Missing HUB_DIGEST\n")
-              sys.exit(1)
-
-          raw = subprocess.check_output(
-              ["docker", "buildx", "imagetools", "inspect", "--raw", f"ghcr.io/feanorscodesl/cendele-hub@{hub_digest}"],
-              text=True,
-          )
-          index = json.loads(raw)
-          by_arch = {}
-          for manifest in index.get("manifests") or []:
-              ann = manifest.get("annotations") or {}
-              if ann.get("vnd.docker.reference.type") == "attestation-manifest":
-                  continue
-              plat = manifest.get("platform") or {}
-              if plat.get("os") == "linux" and plat.get("architecture") in ("amd64", "arm64"):
-                  by_arch[plat["architecture"]] = manifest["digest"]
-
-          for arch in ("amd64", "arm64"):
-              child_digest = by_arch.get(arch)
-              if not child_digest:
-                  sys.stderr.write(f"Published Hub index {hub_digest} is missing linux/{arch} manifest.\n")
-                  sys.exit(1)
-              ref = f"ghcr.io/feanorscodesl/cendele-hub@{child_digest}"
-              res = subprocess.run(
-                  ["docker", "run", "--rm", "--pull", "always", "--platform", f"linux/{arch}", ref, "hub"],
-                  capture_output=True,
-                  text=True,
-              )
-              combined = (res.stdout + "\n" + res.stderr).strip()
-              if res.returncode != 2 or "Usage: cendele hub" not in combined:
-                  sys.stderr.write(f"Hub smoke test failed for linux/{arch} ({ref}), rc={res.returncode}:\n{combined}\n")
-                  sys.exit(1)
-              print(f"Verified linux/{arch} Hub manifest {child_digest}")
-          '
+        run: python3 scripts/check_release.py
       - name: Export release binaries
         run: |
           set -eu
@@ -249,6 +211,7 @@ jobs:
             --output type=local,dest=.dist/export/measure-arm64 \
             -f deploy/hub/Dockerfile .
       - name: Assemble and verify deterministic release bundle
+        id: verify-bundle
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: |
@@ -268,6 +231,7 @@ jobs:
           diff -ru .dist/release .dist/release-check
           (cd .dist/release && sha256sum -c SHA256SUMS)
       - name: Verify ARM64 agent .deb in ubuntu:24.04
+        id: verify-agent
         env:
           DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
         run: |
@@ -309,6 +273,7 @@ jobs:
               dpkg -P cendele-agent
             '
       - name: Verify cendele-measure archives on amd64 and arm64
+        id: verify-measure
         env:
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
@@ -337,6 +302,7 @@ jobs:
               '
           done
       - name: Attest Hub image digest
+        id: attest-hub
         if: github.event.repository.private == false
         uses: actions/attest-build-provenance@v2
         with:
@@ -344,11 +310,13 @@ jobs:
           subject-digest: ${{ steps.hub-digest.outputs.digest }}
           push-to-registry: true
       - name: Attest release artifacts
+        id: attest-files
         if: github.event.repository.private == false
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: ".dist/release/*"
       - name: Publish GitHub Release
+        id: publish-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
@@ -401,6 +369,7 @@ jobs:
           print(f"Resuming after already-published matching GitHub Release {tag}")
           '
       - name: Promote mutable Hub image aliases
+        id: promote-aliases
         env:
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
           HUB_DIGEST: ${{ steps.hub-digest.outputs.digest }}

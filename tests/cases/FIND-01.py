@@ -65,12 +65,29 @@ def make_handler(model_name):
 eth0_ip = sys.argv[1]
 servers = [
     DualStackServer(("::", 8100), make_handler("DualStackV4")),
-    DualStackServer(("::", 8102), make_handler("DualStackV6")),
+    DualStackServer(("::", 8114), make_handler("DualStackV6")),
     V6OnlyServer(("::", 8101), make_handler("IPv6Only")),
     ThreadingHTTPServer(("0.0.0.0", 8101), make_handler("IPv4Wildcard")),
 ]
 for server in servers:
     threading.Thread(target=server.serve_forever, daemon=True).start()
+print("ready", flush=True)
+threading.Event().wait()
+"""
+
+
+IPV6_LISTENER_OVERFLOW = """
+import socket
+import threading
+
+listeners = []
+for _ in range(8193):
+    sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    sock.bind(("::1", 8000))
+    sock.listen(1)
+    listeners.append(sock)
 print("ready", flush=True)
 threading.Event().wait()
 """
@@ -84,11 +101,12 @@ def verify_dual_stack_dedup(hub: Hub, admin: Client) -> None:
     try:
         wait_until(lambda: "ready" in docker("logs", fixture), "Waiting for dual-stack fixture")
         config = {
+            "coordination_port": 8102,
             "bindings": [
                 {"ip": "127.0.0.1", "port": 8100},
                 {"ip": eth0_ip, "port": 8100},
-                {"ip": "::1", "port": 8102},
-                {"ip": "127.0.0.1", "port": 8102},
+                {"ip": "::1", "port": 8114},
+                {"ip": "127.0.0.1", "port": 8114},
                 {"ip": "::1", "port": 8101},
                 {"ip": "127.0.0.1", "port": 8101},
                 {"ip": eth0_ip, "port": 8101},
@@ -102,27 +120,42 @@ def verify_dual_stack_dedup(hub: Hub, admin: Client) -> None:
             agent.pair(issue_code(admin, "Dual stack host"), hub.issuer_digest())
             agent.start()
 
-            def ready() -> bool:
-                agent_row = next((row for row in snapshot(admin)["agents"] if row["name"] == "Dual stack host"), None)
-                latest = agent_row["latest"] if agent_row else None
-                return bool(latest and latest["tick"] >= 2 and latest["services"])
-
-            wait_until(ready, "Observing dual-stack and IPv6-only listeners", timeout=22)
-            agent_row = next(row for row in snapshot(admin)["agents"] if row["name"] == "Dual stack host")
-            services = [(s["endpoint"], s["names"]) for s in agent_row["latest"]["services"]]
             expected = [
                 ("127.0.0.1:8100", ["DualStackV4"]),
-                ("[::1]:8102", ["DualStackV6"]),
+                ("[::1]:8114", ["DualStackV6"]),
                 ("[::1]:8101", ["IPv6Only"]),
                 ("127.0.0.1:8101", ["IPv4Wildcard"]),
             ]
-            if services != expected:
-                raise AssertionError(f"Unexpected dual-stack deduplication: got {services}, expected {expected}")
+
+            def observed(peers: list[dict], after: int) -> bool:
+                row = next(r for r in snapshot(admin)["agents"] if r["name"] == "Dual stack host")
+                latest = row["latest"]
+                if not latest or latest["tick"] <= after or latest["peers"] != peers:
+                    return False
+                services = [(s["endpoint"], s["names"]) for s in latest["services"]]
+                if services != expected or not all(s["available"] for s in latest["services"]):
+                    raise AssertionError(f"Unexpected dual-stack deduplication: got {services}, expected {expected}")
+                return True
+
+            with worker_connection(hub, agent) as connection:
+                wait_until(lambda: observed([connection.peer], 1), "Warming listener cache with a live peer")
+                overflow = docker("run", "-d", "--ulimit", "nofile=16384:16384", "--network",
+                                  "container:" + hub.network, "--entrypoint", "python3",
+                                  IMAGE, "-u", "-c", IPV6_LISTENER_OVERFLOW)
+                try:
+                    wait_until(lambda: docker("logs", overflow).strip() == "ready", "Opening 8193 matching IPv6 listeners")
+                    row = next(r for r in snapshot(admin)["agents"] if r["name"] == "Dual stack host")
+                    start = row["latest"]["tick"]
+                    wait_until(lambda: observed([], start + 1), "Withdrawing peers during a failed listener scan")
+                finally:
+                    docker("rm", "-fv", overflow)
+                wait_until(lambda: observed([connection.peer], start + 2), "Restoring the same peer after overflow")
+
             requests = [json.loads(line) for line in docker("logs", fixture).splitlines() if line != "ready"]
             for req in requests:
                 if req["port"] == 8100 and req["dest"] == eth0_ip:
                     raise AssertionError(f"Duplicate scrape reached dual-stack IPv4 binding: {req}")
-                if req["port"] == 8102 and req["dest"] == "127.0.0.1":
+                if req["port"] == 8114 and req["dest"] == "127.0.0.1":
                     raise AssertionError(f"Duplicate scrape reached dual-stack IPv4 binding behind IPv6: {req}")
                 if req["port"] == 8101 and req["dest"] == eth0_ip:
                     raise AssertionError(f"Duplicate scrape reached IPv4 wildcard behind IPv6-only listener: {req}")
@@ -370,7 +403,7 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
         docker("network", "rm", network)
 
 
-IPV6_OVERFLOW_FIXTURE = """
+UNRELATED_LISTENERS_FIXTURE = """
 import json
 import resource
 import socket
@@ -401,11 +434,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/metrics":
             body = (
                 "process_start_time_seconds 1.8e+09\\n"
-                'vllm:generation_tokens_total{model_name="IPv4Overflow",engine="0"} 42\\n'
+                'vllm:generation_tokens_total{model_name="IPv4Wildcard",engine="0"} 42\\n'
                 'vllm:num_requests_waiting{engine="0"} 0\\n'
             )
         else:
-            body = json.dumps({"data": [{"id": "IPv4Overflow"}]})
+            body = json.dumps({"data": [{"id": "IPv4Wildcard"}]})
         payload = body.encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(payload)))
@@ -419,13 +452,13 @@ threading.Event().wait()
 """
 
 
-def verify_ipv4_dedup_on_ipv6_dump_overflow(hub: Hub, admin: Client) -> None:
+def verify_ipv4_dedup_with_unrelated_ipv6_listeners(hub: Hub, admin: Client) -> None:
     eth0_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
                      hub.network).strip()
     fixture = docker("run", "-d", "--network", "container:" + hub.network, "--entrypoint", "python3",
-                     IMAGE, "-u", "-c", IPV6_OVERFLOW_FIXTURE)
+                     IMAGE, "-u", "-c", UNRELATED_LISTENERS_FIXTURE)
     try:
-        wait_until(lambda: "ready" in docker("logs", fixture), "Waiting for IPv6 overflow fixture")
+        wait_until(lambda: "ready" in docker("logs", fixture), "Waiting for unrelated IPv6 listeners")
         config = {
             "bindings": [
                 {"ip": "127.0.0.1", "port": 8105},
@@ -437,24 +470,24 @@ def verify_ipv4_dedup_on_ipv6_dump_overflow(hub: Hub, admin: Client) -> None:
             path = Path(directory).resolve() / "agent.json"
             path.write_text(json.dumps(config), encoding="utf-8")
             agent.options.extend(["-v", f"{path}:/etc/cendele/agent.json:ro"])
-            agent.pair(issue_code(admin, "Overflow host"), hub.issuer_digest())
+            agent.pair(issue_code(admin, "Listener load host"), hub.issuer_digest())
             agent.start()
 
             def ready() -> bool:
-                agent_row = next((row for row in snapshot(admin)["agents"] if row["name"] == "Overflow host"), None)
+                agent_row = next((row for row in snapshot(admin)["agents"] if row["name"] == "Listener load host"), None)
                 latest = agent_row["latest"] if agent_row else None
                 return bool(latest and latest["tick"] >= 2 and latest["services"])
 
-            wait_until(ready, "Observing IPv4 wildcard under IPv6 dump overflow", timeout=22)
-            agent_row = next(row for row in snapshot(admin)["agents"] if row["name"] == "Overflow host")
+            wait_until(ready, "Observing IPv4 wildcard with unrelated IPv6 listeners", timeout=22)
+            agent_row = next(row for row in snapshot(admin)["agents"] if row["name"] == "Listener load host")
             services = [(s["endpoint"], s["names"]) for s in agent_row["latest"]["services"]]
-            expected = [("127.0.0.1:8105", ["IPv4Overflow"])]
+            expected = [("127.0.0.1:8105", ["IPv4Wildcard"])]
             if services != expected:
-                raise AssertionError(f"IPv6 dump overflow broke IPv4 wildcard deduplication: got {services}, expected {expected}")
+                raise AssertionError(f"Unrelated IPv6 listeners broke IPv4 wildcard deduplication: got {services}, expected {expected}")
             requests = [json.loads(line) for line in docker("logs", fixture).splitlines() if line != "ready"]
             for req in requests:
                 if req["dest"] == eth0_ip:
-                    raise AssertionError(f"Duplicate scrape reached IPv4 wildcard alias during IPv6 overflow: {req}")
+                    raise AssertionError(f"Duplicate scrape reached IPv4 wildcard alias under IPv6 listener load: {req}")
     finally:
         docker("rm", "-fv", fixture)
 
@@ -501,14 +534,14 @@ def make_handler(model_name, mode="normal"):
             pass
         def do_GET(self):
             if mode == "control":
-                if self.path == "/overflow-on":
+                if self.path == "/load-on":
                     while len(filler) < 8200:
                         sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
                         sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
                         sock.bind(("::1", 0))
                         sock.listen(1)
                         filler.append(sock)
-                elif self.path == "/overflow-off":
+                elif self.path == "/load-off":
                     while filler:
                         filler.pop().close()
                 elif self.path == "/malformed-8109":
@@ -646,39 +679,39 @@ def verify_failover_fault_isolation(hub: Hub, admin: Client) -> None:
             wait_until(lambda: bool((row := latest_for()) and
                                     any(s["endpoint"] == "127.0.0.1:8109" and s["available"] for s in row["services"]) and
                                     not any(s["endpoint"] == f"{extra_ip}:8109" for s in row["services"])),
-                       "Returning port 8109 to loopback before malformed dump-failure failover", timeout=22)
+                       "Returning port 8109 to loopback before malformed response failover", timeout=22)
 
-            control("/overflow-on")
+            control("/load-on")
             control("/malformed-8109")
             docker("network", "connect", "--ip", extra_ip, network, hub.network)
             connected = True
-            overflow_tick = (latest_for() or {})["tick"]
-            wait_until(lambda: bool((row := latest_for()) and row["tick"] >= overflow_tick + 3),
-                       "Scraping healthy 8110 and malformed 8109 during IPv6 dump overflow", timeout=22)
+            load_tick = (latest_for() or {})["tick"]
+            wait_until(lambda: bool((row := latest_for()) and row["tick"] >= load_tick + 3),
+                       "Scraping healthy 8110 and malformed 8109 under IPv6 listener load", timeout=22)
 
-            control("/overflow-off")
+            control("/load-off")
             recover_tick = (latest_for() or {})["tick"]
             wait_until(lambda: bool((row := latest_for()) and row["tick"] >= recover_tick + 3 and
                                     any(s["endpoint"] == f"{extra_ip}:8109" and not s["available"]
                                         and (s.get("missing_seconds") or 0) >= 3 for s in row["services"])),
-                       "Handing off 8109 outage after malformed HTTP 200 during IPv6 dump overflow", timeout=22)
+                       "Handing off 8109 outage after malformed HTTP 200 under IPv6 listener load", timeout=22)
 
-            control("/overflow-on")
+            control("/load-on")
             pre_remove_tick = (latest_for() or {})["tick"]
             wait_until(lambda: bool((row := latest_for()) and row["tick"] >= pre_remove_tick + 3 and
                                     any(s["endpoint"] == f"{extra_ip}:8110" and s["available"] for s in row["services"])),
-                       "Keeping 8110 healthy during IPv6 dump overflow", timeout=22)
-            control("/overflow-off")
+                       "Keeping 8110 healthy under IPv6 listener load", timeout=22)
+            control("/load-off")
             docker("network", "disconnect", network, hub.network)
             connected = False
             remove_tick = (latest_for() or {})["tick"]
             wait_until(lambda: bool((row := latest_for()) and row["tick"] >= remove_tick + 4 and
                                     any(s["endpoint"] == "127.0.0.1:8110" and s["available"] for s in row["services"])),
-                       "Failing over 8110 cleanly after IPv6 dump overflow and interface removal", timeout=22)
+                       "Failing over 8110 cleanly after IPv6 listener load and interface removal", timeout=22)
             final = latest_for()
             assert final is not None
             if any(s["endpoint"] == f"{extra_ip}:8110" for s in final["services"]):
-                raise AssertionError(f"Removed 8110 interface left stale warning after IPv6 dump overflow: {final['services']}")
+                raise AssertionError(f"Removed 8110 interface left stale warning after IPv6 listener load: {final['services']}")
     finally:
         if fixture:
             docker("rm", "-fv", fixture)
@@ -1060,7 +1093,7 @@ def main() -> None:
                 raise AssertionError("Sensitive service data was logged")
         verify_dual_stack_dedup(hub, admin)
         verify_reuseport_and_interface_switch(hub, admin)
-        verify_ipv4_dedup_on_ipv6_dump_overflow(hub, admin)
+        verify_ipv4_dedup_with_unrelated_ipv6_listeners(hub, admin)
         verify_failover_fault_isolation(hub, admin)
         verify_listener_transitions_and_backoff(hub, admin)
     print(STORY, "verified local discovery, inventory changes, service isolation and bounded requests")

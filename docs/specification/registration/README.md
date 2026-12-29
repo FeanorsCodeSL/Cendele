@@ -79,6 +79,7 @@ See [PAIR-01 product contract](stories/pairing.md) and the [verification playboo
 
 - [Bind each Spark to a permanent identity and a short-lived pairing code](../../adr/0002-agent-identity.md)
 - [Re-encode admitted observations and poll snapshots over HTTP](../../adr/0300-observation-reencode-and-browser-polling.md)
+- [Release packaging and distribution (ADR 1102)](../engineering/README.md#architectural-decisions)
 
 ## Topics
 

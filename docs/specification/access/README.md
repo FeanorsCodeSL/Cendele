@@ -79,6 +79,7 @@ Authenticated routes outside this table dispatch through `admin_request()` to [R
 
 - [Keep a local issuer and one administrator](../../adr/0001-local-hub-trust.md)
 - [Isolate Hub scrypt password memory from heap reuse](../../adr/0200-hub-scrypt-mmap-threshold.md)
+- [Release packaging and distribution (ADR 1102)](../engineering/README.md#architectural-decisions)
 
 ## Topics
 

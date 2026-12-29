@@ -5,8 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from agents import report, require_private
+from chromium import IMAGE
 from history import HistoryCase
-from hub import hold_database_lock, native_arch
+from hub import docker, hold_database_lock, installation, native_arch
 from web import Client
 
 STORY = "STORY:GROUP-01"
@@ -959,13 +960,60 @@ class PendingChoices(FourNodeMembershipCase):
                 self.assertEqual((after_changed["status"], after_changed["eligible"]), ("unresolved", False))
 
 
+class PersistedMatchStartup(unittest.TestCase):
+    def test_refuses_invalid_choices_without_rewriting_them_and_recovers(self) -> None:
+        choice = {
+            "id": "1" * 64, "head": "2" * 64, "identity": "3" * 64, "evidence": "4" * 64,
+            "workers": ["5" * 64], "status": "confirmed", "conflicts": ["6" * 24 + ":2"],
+            "rivals": ["7" * 64],
+        }
+        valid = json.dumps([choice])
+        limit = 1024 * 1024
+        at_limit = valid[:-1].ljust(limit - 1) + "]"
+        invalid = {
+            "one byte over": at_limit[:-1] + " ]",
+            "duplicate match": json.dumps([choice, choice]),
+            "unknown worker bit": json.dumps([dict(choice, conflicts=["6" * 24 + ":4"])]),
+            "worker also a rival": json.dumps([dict(choice, rivals=choice["workers"])]),
+        }
+        with installation(native_arch()) as hub:
+            hub.init()
+            hub.start()
+            hub.stop()
+            uid = hub.shell("id -u")
+
+            def choices(value: str = "") -> str:
+                return docker("run", "--rm", "-i", "--network", "none", "-v", f"{hub.volume}:/data",
+                              "--user", uid, "--entrypoint", "python3", IMAGE, "-c", """
+import sqlite3, sys
+with sqlite3.connect('/data/hub.db') as db:
+    assert db.execute('PRAGMA user_version').fetchone()[0] == 3
+    data = sys.stdin.read()
+    if data:
+        db.execute('UPDATE membership SET choices=? WHERE id=1', (data,))
+    print(db.execute('SELECT choices FROM membership WHERE id=1').fetchone()[0])
+""", stdin=value)
+
+            self.assertEqual(choices(at_limit), at_limit)
+            hub.start()
+            hub.stop()
+            for reason, payload in invalid.items():
+                with self.subTest(reason=reason):
+                    self.assertEqual(choices(payload), payload)
+                    try:
+                        hub.expect_refused_start()
+                    finally:
+                        hub.stop()
+                    self.assertEqual(choices(), payload)
+            self.assertEqual(choices(valid), valid)
+            hub.start()
+            Client(hub).sign_in()
+
+
 class ConflictRetention(FourNodeMembershipCase):
     subnet_offset = 100
 
     def update_choices_db(self, script: str) -> None:
-        from chromium import IMAGE
-        from hub import docker
-
         docker("run", "--rm", "--network", "none", "-v", f"{self.hub.volume}:/data",
                "--user", self.hub.shell("id -u"), "--entrypoint", "python3",
                IMAGE, "-c", script)

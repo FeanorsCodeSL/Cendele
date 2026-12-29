@@ -6,7 +6,7 @@ The live harness scopes Docker image tags by checkout and selected story. Run ea
 
 ## Prerequisites and environment setup/teardown
 
-Use Git, Python 3.11+, Docker with Linux containers, the Compose plugin and buildx. Enable emulation for the other Linux architecture. The initial build downloads Ubuntu 24.04 packages, a checksum-verified Blood `0.0.24` archive, and during `agent` builds Ubuntu's `curl` source package (`apt-get source curl`) plus the checksum-verified NVIDIA `open-gpu-kernel-modules` `580.196.07` archive. The Chromium image pinned in `tests/support/chromium.py` runs the ten live browser journeys, the deterministic `scripts/check.py` browser suites (`HOST-01`, `LIVE-02` and `VIEW-01`), and the Python fixture containers for `HUB-02`, `PAIR-01`, `FIND-01`, `GROUP-01` and `RATE-01`. Test containers use random loopback ports and disposable volumes. The runners remove their containers and volumes, retaining Docker build cache and local evidence under `.artifacts/<ID>/`. Use a checkout on local storage.
+Use Git, Python 3.11+ with PyYAML for `INST-01` and `all`, Docker with Linux containers, the Compose plugin and buildx. Enable emulation for the other Linux architecture. The initial build downloads Ubuntu 24.04 packages, a checksum-verified Blood `0.0.24` archive, and during `agent` builds Ubuntu's `curl` source package (`apt-get source curl`) plus the checksum-verified NVIDIA `open-gpu-kernel-modules` `580.196.07` archive. The Chromium image pinned in `tests/support/chromium.py` runs the ten live browser journeys, the deterministic `scripts/check.py` browser suites (`HOST-01`, `LIVE-02` and `VIEW-01`), and the Python fixture containers for `HUB-02`, `PAIR-01`, `FIND-01`, `GROUP-01` and `RATE-01`. Test containers use random loopback ports and disposable volumes. The runners remove their containers and volumes, retaining Docker build cache and local evidence under `.artifacts/<ID>/`. Use a checkout on local storage.
 
 ## Fast per-ticket / per-bug live checks
 
@@ -30,7 +30,7 @@ Changes to live machines and full physical cluster sweeps require direct user au
 
 ## Manual release and physical-host checks
 
-- Build the [native agent](../../README.md#add-each-spark) (`--target binary --build-arg ROLE=agent`) and inspect the exported `curl-version`, `curl-COPYING`, `nvidia-COPYING` (`scripts/build.py` copies `/driver/COPYING` beside the curl notices) and `ldd .build/linux-arm64/cendele` on matching Linux. The release links system OpenSSL (`libssl3t64` on Ubuntu 24.04) and has no shared `libcurl` dependency.
+- Build the [native agent](../../README.md#build-from-source) (`--target binary --build-arg ROLE=agent`) and inspect the exported `curl-version`, `curl-COPYING`, `nvidia-COPYING` (`scripts/build.py` copies `/driver/COPYING` beside the curl notices) and `ldd .build/linux-arm64/cendele` on matching Linux. The release links system OpenSSL (`libssl3t64` on Ubuntu 24.04) and has no shared `libcurl` dependency.
 - On an authorized DGX Spark matching driver `580.196.07`, check that the running `cendele-agent` service maps `/dev/nvidiactl` read-only without loading NVML or CUDA, compare fresh readings with independent NVIDIA samples, and remeasure process cost after driver updates.
 
 ## Gate 1 deterministic checks reference
@@ -42,9 +42,18 @@ Changes to live machines and full physical cluster sweeps require direct user au
 - `python scripts/check.py PAIR-01` builds the Hub and native agent for the Docker host. It checks pairing, identity, replay and report admission.
 - `python scripts/check.py HOST-01` checks counters, units, gaps, resets, independent sensor failures and changing or frozen shared GPU readings.
 - `python scripts/check.py LIVE-01` checks retention, jitter, replay, cursor reset and fan-out. `python scripts/check.py LIVE-02` checks contact and sensor boundaries.
-- `python scripts/check.py FIND-01` covers local bindings, aliases, inventory changes, input limits, service failures, repeated process scans and worker withdrawal while connected.
+- `python scripts/check.py FIND-01` covers local bindings, aliases, inventory changes, input limits, service failures, repeated process scans and worker withdrawal while connected. It distinguishes high counts on unrelated ports from overflow on a configured port. During overflow, the same connected peer must disappear and return after recovery while services stay distinct.
 - `python scripts/check.py RATE-01` checks engine scopes, disjoint totals, counter resets and first-token windows.
-- `python scripts/check.py GROUP-01` checks corroboration, eligibility, stale decisions, persistence and history.
+- `python scripts/check.py GROUP-01` checks corroboration, eligibility, stale decisions, persistence and history. `PersistedMatchStartup` checks startup at the 1 MiB boundary, refusal without rewriting oversized or inconsistent choices, and recovery after restoring a valid row.
 - `python scripts/check.py VIEW-01` verifies the synchronized selection at 320, 390, 768 and 1,376 CSS pixels, gaps, expiry, accessible controls and combined group eligibility.
 - `python scripts/check.py COST-01` tests paired differences, target boundaries, incomplete evidence and unmatched workloads.
-- `python scripts/check.py INST-01` validates `deploy/hub/compose.release.yaml`, Hub POSIX and Windows PowerShell lifecycle scripts (`install`, `upgrade`, `uninstall`, private-IP binding, DER fingerprint match, ownership markers, foreign purge refusal), byte-for-byte deterministic `scripts/package.py` assembly, ARM64 `ubuntu:24.04` `.deb` installation/migration/upgrade/remove/purge, `install-agent.sh` checksum verification and tarball fallback, `cendele-measure` `amd64`/`arm64` archives, and `.github/workflows/{ci,release}.yml` contracts. On GitHub Actions, `.github/workflows/ci.yml` also runs `windows-scripts` on `windows-latest` to exercise `deploy/hub/install.ps1`.
+- `python scripts/check.py INST-01` checks release Compose, reproducible packages, both `cendele-measure` architectures, agent checksum verification, ARM64 Debian package migration and removal, and the tarball fallback. The POSIX installer runs against a Docker shim. See [installer coverage](#installer-coverage) for platform and workflow checks.
+
+## Installer coverage
+
+| Check | What it exercises |
+|---|---|
+| `python scripts/check.py INST-01` on Windows with Linux containers | PowerShell install, upgrade, ownership checks and removal against Docker. On other hosts this case only checks for expected text in `install.ps1`. |
+| `windows-scripts` in `.github/workflows/ci.yml` | Windows PowerShell parsing, parameter checks, checksum rejection, unmanaged purge refusal and install output with a Docker shim. |
+| `python scripts/live.py INST-01` | Production images and the host's installer against Docker. Run on Windows for PowerShell and on a POSIX host for `install.sh`. |
+| `WorkflowContracts` in `tests/cases/INST-01.py` | Requires PyYAML. Checks permissions, mandatory verification before publication, public-only attestations and promotion order. An offline image index exercises per-platform Hub digest selection, missing or malformed entries and exclusion of attestations. |

@@ -1178,60 +1178,82 @@ finally:
 
 
 class WorkflowContracts(unittest.TestCase):
-    def test_ci_and_release_workflow_contracts(self) -> None:
-        ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        rel_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    def test_selects_each_linux_image_by_its_own_digest_before_running_docker(self) -> None:
+        from scripts.check_release import hub_smoke_commands
 
+        amd64 = {"platform": {"os": "linux", "architecture": "amd64"}, "digest": "sha256:" + "a" * 64}
+        arm64 = {"platform": {"os": "linux", "architecture": "arm64"}, "digest": "sha256:" + "b" * 64}
+        attestation = {
+            "platform": arm64["platform"], "digest": "sha256:" + "c" * 64,
+            "annotations": {"vnd.docker.reference.type": "attestation-manifest"},
+        }
+        windows = {"platform": {"os": "windows", "architecture": "amd64"}, "digest": "sha256:" + "d" * 64}
+        commands = hub_smoke_commands({"manifests": [arm64, amd64, attestation, windows]})
+        self.assertEqual(len(commands), 2)
+        for command, image in zip(commands, [amd64, arm64], strict=True):
+            platform = "linux/" + image["platform"]["architecture"]
+            self.assertEqual(command[:2], ["docker", "run"])
+            self.assertEqual(command[command.index("--platform") + 1], platform)
+            self.assertEqual(command[command.index("--pull") + 1], "always")
+            self.assertEqual(command[-2:], ["ghcr.io/feanorscodesl/cendele-hub@" + image["digest"], "hub"])
+
+        for missing, images in (
+            ("amd64", [arm64, windows]),
+            ("arm64", [amd64, attestation]),
+            ("arm64", [amd64, dict(arm64, digest="invalid")]),
+        ):
+            with self.subTest(missing=missing, manifests=images), self.assertRaisesRegex(ValueError, "linux/" + missing):
+                hub_smoke_commands({"manifests": images})
+
+    def test_ci_and_release_workflow_contracts(self) -> None:
         try:
             import yaml
         except ImportError:
-            yaml = None
+            self.fail("INST-01 requires PyYAML to verify CI and release workflow contracts")
 
-        if yaml is not None:
-            ci = yaml.safe_load(ci_text)
-            rel = yaml.safe_load(rel_text)
-            self.assertEqual(ci["permissions"], {"contents": "read"})
-            self.assertEqual(set(ci["jobs"].keys()), {"docs-and-static", "windows-scripts", "gate-1"})
-            self.assertEqual(ci["jobs"]["windows-scripts"]["runs-on"], "windows-latest")
-            self.assertTrue(ci["concurrency"]["cancel-in-progress"])
+        ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        rel_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        ci = yaml.safe_load(ci_text)
+        rel = yaml.safe_load(rel_text)
+        self.assertEqual(ci["permissions"], {"contents": "read"})
+        self.assertEqual(set(ci["jobs"]), {"docs-and-static", "windows-scripts", "gate-1"})
+        self.assertEqual(ci["jobs"]["windows-scripts"]["runs-on"], "windows-latest")
+        self.assertTrue(ci["concurrency"]["cancel-in-progress"])
+        self.assertFalse(rel["concurrency"]["cancel-in-progress"])
+        for permission in ("attestations", "packages", "contents"):
+            self.assertEqual(rel["permissions"][permission], "write")
+        release = rel["jobs"]["release"]
+        self.assertEqual(release["needs"], "validate")
+        steps = release["steps"]
+        order = [step.get("id") for step in steps]
 
-            self.assertEqual(rel["concurrency"]["cancel-in-progress"], False)
-            self.assertEqual(rel["permissions"]["attestations"], "write")
-            self.assertEqual(rel["permissions"]["packages"], "write")
-            self.assertEqual(rel["permissions"]["contents"], "write")
-            self.assertEqual(rel["jobs"]["release"]["needs"], "validate")
-            steps = [s.get("name") or s.get("uses", "") for s in rel["jobs"]["release"]["steps"]]
-            immut_idx = next(i for i, n in enumerate(steps) if "Check immutable Hub tag state" in n)
-            push_idx = next(i for i, n in enumerate(steps) if "Build and push immutable Hub image" in n)
-            digest_idx = next(i for i, n in enumerate(steps) if "Resolve published Hub image digest" in n)
-            smoke_idx = next(i for i, n in enumerate(steps) if "Smoke test published multi-architecture Hub digest" in n)
-            deb_idx = next(i for i, n in enumerate(steps) if "Verify ARM64 agent .deb" in n)
-            attest_idx = next(i for i, n in enumerate(steps) if "Attest release artifacts" in n)
-            pub_idx = next(i for i, n in enumerate(steps) if "Publish GitHub Release" in n)
-            promote_idx = next(i for i, n in enumerate(steps) if "Promote mutable Hub image aliases" in n)
-            self.assertLess(immut_idx, push_idx)
-            self.assertLess(push_idx, digest_idx)
-            self.assertLess(digest_idx, smoke_idx)
-            self.assertLess(smoke_idx, deb_idx)
-            self.assertLess(deb_idx, attest_idx)
-            self.assertLess(attest_idx, pub_idx)
-            self.assertLess(pub_idx, promote_idx)
-            self.assertEqual(
-                rel["jobs"]["release"]["steps"][push_idx].get("if"),
-                "steps.hub-tag-check.outputs.exists != 'true'",
-            )
-            attest_img_idx = next(i for i, n in enumerate(steps) if "Attest Hub image digest" in n)
-            self.assertEqual(
-                rel["jobs"]["release"]["steps"][attest_img_idx].get("if"),
-                "github.event.repository.private == false",
-            )
-            self.assertEqual(
-                rel["jobs"]["release"]["steps"][attest_idx].get("if"),
-                "github.event.repository.private == false",
-            )
-        else:
-            self.assertIn("windows-latest", ci_text)
-            self.assertIn("actions/attest-build-provenance", rel_text)
+        def required(step_id: str) -> dict:
+            self.assertEqual(order.count(step_id), 1, step_id)
+            step = steps[order.index(step_id)]
+            self.assertFalse(step.get("continue-on-error", False), step_id)
+            return step
+
+        for step_id in ("hub-tag-check", "hub-digest", "smoke-hub", "verify-bundle", "verify-agent",
+                        "verify-measure", "publish-release", "promote-aliases"):
+            self.assertNotIn("if", required(step_id), step_id)
+        self.assertEqual(required("hub-image")["if"], "steps.hub-tag-check.outputs.exists != 'true'")
+        self.assertLess(order.index("hub-tag-check"), order.index("hub-image"))
+        self.assertLess(order.index("hub-image"), order.index("hub-digest"))
+        self.assertLess(order.index("hub-digest"), order.index("smoke-hub"))
+        self.assertLess(order.index("smoke-hub"), order.index("verify-bundle"))
+        for check in ("verify-agent", "verify-measure"):
+            self.assertLess(order.index("verify-bundle"), order.index(check))
+        self.assertEqual(required("smoke-hub")["run"].split(), ["python3", "scripts/check_release.py"])
+        self.assertEqual(required("smoke-hub")["env"]["HUB_DIGEST"], "${{ steps.hub-digest.outputs.digest }}")
+        for step_id in ("attest-hub", "attest-files"):
+            step = required(step_id)
+            self.assertEqual(step["if"], "github.event.repository.private == false")
+            self.assertEqual(step["uses"].split("@")[0], "actions/attest-build-provenance")
+            for check in ("verify-agent", "verify-measure"):
+                self.assertLess(order.index(check), order.index(step_id))
+            self.assertLess(order.index(step_id), order.index("publish-release"))
+        self.assertLess(order.index("publish-release"), order.index("promote-aliases"))
+        self.assertEqual(required("promote-aliases")["env"]["HUB_DIGEST"], required("smoke-hub")["env"]["HUB_DIGEST"])
 
         self.assertIn('for script in ', ci_text)
         self.assertIn('sh -n "$script"', ci_text)
