@@ -1,10 +1,14 @@
 # Cendelë
 
+<a href="https://feanorscode.com/en#cendele"><img src="docs/images/card.png" alt="Cendelë. A Spark dashboard under 10 MiB." width="100%"></a>
+
 **A DGX Spark dashboard under 10 MiB per Spark.**
 
-Watch your DGX Spark cluster from one private dashboard without stealing unified memory or CPU from your models. Built in [Blood](https://github.com/anomalyco/blood), Cendelë compiles down to compact ~1 MiB native binaries — one Dockerized Hub and one read-only agent per Spark — instead of a heavy stack of exporters, time-series databases and managed runtimes. Spot the exact second a model slows down and compare GPU activity, memory stalls, KV cache and RDMA traffic across every Spark, however many browser tabs you open.
+[![CI](https://github.com/FeanorsCodeSL/Cendele/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/FeanorsCodeSL/Cendele/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/FeanorsCodeSL/Cendele?label=release)](https://github.com/FeanorsCodeSL/Cendele/releases/latest)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-![Cluster overview showing three DGX Sparks and a selected slowdown on the 15-minute timeline](docs/images/overview.png)
+Watch your DGX Spark cluster from one private dashboard without stealing unified memory or CPU from your models. Built in [Blood](https://github.com/anomalyco/blood), Cendelë compiles down to compact ~1 MiB native binaries — one Dockerized Hub and one read-only agent per Spark — instead of a heavy stack of exporters, time-series databases and managed runtimes. Spot the exact second a model slows down and compare GPU activity, memory stalls, KV cache and RDMA traffic across every Spark, however many browser tabs you open.
 
 ## Why Cendelë
 
@@ -65,6 +69,8 @@ Choose **one** action. Use the verified installer for your platform.
 | **Permanently delete Hub data**, including the issuer, administrator settings, paired Sparks and saved matches | `sh install-hub.sh uninstall --purge` | `.\install-hub.ps1 -Action uninstall -Purge` |
 
 ## Open the dashboard
+
+![Cluster overview showing three DGX Sparks and a selected slowdown on the 15-minute timeline](docs/images/overview.png)
 
 1. Transfer only the public file `cendele.crt` to each viewing device. Compare its SHA-256 fingerprint with the one printed during setup. Ignore letter case and separators.
 2. Install the matching certificate as a trusted website issuer in the browser or device trust settings. On a shared computer, prefer a dedicated browser profile with its own certificate store. A trusted issuer can authenticate websites, so keep its private key on the Hub and protect the Docker volume.
