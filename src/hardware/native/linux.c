@@ -29,19 +29,27 @@ void hardware_pressure(const char *source, char *out, size_t capacity) {
     hardware_read_value("/proc/pressure", "memory", out, capacity);
 }
 
+static bool read_zone(const char *directory, const char *source, char *out, size_t capacity) {
+    char path[256];
+    if (!hardware_read_value(directory, "device/path", path, sizeof path)) return false;
+    const char *label = strrchr(path, '.');
+    return strcmp(label ? label + 1 : path, source) == 0 && hardware_read_value(directory, "temp", out, capacity);
+}
+
 void hardware_thermal(const char *source, char *out, size_t capacity) {
+    static _Thread_local char found[64];
     const char *root = "/sys/class/thermal";
+    if (*found && read_zone(found, source, out, capacity)) return;
+    *found = 0;
+    out[0] = 0;
     DIR *zones = opendir(root);
     if (!zones) return;
     struct dirent *zone;
-    while ((zone = readdir(zones))) {
+    while (!*found && (zone = readdir(zones))) {
         if (strncmp(zone->d_name, "thermal_zone", 12) || strlen(zone->d_name) > 24) continue;
-        char directory[128], path[256];
-        snprintf(directory, sizeof directory, "%s/%s", root, zone->d_name);
-        if (!hardware_read_value(directory, "device/path", path, sizeof path)) continue;
-        const char *label = strrchr(path, '.');
-        if (strcmp(label ? label + 1 : path, source) == 0 &&
-            hardware_read_value(directory, "temp", out, capacity)) break;
+        char directory[sizeof found];
+        snprintf(directory, sizeof directory, "%s/%.24s", root, zone->d_name);
+        if (read_zone(directory, source, out, capacity)) strcpy(found, directory);
     }
     closedir(zones);
 }
@@ -77,18 +85,36 @@ static size_t read_port(const char *base, const char *port, bool rdma, char *out
     return length;
 }
 
+static bool virtual_interface(int directory, const char *name) {
+    char target[256];
+    ssize_t length = readlinkat(directory, name, target, sizeof target - 1);
+    if (length <= 0) return false;
+    target[length] = 0;
+    return strstr(target, "/virtual/") != NULL;
+}
+
+static bool bridge_member(int directory, const char *name) {
+    char path[80];
+    snprintf(path, sizeof path, "%.64s/master", name);
+    return faccessat(directory, path, F_OK, 0) == 0;
+}
+
 void hardware_ethernet(const char *source, char *out, size_t capacity) {
     (void)source;
     const char *root = "/sys/class/net";
     DIR *interfaces = opendir(root);
     if (!interfaces) return;
     size_t used = 0;
-    struct dirent *item;
-    while (capacity - used >= 256 && (item = readdir(interfaces))) {
-        if (!valid_name(item->d_name)) continue;
-        char directory[128];
-        snprintf(directory, sizeof directory, "%s/%s", root, item->d_name);
-        used += read_port(directory, item->d_name, false, out + used, capacity - used);
+    for (int virtual = 0; virtual < 2; ++virtual) {
+        struct dirent *item;
+        rewinddir(interfaces);
+        while (capacity - used >= 256 && (item = readdir(interfaces))) {
+            if (!valid_name(item->d_name) || virtual_interface(dirfd(interfaces), item->d_name) != virtual ||
+                (virtual && bridge_member(dirfd(interfaces), item->d_name))) continue;
+            char directory[128];
+            snprintf(directory, sizeof directory, "%s/%s", root, item->d_name);
+            used += read_port(directory, item->d_name, false, out + used, capacity - used);
+        }
     }
     closedir(interfaces);
 }
