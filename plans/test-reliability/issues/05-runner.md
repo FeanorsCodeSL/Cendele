@@ -7,7 +7,7 @@ Mapped User Stories: US-01 in [spec](../spec.md).
 
 ## Scope
 
-scripts/harness.py, tests/cases/INST-01.py, engineering governance documents. Retain check=True for prerequisites. Exercise normal, multiple suite failures, abort, single and live results. Audit remaining case and live files and reconcile all shared documentation. Also fix the confirmed delayed reader in tests/live/LIVE-02.py. Preserve the 3–5 s and 10–12 s warning windows through rendered browser events. Verify delayed and normal live journeys, plus the LIVE-02 deterministic suite. Specifically own the additional HUB-01, HOST-03, LIVE-02, RATE-01/02, GROUP-02, COST-01 reviews. Verify shared support impact and repeat affected local live journeys.
+scripts/harness.py, tests/cases/INST-01.py, engineering governance documents. Retain check=True for prerequisites. Exercise normal, multiple suite failures, abort, single and live results. Audit remaining case and live files and reconcile all shared documentation. The Windows setup follow-up on test/reliability-windows owns the CI Docker shim under .github/workflows/ci.yml. Reproduce a non-ASCII path in the fixture, run its exact windows-scripts block under Windows PowerShell with default and non-ASCII temp roots, recheck workflow contracts and docs. Also fix the confirmed delayed reader in tests/live/LIVE-02.py. Preserve the 3–5 s and 10–12 s warning windows through rendered browser events. Verify delayed and normal live journeys, plus the LIVE-02 deterministic suite. Specifically own the additional HUB-01, HOST-03, LIVE-02, RATE-01/02, GROUP-02, COST-01 reviews. Verify shared support impact and repeat affected local live journeys.
 
 ## Verification
 
