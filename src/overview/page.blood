@@ -4,7 +4,11 @@ priv fn cluster_indicator(field: str, label: str) -> str {
     "<div><dt>$label</dt><dd data-cluster=\"$field\"><strong>—</strong> <span></span></dd></div>"
 }
 
-priv fn timeline_controls(legend: str, traces: str) -> str {
+priv fn plot_scale() -> str {
+    r#"<div class="scale" aria-hidden="true"><span></span><span></span><span>0</span></div>"#
+}
+
+priv fn timeline_controls(legend: str, traces: str, end_scale: str, footer: str) -> str {
     let html = r#"<div class="plot">
         <div class="plot-head">
             <h2>Last 15 minutes</h2>
@@ -22,9 +26,9 @@ priv fn timeline_controls(legend: str, traces: str) -> str {
     html.push(legend)
     html.push(r#"</div>
         </div>
-        <div class="plot-body">
-            <div class="scale" aria-hidden="true"><span></span><span></span><span>0</span></div>
-            <div class="plot-window">
+        <div class="plot-body">"#)
+    html.push(plot_scale())
+    html.push(r#"<div class="plot-window">
                 <svg viewBox="0 0 899 160" preserveAspectRatio="none" aria-hidden="true">
                     <path class="grid-lines" d="M0 0H899 M0 80H899 M0 160H899"/>"#)
     html.push(traces)
@@ -33,12 +37,12 @@ priv fn timeline_controls(legend: str, traces: str) -> str {
                 <input id="timeline" type="range" min="0" max="899" step="1" disabled aria-label="Select a second" aria-describedby="plot-hint">
                 <span id="plot-state"></span>
                 <div class="ticks" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
-            </div>
-            <div class="scale" aria-hidden="true"><span></span><span></span><span>0</span></div>
-        </div>
-        <div class="plot-footer">
-            <p id="coverage"></p>
-            <p id="plot-hint">Select a second on the chart or use the arrow keys.</p>
+            </div>"#)
+    html.push(end_scale)
+    html.push(r#"</div>
+        <div class="plot-footer">"#)
+    html.push(footer)
+    html.push(r#"<p id="plot-hint">Select a second on the chart or use the arrow keys.</p>
         </div>
     </div>"#)
     html
@@ -49,27 +53,53 @@ priv fn timeline_header() -> str {
         <script defer src="/assets/timeline.js"></script>
         <section id="monitor" hidden>
             <div class="cluster-head">
-                <div class="cluster-title"><p id="source-name"></p></div>
+                <div class="cluster-title"></div>
                 <p id="reporting"></p>
             </div>
             <p role="status" id="selection-notice"></p>
             <div class="timeline-panel">"#
 }
 
+priv fn service_table() -> str {
+    r#"<div class="services">
+        <h2 id="services-title">Models</h2>
+        <table aria-labelledby="services-title">
+            <thead><tr>
+                <th scope="col">Model and engine</th><th scope="col">Sparks</th><th scope="col">Speed</th>
+                <th scope="col">In progress</th><th scope="col">Queue</th><th scope="col">First token · p95</th>
+                <th scope="col">KV cache used</th>
+            </tr></thead>
+            <tbody></tbody>
+        </table>
+    </div>
+    <template id="service-row"><tr>
+        <th scope="row">
+            <svg class="line-key" aria-hidden="true" viewBox="0 0 32 12"><path class="average-band" d="M3 6H29"/><path class="service-line" d="M1 6H31"/></svg>
+            <div><span class="service-name"></span><span class="service-engine"></span><p class="service-note" hidden></p></div>
+        </th>
+        <td data-reading="sparks" data-label="Sparks"></td>
+        <td data-reading="speed" data-label="Speed"><strong></strong> <span></span><small></small></td>
+        <td data-reading="running" data-label="In progress"><strong></strong> <span></span><small></small></td>
+        <td data-reading="waiting" data-label="Queue"><strong></strong> <span></span><small></small></td>
+        <td data-reading="first_token" data-label="First token · p95"><strong></strong> <span></span><small></small></td>
+        <td data-reading="cache" data-label="KV cache used"><strong></strong> <span></span><small></small></td>
+    </tr></template>"#
+}
+
 priv fn cluster_overview() -> str {
     let html = timeline_header()
     html.push(r#"<dl class="indicators">"#)
-    html.push(cluster_indicator("tokens_per_second", "Generation"))
-    html.push(cluster_indicator("p95_ms", "First token · p95"))
-    html.push(cluster_indicator("waiting", "Request queue"))
-    html.push(cluster_indicator("cache_pct", "KV cache used"))
-    html.push(r#"</dl><p id="engine-source"></p>"#)
-    let legend = "<span>Generation · tokens/s</span><span>First token · p95 ms</span>"
-    let traces = r#"<path data-trace="tokens_per_second"/><path data-trace="p95_ms"/>"#
-    html.push(timeline_controls(legend, traces))
+    html.push(cluster_indicator("tokens_per_second", "Live speed"))
+    html.push(cluster_indicator("running", "In progress"))
+    html.push(cluster_indicator("waiting", "Queue"))
+    html.push(r#"</dl><p id="coverage"></p>"#)
+    let legend = r#"<span>Tokens/s, one line per model</span><span id="average-legend" hidden>Shaded: one-minute average, not live speed</span>"#
+    html.push(timeline_controls(legend, r#"<g id="service-lines"></g>"#, "", ""))
+    html.push(service_table())
     html.push(r#"</div>
         <div class="sparks-title"><h2>Sparks</h2><p>GPU activity · 15 min</p></div>
     </section>
+    <script defer src="/assets/services.js"></script>
     <template id="spark-summary">
         <div class="spark-heading"></div>
         <svg class="gpu-trend" role="img" aria-label="GPU activity over the last 15 minutes, from 0 to 100 percent" viewBox="0 0 899 160" preserveAspectRatio="none">

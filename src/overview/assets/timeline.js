@@ -18,6 +18,7 @@
     const clock = new Intl.DateTimeFormat("en-GB", {hour: "2-digit", minute: "2-digit", second: "2-digit"})
     const number = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2, notation: "compact"})
     let initial = true
+    let ticks = null
 
     function composeCard(card) {
         const hardware = card.querySelector(".hardware")
@@ -59,9 +60,12 @@
         return clock.format((wall + slot - now) * 1000)
     }
 
+    function selectionQuery() {
+        return history.selected === null ? "" : "?at=" + state.snapshot.boot + "." + history.selected
+    }
+
     function syncLinks() {
-        const selected = history.selected
-        const query = selected === null ? "" : "?at=" + state.snapshot.boot + "." + selected
+        const query = selectionQuery()
         for (const link of links) {
             const href = link.pathname + query
             if (link.getAttribute("href") !== href) link.setAttribute("href", href)
@@ -115,90 +119,7 @@
         syncLinks()
     }
 
-    function includedSum(services, field) {
-        const counts = services.map(service => service[field]).filter(Number.isFinite)
-        const sum = counts.reduce((total, count) => total + count, 0)
-        return counts.length && Number.isSafeInteger(sum) ? sum : null
-    }
-
-    function aggregate(services, matches, totals) {
-        const eligible = []
-        const identities = []
-        let source = null
-        let engine = null
-        for (const service of services) {
-            const match = matches.find(item => item.head === service.id && item.endpoint === service.endpoint &&
-                item.generation === service.generation && item.eligible)
-            if (!match) continue
-            eligible.push(service)
-            identities.push([match.id, match.generation, match.model, match.workers,
-                service.engines.filter(row => row.tokens_per_second != null).map(row => row.scope)])
-            if (!engine && service.engines.length) {
-                source = match
-                engine = service.engines[0]
-            }
-        }
-        const excluded = services.length - eligible.length
-        const values = totals ?? {
-            tokens_per_second: includedSum(eligible, "tokens_per_second"),
-            waiting: includedSum(eligible, "waiting"),
-            partial: excluded > 0 || eligible.some(row => row.partial)
-        }
-        return {
-            ...values, source, engine, excluded, count: services.length,
-            p95_ms: engine?.p95_ms, cache_pct: engine?.cache_pct,
-            rateIdentity: JSON.stringify(identities),
-            latencyIdentity: engine && JSON.stringify([source.id, source.generation, source.model, source.workers, engine.scope])
-        }
-    }
-
-    function clusterAt(slot) {
-        const services = []
-        const matches = []
-        for (const {id} of state.snapshot.agents) {
-            const point = history.point(id, slot)
-            if (!point) continue
-            services.push(...point.inference)
-            matches.push(...point.membership.filter(match => match.head === id))
-        }
-        return aggregate(services, matches)
-    }
-
-    function showCluster(values) {
-        const {count, excluded, source, engine, partial} = values
-        const included = count - excluded
-        const gap = !count && history.selected !== null
-        const missing = gap ? "Gap" : "Unavailable"
-        for (const cell of timeline.querySelectorAll("[data-cluster]")) {
-            const field = cell.dataset.cluster
-            const value = values[field]
-            const key = field === "p95_ms" ? "first_token_ms" : field
-            const text = Number.isFinite(value) ? state.seriesValue(key, value) : missing
-            const [reading, unit] = text.split(" ")
-            cell.querySelector("strong").textContent = reading
-            cell.querySelector("span").textContent = unit ?? ""
-            cell.classList.toggle("missing", !unit)
-        }
-        const model = count === 1 && source?.model ? source.model : count ? count + (count === 1 ? " service" : " services") : ""
-        document.getElementById("source-name").textContent = model
-        let scope = ""
-        if (engine) {
-            const agent = state.snapshot.agents.find(item => item.id === source.head)
-            scope = "Latency and cache · " + agent.name + " · " + source.endpoint
-            if (engine.scope !== "service") scope += " · Engine " + engine.scope
-            if (engine.first_count != null) {
-                scope += " · " + engine.first_count + (engine.first_count === 1 ? " first token" : " first tokens") + " in 1 min"
-            }
-        }
-        document.getElementById("engine-source").textContent = scope
-        let text = included + " of " + count + (count === 1 ? " service" : " services") + " included"
-        if (excluded) text += " · " + excluded + " excluded"
-        if (partial) text += " · Partial total"
-        coverage.textContent = !count ? (gap ? "Gap · No service readings" : "No service readings") : text
-        coverage.classList.toggle("warning", gap || (!!count && partial))
-    }
-
-    function xPosition(slot) {
+    function position(slot) {
         const {oldest, now} = state.snapshot
         if (now === oldest) return 899
         return Math.round(899 * (slot - oldest) / (now - oldest))
@@ -211,7 +132,7 @@
             const value = point[field]
             if (!Number.isFinite(value)) continue
             const joined = previous && previous.slot + 1 === point.slot && previous[identity] === point[identity]
-            const x = xPosition(point.slot)
+            const x = position(point.slot)
             const y = Math.round(160 - value / peak * 160)
             path += (joined ? "L" : "M") + x + " " + y
             if (!joined) path += "h0.01"
@@ -221,37 +142,36 @@
         return !!path
     }
 
-    function scale(values) {
-        const max = Math.max(...values.filter(Number.isFinite))
+    function roundPeak(max) {
         if (!(max > 0)) return 1
         const step = 10 ** Math.floor(Math.log10(max)) / 5
         return Math.max(.02, Math.ceil(max / step) * step)
     }
 
-    function drawPlot(points) {
+    function labelScale(scale, peak) {
+        scale.children[0].textContent = number.format(peak)
+        scale.children[1].textContent = number.format(peak / 2)
+    }
+
+    function drawHardware(points) {
         const scales = timeline.querySelectorAll(".scale")
-        const traces = timeline.querySelectorAll("[data-trace]")
         let empty = true
-        for (const [index, path] of traces.entries()) {
+        for (const [index, path] of timeline.querySelectorAll("[data-trace]").entries()) {
             const field = path.dataset.trace
-            const peak = field === "gpu_pct" ? 100 : scale(points.map(point => point[field]))
-            const labels = scales[index].children
-            labels[0].textContent = number.format(peak)
-            labels[1].textContent = number.format(peak / 2)
-            const identity = detail ? "generation" : index ? "latencyIdentity" : "rateIdentity"
-            if (trace(path, points, field, peak, identity)) empty = false
+            const readings = points.map(point => point[field]).filter(Number.isFinite)
+            const peak = field === "gpu_pct" ? 100 : roundPeak(Math.max(...readings))
+            labelScale(scales[index], peak)
+            if (trace(path, points, field, peak, "generation")) empty = false
         }
-        updateTicks()
-        document.getElementById("plot-state").textContent = !empty ? ""
-            : detail ? "No hardware readings in this window" : "No eligible rates in this window"
+        document.getElementById("plot-state").textContent = empty ? "No hardware readings in this window" : ""
     }
 
     function updateTicks() {
         if (!state.snapshot) return
         const {now, oldest} = state.snapshot
-        const labels = [...timeline.querySelectorAll(".ticks span")].filter(label => label.getClientRects().length)
-        for (const [index, label] of labels.entries()) {
-            const slot = oldest + Math.round(index * (now - oldest) / (labels.length - 1))
+        ticks ??= [...timeline.querySelectorAll(".ticks span")].filter(label => label.getClientRects().length)
+        for (const [index, label] of ticks.entries()) {
+            const slot = oldest + Math.round(index * (now - oldest) / (ticks.length - 1))
             label.textContent = displayTime(slot).slice(0, 5)
         }
     }
@@ -318,30 +238,21 @@
         controls(connected)
         const selected = history.selected
         if (detail) {
-            const points = hardwarePoints(detail)
-            drawPlot(points)
+            drawHardware(hardwarePoints(detail))
             const gap = selected !== null && !history.point(detail, selected)
             coverage.textContent = gap ? "Gap · No report at this second" : "Memory stalls show the last 10 seconds."
             coverage.classList.toggle("warning", gap)
         } else {
-            const points = []
-            for (let slot = snapshot.oldest; slot <= snapshot.now; slot++) {
-                points.push({slot, ...clusterAt(slot)})
-            }
-            const values = selected === null
-                ? aggregate(snapshot.inference.services, snapshot.membership, snapshot.inference.totals)
-                : points[selected - snapshot.oldest]
-            showCluster(values)
-            drawPlot(points)
             showCards()
         }
+        updateTicks()
         for (const path of document.querySelectorAll(".marker")) {
             if (selected === null) {
                 path.setAttribute("d", "")
                 continue
             }
             const memory = Boolean(path.closest(".memory-history"))
-            const x = memory ? 899 + selected - snapshot.now : xPosition(selected)
+            const x = memory ? 899 + selected - snapshot.now : position(selected)
             path.setAttribute("d", "M" + x + " 0V" + (memory ? 96 : 160))
         }
     }
@@ -363,7 +274,12 @@
         document.getElementById("plot-state").textContent = "Hub disconnected · Chart paused"
     }
 
-    window.addEventListener("resize", updateTicks)
+    state.timeline = Object.freeze({position, roundPeak, labelScale, selectionQuery})
+
+    window.addEventListener("resize", () => {
+        ticks = null
+        updateTicks()
+    })
     document.addEventListener("cendele:history", render)
     document.addEventListener("cendele:selection", event => {
         notice.textContent = event.detail.expired ? "Selection expired. Showing live readings." : ""

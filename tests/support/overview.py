@@ -1,4 +1,6 @@
+import base64
 from dataclasses import dataclass
+from pathlib import Path
 
 from agents import Credential, issue_code, pair
 from chromium import Browser
@@ -61,6 +63,31 @@ def screen(browser: Browser) -> dict:
     """)
 
 
+def models(browser: Browser) -> dict:
+    return browser.script("""
+        const text = node => node?.getClientRects().length ? node.innerText.replace(/\\s+/g, " ").trim() : ""
+        const lines = new Map([...document.querySelectorAll("[data-line]")].map(line => [line.dataset.line, line]))
+        const rows = [...document.querySelectorAll("[data-service-row]")].map(row => {
+            const line = lines.get(row.dataset.serviceRow)
+            const path = line.querySelector(".service-line")
+            const style = getComputedStyle(path)
+            return {
+                name: text(row.querySelector(".service-name")), engine: text(row.querySelector(".service-engine")),
+                note: text(row.querySelector(".service-note")),
+                sparks: [...row.querySelectorAll("[data-reading=sparks] a")].map(link => [text(link), link.getAttribute("href")]),
+                ...Object.fromEntries(["speed", "running", "waiting", "first_token", "cache"].map(key =>
+                    [key, text(row.querySelector('[data-reading="' + key + '"]'))])),
+                path: path.getAttribute("d"), average: line.querySelector(".average-band").getAttribute("d"),
+                stroke: [style.stroke, style.strokeDasharray], opacity: Number(getComputedStyle(line).opacity)
+            }
+        })
+        return {rows, note: text(document.querySelector("#coverage")), lines: lines.size,
+            figures: Object.fromEntries([...document.querySelectorAll("[data-cluster]")]
+                .map(item => [item.dataset.cluster, text(item)])),
+            content: document.documentElement.scrollWidth}
+    """)
+
+
 def press(browser: Browser, keys: str) -> None:
     browser.command(browser.element("#timeline") + "/value", {"text": keys})
 
@@ -80,6 +107,20 @@ def selected(browser: Browser, key: str, width: int, agent: str = "") -> dict:
     if state["width"] != width or state["content"] > width:
         raise AssertionError(f'Expected {width}px layout, got {state["width"]}px with {state["content"]}px content')
     return state
+
+
+def capture(browser: Browser, path: Path) -> None:
+    browser.script("window.scrollTo({top: 0, behavior: 'instant'})")
+    metrics = browser.command("/goog/cdp/execute", {"cmd": "Page.getLayoutMetrics", "params": {}})
+    result = browser.command("/goog/cdp/execute", {
+        "cmd": "Page.captureScreenshot",
+        "params": {"format": "png", "captureBeyondViewport": True,
+                   "clip": {**metrics["cssContentSize"], "scale": 1}},
+    })
+    png = base64.b64decode(result["data"], validate=True)
+    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise AssertionError("Expected a complete browser capture")
+    path.write_bytes(png)
 
 
 def disconnected(browser: Browser) -> str:
