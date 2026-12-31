@@ -178,9 +178,10 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def do_GET(self) -> None:
-        record({"port": self.server.server_port, "path": self.path, "method": self.command, "kind": self.kind,
-                "auth": bool(self.headers.get("Authorization") or self.headers.get("Cookie")), "at": time.time()})
         options = self.behavior()
+        record({"port": self.server.server_port, "path": self.path, "method": self.command, "kind": self.kind,
+                "auth": bool(self.headers.get("Authorization") or self.headers.get("Cookie")), "pid": os.getpid(),
+                "owner": options.get("owner"), "at": time.time()})
         with self.lock:
             if self.path != "/v1/models":
                 type(self).reads += 1
@@ -261,28 +262,41 @@ def forward(arguments: list[str]) -> None:
             threading.Thread(target=relay, args=pair, daemon=True).start()
 
 
-def listening(port: int) -> bool:
-    rows = [row.split() for table in ("tcp", "tcp6") for row in Path("/proc/net", table).read_text().splitlines()[1:]]
-    return any(row[3] == "0A" and int(row[1].rsplit(":", 1)[1], 16) == port for row in rows)
+def listening(port: int, host: str | None = None) -> bool:
+    tables, address = ("tcp", "tcp6"), None
+    if host is not None:
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        tables = ("tcp6",) if family == socket.AF_INET6 else ("tcp",)
+        packed = socket.inet_pton(family, host)
+        address = "".join(f"{word:08X}" for word, in struct.iter_unpack("=I", packed))
+    for table in tables:
+        for line in Path("/proc/net", table).read_text().splitlines()[1:]:
+            _, local, _, state, *_ = line.split()
+            ip, number = local.split(":")
+            if state == "0A" and int(number, 16) == port and (address is None or ip == address):
+                return True
+    return False
 
 
-def await_listener(port: int, expected: bool) -> None:
+def await_listener(port: int, expected: bool, host: str | None = None) -> None:
     deadline = time.monotonic() + 10
-    while listening(port) != expected:
+    while listening(port, host) != expected:
         if time.monotonic() > deadline:
-            raise TimeoutError(f"Port {port} did not change")
+            raise TimeoutError(f"Listener {host or '*'}:{port} did not change")
         time.sleep(0.01)
 
 
 def spawn(program: str, port: int, options: list[str], user: int) -> None:
     if program == "docker-proxy":
         command = ["docker-proxy", "/engines.py", "forward", "-host-port", str(port), *options]
+        host = options[options.index("-host-ip") + 1]
     else:
         subcommand = [] if program in ("llama-server", "unrelated") else ["serve"]
         command = ["python3", str(PROGRAMS / program), *subcommand, "--port", str(port), *options]
+        host = options[options.index("--host") + 1] if "--host" in options else "0.0.0.0"
     subprocess.Popen(command, executable=sys.executable, start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, user=user, group=user)
-    await_listener(port, True)
+    await_listener(port, True, host)
 
 
 def halt(port: int) -> None:
@@ -339,6 +353,13 @@ def bridge(address: str, process: str) -> None:
 def control(mode: str, arguments: list[str]) -> None:
     if mode == "journal":
         print(JOURNAL.read_text(), end="")
+    elif mode == "listeners":
+        print(json.dumps([host for host in arguments[1:] if listening(int(arguments[0]), host)]))
+    elif mode == "cold-proxy":
+        for host in ("127.0.0.1", "::1"):
+            with socket.create_connection((host, int(arguments[0])), timeout=5) as client:
+                if client.recv(1):
+                    raise AssertionError(f"Unexpected data through cold proxy on {host}")
     elif mode == "bridge":
         bridge(*arguments)
     elif mode == "configure":
