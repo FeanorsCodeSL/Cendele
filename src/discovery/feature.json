@@ -7,7 +7,6 @@
             "panel.blood"
         ],
         "hooks": {
-            "overview_panels": "panels.push(discovery_panel(\"\"))",
             "detail_panels": "panels.push(discovery_panel(id))"
         }
     },
@@ -19,17 +18,23 @@
             "local.blood",
             "inventory.blood",
             "metrics.blood",
+            "engines.blood",
+            "requests.blood",
             "native/discovery.c",
             "native/discovery.h",
             "native/listeners.c",
-            "native/peers.c"
+            "native/peers.c",
+            "native/candidates.c",
+            "native/processes.c"
         ],
         "extern": "discovery.ffi",
         "link": {
             "c_sources": [
                 "native/discovery.c",
                 "native/listeners.c",
-                "native/peers.c"
+                "native/peers.c",
+                "native/candidates.c",
+                "native/processes.c"
             ]
         },
         "hooks": {

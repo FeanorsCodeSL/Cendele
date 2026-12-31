@@ -9,6 +9,7 @@ priv fn measured_keys(sample: Observation) -> Vec<str> {
     if sensors.gpu_watts.is_some() { keys.push("gpu_watts") }
     if sensors.gpu_celsius.is_some() { keys.push("gpu_celsius") }
     if sensors.system_celsius.is_some() { keys.push("system_celsius") }
+    if sensors.agent_memory.is_some() { keys.push("agent_memory") }
     if sensors.memory_stall_pct.is_some() { keys.push("memory_stall_pct") }
     for path in sensors.network {
         let prefix = "network/${path.transport}/${path.port}"
@@ -21,6 +22,8 @@ priv fn measured_keys(sample: Observation) -> Vec<str> {
         for engine in service.engines {
             let prefix = "service/${service.endpoint}/${service.generation}/${engine.scope}"
             if engine.tokens.is_some() { keys.push("$prefix/tokens") }
+            if engine.completed.is_some() { keys.push("$prefix/completed") }
+            if engine.running.is_some() { keys.push("$prefix/running") }
             if engine.waiting.is_some() { keys.push("$prefix/waiting") }
             if engine.cache.is_some() { keys.push("$prefix/cache") }
             if engine.first_count.is_some() { keys.push("$prefix/first_count") }

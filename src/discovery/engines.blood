@@ -1,0 +1,574 @@
+namespace registration
+
+@derive(std.Json)
+priv struct SlotRecord { id: u64, task: i64, decoded: u64 }
+
+@derive(std.Json)
+priv struct LiveCounters {
+    started: bool = false
+    total: u64 = 0
+    sum: u64 = 0
+    slots: Vec<SlotRecord> = Vec.new()
+}
+
+@derive(std.Json)
+priv struct SlotProgress { n_decoded: u64 }
+
+@derive(std.Json)
+priv struct SlotReport {
+    id: u64
+    is_processing: bool
+    id_task: Option<i64> = .None
+    next_token: Vec<SlotProgress> = Vec.new()
+}
+
+@derive(std.Json)
+priv struct RankLoad {
+    dp_rank: u64 = 0
+    num_running_reqs: Option<u64> = .None
+    num_waiting_reqs: Option<u64> = .None
+    token_usage: Option<f64> = .None
+}
+
+@derive(std.Json)
+priv struct LoadReport {
+    version: str
+    process_start_time: Option<f64> = .None
+    loads: Vec<RankLoad>
+}
+
+@derive(std.Json)
+priv struct OwnedCard { owned_by: str = "" }
+
+@derive(std.Json)
+priv struct OwnedInventory { data: Vec<OwnedCard> }
+
+@derive(std.Json)
+priv struct CardStatus { value: str = "loaded" }
+
+@derive(std.Json)
+priv struct RoutedCard { id: str, status: CardStatus = CardStatus {} }
+
+@derive(std.Json)
+priv struct RoutedInventory { data: Vec<RoutedCard> }
+
+@derive(std.Json)
+priv struct LoadedModel { name: str }
+
+@derive(std.Json)
+priv struct LoadedModels { models: Vec<LoadedModel> }
+
+priv struct Metric { name: str, role: str, label: str = "", value: str = "" }
+
+priv struct Exposition {
+    prefix: str
+    path: str
+    metrics: Vec<Metric>
+    labels: Vec<str> = Vec.new()
+    extra_labels: bool = false
+}
+
+priv struct Label { name: str, value: str }
+
+priv struct Sample { labels: Vec<Label>, value: f64 }
+
+priv struct Reading {
+    role: str
+    part: str
+    rank: u64
+    value: f64
+    disputed: bool = false
+}
+
+priv struct Latency { key: str, series: Series }
+
+priv struct Scrape {
+    readings: Vec<Reading> = Vec.new()
+    latencies: Vec<Latency> = Vec.new()
+    latency_refused: bool = false
+}
+
+priv fn exposition(kind: str) -> Option<Exposition> {
+    match kind {
+        "vllm" | "nim-vllm" => .Some(Exposition { prefix: "vllm:", path: "/metrics", metrics: [] }),
+        "sglang" | "nim-sglang" => .Some(Exposition {
+            prefix: "sglang:", path: "/metrics", extra_labels: true
+            metrics: [
+                Metric { name: "sglang:realtime_tokens_total", role: "tokens", label: "mode", value: "decode" },
+                Metric { name: "sglang:num_running_reqs", role: "running" },
+                Metric { name: "sglang:num_queue_reqs", role: "waiting" },
+                Metric { name: "sglang:token_usage", role: "cache" },
+                Metric { name: "sglang:time_to_first_token_seconds_count", role: "first_count" },
+                Metric { name: "sglang:time_to_first_token_seconds_bucket", role: "bucket" }
+            ]
+        }),
+        "tensorfold" => .Some(Exposition {
+            prefix: "tensorfold:", path: "/metrics"
+            labels: ["mode", "pool", "model", "backend", "version", "instance"]
+            metrics: [
+                Metric { name: "tensorfold:scheduler_tokens_total", role: "tokens", label: "mode", value: "decode" },
+                Metric { name: "tensorfold:generation_tokens_total", role: "finished" },
+                Metric { name: "tensorfold:generation_tokens_running", role: "unfinished" },
+                Metric { name: "tensorfold:num_requests_running", role: "running" },
+                Metric { name: "tensorfold:num_requests_waiting", role: "waiting" },
+                Metric { name: "tensorfold:kv_pool_capacity_tokens", role: "capacity", label: "pool", value: "main" },
+                Metric { name: "tensorfold:kv_pool_available_tokens", role: "available", label: "pool", value: "main" },
+                Metric { name: "tensorfold:kv_pool_reclaimable_tokens", role: "reclaimable", label: "pool", value: "main" },
+                Metric { name: "tensorfold:time_to_first_token_seconds_count", role: "first_count" },
+                Metric { name: "tensorfold:time_to_first_token_seconds_bucket", role: "bucket" },
+                Metric { name: "tensorfold:process_start_time_seconds", role: "start" },
+                Metric { name: "tensorfold:server_info", role: "info" }
+            ]
+        }),
+        "ollama" => .Some(Exposition {
+            prefix: "ollama_", path: "/metrics"
+            metrics: [
+                Metric { name: "ollama_completion_tokens_total", role: "completed" },
+                Metric { name: "ollama_requests_running", role: "running" },
+                Metric { name: "ollama_requests_waiting", role: "waiting" },
+                Metric { name: "ollama_time_to_first_token_seconds_count", role: "first_count" },
+                Metric { name: "ollama_time_to_first_token_seconds_bucket", role: "bucket" }
+            ]
+        }),
+        "trtllm" => .Some(Exposition {
+            prefix: "trtllm_", path: "/prometheus/metrics"
+            labels: ["model_name", "engine_type", "pid", "dp_rank"]
+            metrics: [
+                Metric { name: "trtllm_generation_tokens_total", role: "completed" },
+                Metric { name: "trtllm_num_requests_running", role: "running" },
+                Metric { name: "trtllm_num_requests_waiting", role: "waiting" },
+                Metric { name: "trtllm_kv_cache_utilization", role: "cache" },
+                Metric { name: "trtllm_time_to_first_token_seconds_count", role: "first_count" },
+                Metric { name: "trtllm_time_to_first_token_seconds_bucket", role: "bucket" }
+            ]
+        }),
+        _ => .None
+    }
+}
+
+priv fn read_labels(text: str) -> Option<Vec<Label>> {
+    let labels = Vec.new<Label>()
+    let at: u64 = 0
+    while at < text.len() {
+        let equals = text.find_from("=\"", at) catch { _ => return .None }
+        let name = text[at..equals].trim()
+        if !safe_label(name, "_", 128) || label_value(labels, name).is_some() { return .None }
+        let start = equals + 2
+        let end = start
+        while end < text.len() && text.byte(end) != '"' {
+            end += if text.byte(end) == '\\' { 2 } else { 1 }
+        }
+        if end >= text.len() { return .None }
+        labels.push(Label { name, value: text[start..end].clone() })
+        at = end + 1
+        if at < text.len() {
+            if text.byte(at) != ',' { return .None }
+            at += 1
+        }
+    }
+    .Some(labels)
+}
+
+priv fn label_value(labels: Vec<Label>, name: str) -> Option<str> {
+    for label in labels {
+        if label.name == name { return .Some(label.value.clone()) }
+    }
+    .None
+}
+
+priv fn metric_end(line: str) -> u64 {
+    let end: u64 = 0
+    while end < line.len() && line.byte(end) != '{' && line.byte(end) > ' ' { end += 1 }
+    end
+}
+
+priv fn read_sample(line: str, end: u64) -> Option<Sample> {
+    let labels = Vec.new<Label>()
+    let rest = end
+    if end < line.len() && line.byte(end) == '{' {
+        let close = line.len()
+        while close > end && line.byte(close - 1) != '}' { close -= 1 }
+        if close == end { return .None }
+        let .Some(parsed) = read_labels(line[end + 1..close - 1]) else { return .None }
+        labels = parsed
+        rest = close
+    }
+    let value = std.num.parse_f64(line[rest..].trim()) catch { _ => return .None }
+    .Some(Sample { labels, value })
+}
+
+priv fn known_labels(format: Exposition, role: str, labels: Vec<Label>) -> bool {
+    for label in labels {
+        if label.name == "le" {
+            if role != "bucket" { return false }
+        } else if !format.extra_labels && !format.labels.contains(label.name) { return false }
+    }
+    true
+}
+
+priv fn scheduler_rank(labels: Vec<Label>) -> Option<u64> {
+    let rank: u64 = 0
+    for name in ["pp_rank", "tp_rank"] {
+        let place = std.num.parse_u64(label_value(labels, name) ?? "0") catch { _ => return .None }
+        if place > 65535 { return .None }
+        rank = rank * 65536 + place
+    }
+    .Some(rank)
+}
+
+priv fn record_reading(mut scrape: Scrape, reading: Reading) -> bool {
+    for i in 0..scrape.readings.len() {
+        if scrape.readings[i].role != reading.role || scrape.readings[i].part != reading.part { continue }
+        if reading.rank < scrape.readings[i].rank { scrape.readings[i] = reading.clone() }
+        else if reading.rank == scrape.readings[i].rank &&
+                (reading.disputed || reading.value != scrape.readings[i].value) {
+            scrape.readings[i].disputed = true
+        }
+        return true
+    }
+    if scrape.readings.len() == 64 { return false }
+    scrape.readings.push(reading.clone())
+    true
+}
+
+priv fn record_latency(mut scrape: Scrape, role: str, sample: Sample) -> bool {
+    let .Some(count) = unsigned_count(sample.value) else {
+        scrape.latency_refused = true
+        return true
+    }
+    let key = ""
+    for label in sample.labels {
+        if label.name != "le" { key = "$key${label.name}=\"${label.value}\"," }
+    }
+    let index = scrape.latencies.len()
+    for i in 0..scrape.latencies.len() {
+        if scrape.latencies[i].key == key { index = i }
+    }
+    if index == scrape.latencies.len() {
+        if index == 64 { return false }
+        scrape.latencies.push(Latency { key, series: Series { value: Engine { scope: "service" } } })
+    }
+    if role == "bucket" {
+        if !accept_bucket(mut scrape.latencies[index].series, label_value(sample.labels, "le") ?? "", count) {
+            scrape.latencies[index].series.bad_buckets = true
+        }
+        return true
+    }
+    if scrape.latencies[index].series.value.first_count is .Some(old) && old != count { scrape.latency_refused = true }
+    scrape.latencies[index].series.value.first_count = .Some(count)
+    true
+}
+
+priv fn add_latencies(mut engine: Engine, mut scrape: Scrape) {
+    if scrape.latency_refused || scrape.latencies.is_empty() { return }
+    let count: u64 = 0
+    let buckets = Vec.new<Bucket>()
+    let complete = true
+    for i in 0..scrape.latencies.len() {
+        let .Some(part) = scrape.latencies[i].series.value.first_count else { return }
+        count += part
+        if scrape.latencies[i].series.bad_buckets ||
+           !complete_buckets(mut scrape.latencies[i].series.value) { complete = false }
+        if !complete { continue }
+        let current = scrape.latencies[i].series.value.buckets.clone()
+        if i == 0 {
+            buckets = current
+            continue
+        }
+        if current.len() != buckets.len() {
+            complete = false
+            continue
+        }
+        for j in 0..current.len() {
+            if current[j].upper_seconds != buckets[j].upper_seconds { complete = false }
+            else { buckets[j].count += current[j].count }
+        }
+    }
+    engine.first_count = .Some(count)
+    if complete { engine.buckets = buckets }
+}
+
+priv fn reported(scrape: Scrape, role: str) -> bool {
+    for reading in scrape.readings {
+        if reading.role == role { return true }
+    }
+    false
+}
+
+priv fn total_count(scrape: Scrape, role: str) -> Option<u64> {
+    if !reported(scrape, role) { return .None }
+    let total: u64 = 0
+    for reading in scrape.readings {
+        if reading.role != role { continue }
+        let .Some(count) = unsigned_count(reading.value) else { return .None }
+        if reading.disputed { return .None }
+        total += count
+    }
+    .Some(total)
+}
+
+priv fn fullest_cache(scrape: Scrape) -> Option<f64> {
+    let fullest: Option<f64> = .None
+    for reading in scrape.readings {
+        if reading.role != "cache" { continue }
+        if reading.disputed || !in_range(.Some(reading.value), 0.0, 1.0) { return .None }
+        if reading.value >= (fullest ?? 0.0) { fullest = .Some(reading.value) }
+    }
+    fullest
+}
+
+priv fn pool_use(scrape: Scrape) -> Option<f64> {
+    let .Some(capacity) = total_count(scrape, "capacity") else { return .None }
+    let .Some(available) = total_count(scrape, "available") else { return .None }
+    let .Some(reclaimable) = total_count(scrape, "reclaimable") else { return .None }
+    if capacity == 0 || available + reclaimable > capacity { return .None }
+    .Some((capacity - available - reclaimable).to_f64() / capacity.to_f64())
+}
+
+priv fn add_increase(mut live: LiveCounters, increase: u64) -> Option<u64> {
+    let limit: u64 = 9007199254740991
+    live.total = std.num.min(live.total + increase, limit + 1)
+    if live.total > limit { return .None }
+    .Some(live.total)
+}
+
+priv fn count_sum(mut live: LiveCounters, sum: u64) -> Option<u64> {
+    let previous = if live.started { live.sum } else { sum }
+    live.started = true
+    live.sum = sum
+    if sum < previous { return .None }
+    add_increase(mut live, sum - previous)
+}
+
+priv fn accept_start(value: f64) -> str {
+    if value > 0.0 && value <= 99999999999.0 { return "$value" }
+    ""
+}
+
+priv fn has_prefix(body: str, prefix: str) -> bool {
+    for line in body.lines() {
+        if line.starts_with(prefix) || line.starts_with("# HELP $prefix") ||
+           line.starts_with("# TYPE $prefix") { return true }
+    }
+    false
+}
+
+priv fn metric_index(format: Exposition, name: str) -> Option<u64> {
+    for i in 0..format.metrics.len() {
+        if format.metrics[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn read_exposition(kind: str, format: Exposition, body: str, mut live: LiveCounters) -> ServiceMetrics {
+    if !body.ends_with("\n") { return ServiceMetrics {} }
+    let result = ServiceMetrics {}
+    let scrape = Scrape {}
+    let samples: u64 = 0
+    for line in body.lines() {
+        if !line.starts_with(format.prefix) { continue }
+        let end = metric_end(line)
+        let name = line[0..end].clone()
+        let .Some(index) = metric_index(format, name) else { continue }
+        samples += 1
+        if line.len() > 2048 || samples > 4096 { return ServiceMetrics {} }
+        let .Some(sample) = read_sample(line, end) else { return ServiceMetrics {} }
+        let role = format.metrics[index].role.clone()
+        let filter = format.metrics[index].label.clone()
+        if !filter.is_empty() && label_value(sample.labels, filter) != .Some(format.metrics[index].value.clone()) { continue }
+        let model = label_value(sample.labels, if role == "info" { "model" } else { "model_name" }) ?? ""
+        if display_name(model) {
+            if replaced(result.model, model) { return ServiceMetrics {} }
+            result.model = model
+        }
+        let known = known_labels(format, role, sample.labels)
+        if role == "first_count" || role == "bucket" {
+            if !known { scrape.latency_refused = true }
+            else if !record_latency(mut scrape, role, sample) { return ServiceMetrics {} }
+            continue
+        }
+        if !(label_value(sample.labels, "priority") ?? "").is_empty() { continue }
+        let rank = scheduler_rank(sample.labels)
+        let kept = record_reading(mut scrape, Reading {
+            role
+            part: label_value(sample.labels, "dp_rank") ?? ""
+            rank: rank ?? 0
+            value: sample.value
+            disputed: !known || rank.is_none() || !std.f64.is_finite(sample.value)
+        })
+        if !kept { return ServiceMetrics {} }
+    }
+    for reading in scrape.readings {
+        if reading.role == "start" && !reading.disputed { result.start = accept_start(reading.value) }
+    }
+    let engine = Engine {
+        scope: "service"
+        tokens: total_count(scrape, "tokens")
+        completed: total_count(scrape, "completed")
+        running: total_count(scrape, "running")
+        waiting: total_count(scrape, "waiting")
+        cache: if reported(scrape, "capacity") { pool_use(scrape) } else { fullest_cache(scrape) }
+    }
+    if reported(scrape, "tokens") { result.counting = "$kind:counter" }
+    else if reported(scrape, "completed") { result.counting = "$kind:completed" }
+    else if total_count(scrape, "finished") is .Some(finished) && total_count(scrape, "unfinished") is .Some(unfinished) {
+        engine.tokens = count_sum(mut live, finished + unfinished)
+        result.counting = "$kind:increases"
+    }
+    add_latencies(mut engine, mut scrape)
+    if engine.tokens.is_some() || engine.completed.is_some() || engine.running.is_some() ||
+       engine.waiting.is_some() || engine.cache.is_some() || engine.first_count.is_some() {
+        result.engines.push(engine)
+    }
+    result
+}
+
+priv fn read_slots(kind: str, body: str, mut live: LiveCounters) -> ServiceMetrics {
+    let slots = std.json.decode<Vec<SlotReport>>(body) catch { _ => return ServiceMetrics {} }
+    if slots.is_empty() || slots.len() > 256 { return ServiceMetrics {} }
+    let seen = Vec.new<u64>()
+    let active = Vec.new<SlotRecord>()
+    let increase: u64 = 0
+    for slot in slots {
+        if seen.contains(slot.id) { return ServiceMetrics {} }
+        seen.push(slot.id)
+        if !slot.is_processing { continue }
+        let .Some(task) = slot.id_task else { return ServiceMetrics {} }
+        if slot.next_token.len() != 1 || slot.next_token[0].n_decoded > 2147483647 || active.len() == 64 {
+            return ServiceMetrics {}
+        }
+        let decoded = slot.next_token[0].n_decoded
+        let base: u64 = if live.started { 0 } else { decoded }
+        for old in live.slots {
+            if old.id == slot.id && old.task == task { base = std.num.min(old.decoded, decoded) }
+        }
+        increase += decoded - base
+        active.push(SlotRecord { id: slot.id, task, decoded })
+    }
+    let running = active.len()
+    live.started = true
+    live.slots = active
+    let tokens = add_increase(mut live, increase)
+    ServiceMetrics {
+        engines: [Engine { scope: "service", tokens, running: .Some(running) }]
+        counting: "$kind:slots"
+        recognised: true
+    }
+}
+
+priv fn scrape_is_safe(version: str) -> bool {
+    let release = version.split("+")
+    let parts = release[0].split(".")
+    if parts.len() < 3 { return false }
+    let major = std.num.parse_u64(parts[0]) catch { _ => return false }
+    let minor = std.num.parse_u64(parts[1]) catch { _ => return false }
+    let digits: u64 = 0
+    while digits < parts[2].len() && parts[2].byte(digits) >= '0' && parts[2].byte(digits) <= '9' { digits += 1 }
+    let patch = std.num.parse_u64(parts[2][0..digits]) catch { _ => return false }
+    if major != 1 { return major > 1 }
+    if minor != 0 { return true }
+    if patch != 1 { return patch > 1 }
+    digits == parts[2].len() && (parts.len() == 3 || parts[3].starts_with("post"))
+}
+
+priv fn record_load(mut scrape: Scrape, role: str, rank: u64, value: Option<f64>) -> bool {
+    record_reading(mut scrape, Reading {
+        role: role.clone()
+        part: "$rank"
+        rank: 0
+        value: value ?? 0.0
+        disputed: value.is_none()
+    })
+}
+
+priv fn read_loads(body: str) -> ServiceMetrics {
+    let report = std.json.decode<LoadReport>(body) catch { _ => return ServiceMetrics {} }
+    if report.loads.len() > 16 { return ServiceMetrics {} }
+    let result = ServiceMetrics { recognised: true }
+    if safe_label(report.version, "._-+", 64) { result.version = report.version.clone() }
+    result.limited = .Some(if scrape_is_safe(result.version) { "metrics-off" } else { "upgrade" })
+    result.start = accept_start(report.process_start_time ?? 0.0)
+    let scrape = Scrape {}
+    for load in report.loads {
+        let running: Option<f64> = .None
+        let waiting: Option<f64> = .None
+        if load.num_running_reqs is .Some(count) { running = .Some(count.to_f64()) }
+        if load.num_waiting_reqs is .Some(count) { waiting = .Some(count.to_f64()) }
+        if !record_load(mut scrape, "running", load.dp_rank, running) ||
+           !record_load(mut scrape, "waiting", load.dp_rank, waiting) ||
+           !record_load(mut scrape, "cache", load.dp_rank, load.token_usage) { return ServiceMetrics {} }
+    }
+    let engine = Engine {
+        scope: "service"
+        running: total_count(scrape, "running")
+        waiting: total_count(scrape, "waiting")
+        cache: fullest_cache(scrape)
+    }
+    if engine.running.is_some() || engine.waiting.is_some() || engine.cache.is_some() { result.engines.push(engine) }
+    result
+}
+
+priv fn read_engine(kind: str, path: str, body: str, mut live: LiveCounters) -> ServiceMetrics {
+    let result = ServiceMetrics {}
+    if body.len() <= 262144 {
+        let sglang = kind == "sglang" || kind == "nim-sglang"
+        let openai = sglang || kind == "vllm" || kind == "nim-vllm"
+        if path == "/slots" && (kind == "llamacpp" || kind == "ollama") {
+            result = read_slots(kind, body, mut live)
+        } else if path == "/v1/loads" && sglang {
+            result = read_loads(body)
+        } else if exposition(kind) is .Some(format) && (path == format.path || (openai && path == "/v1/metrics")) {
+            if format.metrics.is_empty() {
+                result = parse_metrics(body)
+                result.counting = "$kind:counter"
+            } else { result = read_exposition(kind, format, body, mut live) }
+            result.recognised = has_prefix(body, format.prefix)
+        }
+    }
+    result.kind = kind.clone()
+    result
+}
+
+priv fn identify_engine(inventory: str, server: str) -> str {
+    if inventory.len() > 65536 { return "" }
+    let models = std.json.decode<OwnedInventory>(inventory) catch { _ => return "" }
+    let owner = ""
+    for card in models.data {
+        if card.owned_by.is_empty() || replaced(owner, card.owned_by) { return "" }
+        owner = card.owned_by.clone()
+    }
+    let kind = match owner {
+        "vllm" | "sglang" | "tensorfold" | "llamacpp" => owner.clone(),
+        "tensorrt_llm" => "trtllm",
+        _ => ""
+    }
+    let announced = match std.text.ascii_lower_str(server.trim()) {
+        "llama.cpp" => "llamacpp",
+        "tensorfold" => "tensorfold",
+        _ => ""
+    }
+    if replaced(announced, kind) { return "" }
+    kind
+}
+
+priv fn engine_names(kind: str, body: str) -> Vec<str> {
+    if body.len() > 65536 || exposition(kind).is_none() && kind != "llamacpp" { return [] }
+    let names = Vec.new<str>()
+    if kind == "llamacpp" {
+        let served = std.json.decode<RoutedInventory>(body) catch { _ => return names }
+        for card in served.data {
+            if card.status.value == "loaded" || card.status.value == "sleeping" { keep_name(mut names, card.id) }
+        }
+        return names
+    }
+    if kind != "ollama" { return model_names("", body) }
+    let loaded = std.json.decode<LoadedModels>(body) catch { _ => return names }
+    for model in loaded.models {
+        let parts = model.name.split("/")
+        if parts.len() == 3 && !parts[0].starts_with(".") && (parts[0].contains(".") || parts[0].contains(":")) {
+            keep_name(mut names, "${parts[1]}/${parts[2]}")
+        } else { keep_name(mut names, model.name) }
+    }
+    names.sort()
+    names
+}

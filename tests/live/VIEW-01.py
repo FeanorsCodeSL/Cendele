@@ -1,4 +1,3 @@
-import base64
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +10,7 @@ from agents import report, snapshot
 from chromium import Browser, dashboard
 from history import connection, row
 from hub import Hub, installation, native_arch, wait_until
-from overview import LEFT, Reporter, disconnected, press, screen, selected, service, viewport
+from overview import LEFT, Reporter, capture, disconnected, models, press, screen, selected, service, viewport
 from web import Client
 
 STORY = "STORY:VIEW-01"
@@ -113,20 +112,6 @@ def observe_slowdown(data: dict) -> int:
     return slot
 
 
-def capture(browser: Browser, name: str) -> None:
-    browser.script("window.scrollTo({top: 0, behavior: 'instant'})")
-    metrics = browser.command("/goog/cdp/execute", {"cmd": "Page.getLayoutMetrics", "params": {}})
-    result = browser.command("/goog/cdp/execute", {
-        "cmd": "Page.captureScreenshot",
-        "params": {"format": "png", "captureBeyondViewport": True,
-                   "clip": {**metrics["cssContentSize"], "scale": 1}},
-    })
-    png = base64.b64decode(result["data"], validate=True)
-    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise AssertionError("Expected a complete browser capture")
-    (OUTPUT / f"{name}.png").write_bytes(png)
-
-
 def trace(browser: Browser, data: dict) -> dict:
     slot = observe_slowdown(data)
     key = f'{data["boot"]}.{slot}'
@@ -139,9 +124,13 @@ def trace(browser: Browser, data: dict) -> dict:
         raise AssertionError("Slowdown not in the last minute of the timeline")
     press(browser, LEFT * steps)
     view = selected(browser, key, 1376)
-    for field, value in (("tokens_per_second", "9"), ("waiting", "6"), ("cache_pct", "87.5"), ("p95_ms", "350")):
+    for field, value in (("tokens_per_second", "9"), ("waiting", "6")):
         if view["metrics"][field].split()[0] != value:
             raise AssertionError(f'Unexpected selected {field} display: {view["metrics"][field]}')
+    model, = models(browser)["rows"]
+    for field, value in (("speed", "9 tokens/s"), ("waiting", "6"), ("cache", "87.5 %"), ("first_token", "350 ms")):
+        if model[field] != value:
+            raise AssertionError(f"Unexpected selected {field} in the model row: {model[field]}")
     if view["cards"][worker]["stalls"] != "18.75 %":
         raise AssertionError("The overview lost the selected memory stall on the second Spark")
     for width, label in ((1376, "desktop"), (390, "phone")):
@@ -151,7 +140,7 @@ def trace(browser: Browser, data: dict) -> dict:
         pressure = detail["cards"][worker]
         if (pressure["memory"], pressure["stalls"]) != ("6 GiB", "18.75 %"):
             raise AssertionError("The second Spark did not show the selected memory pressure")
-        capture(browser, f"{label}-memory")
+        capture(browser, OUTPUT / f"{label}-memory.png")
         browser.click('a[href*="/?at="]:not([aria-label])')
         returned = selected(browser, key, width)
         gap = returned["cards"][third]
@@ -159,8 +148,10 @@ def trace(browser: Browser, data: dict) -> dict:
             raise AssertionError("The third Spark must show a gap at the selected second")
         if detail["time"] != view["time"] or returned["time"] != view["time"]:
             raise AssertionError("Navigating or resizing changed the selected time")
-        capture(browser, label)
-    return {"selected": view["time"], "metrics": view["metrics"], "coverage": view["coverage"],
+        capture(browser, OUTPUT / f"{label}.png")
+    return {"selected": view["time"], "metrics": view["metrics"],
+            "model": {field: model[field] for field in ("name", "engine", "speed", "waiting", "cache", "first_token")},
+            "coverage": view["coverage"],
             "spark_2": {"available": pressure["memory"], "stalls": pressure["stalls"]},
             "spark_3": "Gap", "widths": [1376, 390]}
 
@@ -179,7 +170,7 @@ def main() -> None:
                 browser.click("#back-live")
                 try:
                     warning = disconnected(browser)
-                    capture(browser, "disconnected")
+                    capture(browser, OUTPUT / "disconnected.png")
                 finally:
                     connection(browser, False)
                 wait_until(lambda: screen(browser)["time"].startswith("Live"), "Waiting for reconnection")

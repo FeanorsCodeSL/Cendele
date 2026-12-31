@@ -14,6 +14,11 @@ NVML_DRIVER = r"""
 #include <unistd.h>
 
 static int device;
+
+__attribute__((constructor)) static void loaded(void) {
+    close(open("/tmp/nvml-loaded", O_CREAT | O_WRONLY, 0600));
+}
+
 typedef struct { unsigned gpu, memory; } utilization;
 
 int nvmlInit_v2(void) { return 0; }
@@ -76,6 +81,26 @@ echo '4: ACTIVE' > infiniband/mlx5_0/ports/1/state
 echo '1: DOWN' > infiniband/mlx5_0/ports/2/state
 """
 
+LAYOUTS = {1: (2600, 2416), 2: (2608, 2424)}
+
+LIVE_PAGE = """
+import os
+import struct
+import sys
+import time
+size, power, lag, busy, watts, temperature, waits = map(int, sys.argv[1:])
+page = os.open("gb10", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+os.ftruncate(page, size)
+while True:
+    now = time.monotonic_ns()
+    for offset, stamp, value in ((1976, now, busy), (2296, now, temperature), (power, now - lag, watts)):
+        os.pwrite(page, struct.pack("<QI", stamp, value), offset)
+    print("written", flush=True)
+    while waits and not os.path.exists("advance"):
+        time.sleep(0.05)
+    time.sleep(0.2)
+"""
+
 PANEL = """
 const card = document.querySelector('article[data-agent="' + arguments[0] + '"]')
 const agent = window.cendele.snapshot?.agents.find(row => row.id === arguments[0])
@@ -124,6 +149,21 @@ with open("gb10", "r+b", buffering=0) as output:
                "-w", "/fixture", self.builder, "python3", "-c", writer, str(timestamp), str(busy),
                str(milliwatts), str(int(celsius * 256)))
 
+    @contextmanager
+    def live_page(self, layout: int, busy: int, milliwatts: int, celsius: float, *,
+                  size: int = 0, power_lag: int = 0, waits: bool = False) -> Iterator[None]:
+        fitted, power = LAYOUTS[layout]
+        self.change("rm -f gb10 advance")
+        writer = docker("run", "-d", "--network", "none", "-v", f"{self.volume}:/fixture",
+                        "-w", "/fixture", self.builder, "python3", "-c", LIVE_PAGE, str(size or fitted),
+                        str(power), str(power_lag * 10**9), str(busy), str(milliwatts), str(int(celsius * 256)), str(int(waits)))
+        try:
+            wait_until(lambda: "written" in docker("logs", writer), "Waiting for the GPU telemetry page")
+            yield
+        finally:
+            docker("rm", "-fv", writer)
+            self.change("rm -f gb10")
+
 
 @contextmanager
 def sensor_tree() -> Iterator[Sensors]:
@@ -141,11 +181,13 @@ def sensor_tree() -> Iterator[Sensors]:
 
 @contextmanager
 def monitor(admin: Client, name: str, sensors: Sensors | None = None, *,
-            gpu: bool = False, slow: bool = False) -> Iterator[NativeAgent]:
+            gpu: bool = False, slow: bool = False, modules: bool = False) -> Iterator[NativeAgent]:
     with native_agent(admin.hub.network) as agent:
         agent.pair(issue_code(admin, name), admin.hub.issuer_digest())
         if sensors:
             agent.options.extend(["-v", f"{sensors.volume}:/sys/class:ro"])
+        if sensors and modules:
+            agent.options.extend(["-v", f"{sensors.volume}:/sys/module:ro"])
         if gpu:
             agent.options.extend(["-e", "LD_LIBRARY_PATH=/sys/class"])
         if slow:
@@ -155,7 +197,7 @@ def monitor(admin: Client, name: str, sensors: Sensors | None = None, *,
 
 
 def observe(admin: Client, name: str, after: int = 0,
-            ready: Callable[[dict], bool] | None = None) -> dict:
+            ready: Callable[[dict], bool] | None = None, timeout: int = 15) -> dict:
     found = {}
 
     def reported() -> bool:
@@ -168,8 +210,29 @@ def observe(admin: Client, name: str, after: int = 0,
                 return True
         return False
 
-    wait_until(reported, f"Waiting for {name} to report hardware")
+    wait_until(reported, f"Waiting for {name} to report hardware", timeout)
     return found
+
+
+def agent_memory_text(browser: Browser, identity: str) -> str:
+    return browser.script("""
+        const card = document.querySelector('article[data-agent="' + arguments[0] + '"]')
+        const target = card.querySelector('[data-hardware-field="agent_memory"]')
+        return target.getClientRects().length ? target.closest("div").innerText.replace(/\\s+/g, " ").trim() : ""
+    """, identity)
+
+
+def resident_bytes(agent: NativeAgent) -> int:
+    status = docker("exec", agent.container, "cat", "/proc/1/status")
+    line, = [line for line in status.splitlines() if line.startswith("VmRSS:")]
+    return int(line.split()[1]) * 1024
+
+
+def driver_text(browser: Browser, identity: str) -> str:
+    return browser.script("""
+        const target = document.querySelector('article[data-agent="' + arguments[0] + '"] [data-gpu-driver]')
+        return target.getClientRects().length ? target.innerText.trim() : ""
+    """, identity)
 
 
 def panel(browser: Browser, identity: str, minimum_tick: int = 1) -> dict:

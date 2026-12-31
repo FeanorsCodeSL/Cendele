@@ -62,3 +62,79 @@ test "memory bytes and service outage duration enforce JavaScript safe integer b
     }
     assert !valid_observation(bad_missing)
 }
+
+test "engine, driver and group evidence survive re-encoding and stay optional" {
+    let source = r#"{"version":1,"generation":"a","sequence":1,"tick":1,"timestamp":1,"measurements":{},"services":[{"endpoint":"127.0.0.1:30000","generation":"run-1","names":["Acorn"],"engines":[{"scope":"0","completed":9007199254740992,"running":0}],"available":true,"kind":"sglang","limited":"metrics-off","coordination":29500}],"peers":[{"local_ip":"10.0.0.1","local_port":29500,"remote_ip":"10.0.0.2","remote_port":51000,"worker":true,"kind":"sglang"}],"driver":{"version":"580.196.11","source":"shared","support":"supported"}}"#
+    let .Some(sample) = read_contract_sample(source) else {
+        assert false
+        return
+    }
+    assert valid_observation(sample)
+    let encoded = std.json.encode(sample)
+    assert encoded == source
+
+    let earlier = r#"{"version":1,"generation":"a","sequence":1,"tick":1,"timestamp":1,"measurements":{},"services":[{"endpoint":"127.0.0.1:8000","generation":"run-1","names":[],"engines":[{"scope":"0","tokens":4}],"available":true}],"peers":[{"local_ip":"10.0.0.1","local_port":29501,"remote_ip":"10.0.0.2","remote_port":51000,"worker":false}]}"#
+    let .Some(plain) = read_contract_sample(earlier) else {
+        assert false
+        return
+    }
+    assert valid_observation(plain)
+    assert std.json.encode(plain) == earlier
+}
+
+priv fn accepts_contract(service: str, peer: str, driver: str) -> bool {
+    let text = r#"{"version":1,"generation":"a","sequence":1,"tick":1,"timestamp":1,"measurements":{},"services":[{"endpoint":"127.0.0.1:8000","generation":"run-1","names":[],"engines":[],"available":true"#
+    text.push(service)
+    text.push(r#"}],"peers":[{"local_ip":"10.0.0.1","local_port":29501,"remote_ip":"10.0.0.2","remote_port":51000,"worker":true"#)
+    text.push(peer)
+    text.push("}]")
+    text.push(driver)
+    text.push("}")
+    let .Some(sample) = read_contract_sample(text) else { return false }
+    valid_observation(sample)
+}
+
+test "unknown engine, limit, group and driver values are refused" {
+    assert accepts_contract("", "", "")
+    assert accepts_contract(r#","kind":"nim-vllm","coordination":65535"#, r#","kind":"tensorfold""#, "")
+    for service in [r#","kind":"other""#, r#","kind":"""#, r#","limited":"later""#,
+                    r#","coordination":0"#, r#","coordination":65536"#] {
+        assert !accepts_contract(service, "", "")
+    }
+    assert !accepts_contract("", r#","kind":"ollama""#, "")
+    assert accepts_contract("", "", r#","driver":{"version":"595.84","source":"nvml","support":"unsupported"}"#)
+    for driver in [r#","driver":{"version":"580/1","source":"nvml","support":"supported"}"#,
+                   r#","driver":{"version":"","source":"nvml","support":"supported"}"#,
+                   r#","driver":{"version":"580.142","source":"cuda","support":"supported"}"#,
+                   r#","driver":{"version":"580.142","source":"none","support":"maybe"}"#] {
+        assert !accepts_contract("", "", driver)
+    }
+}
+
+priv fn agent_memory_contract(measurements: str) -> str {
+    let text = r#"{"version":1,"generation":"a","sequence":1,"tick":1,"timestamp":1,"measurements":"#
+    text.push(measurements)
+    text.push(r#","services":[],"peers":[]}"#)
+    text
+}
+
+test "HOST-03 agent memory survives re-encoding, stays absent for older agents and refuses zero" {
+    for measurements in [r#"{"agent_memory":1}"#, r#"{"agent_memory":9007199254740991}"#, r#"{"gpu_pct":0.0}"#, "{}"] {
+        let source = agent_memory_contract(measurements)
+        let .Some(sample) = read_contract_sample(source) else {
+            assert false
+            return
+        }
+        assert valid_observation(sample)
+        assert std.json.encode(sample).contains("agent_memory") == measurements.contains("agent_memory")
+        assert measured_keys(sample).contains("agent_memory") == measurements.contains("agent_memory")
+        if measurements.contains("agent_memory") { assert std.json.encode(sample) == source }
+    }
+    for measurements in [r#"{"agent_memory":0}"#, r#"{"agent_memory":9007199254740992}"#] {
+        let .Some(sample) = read_contract_sample(agent_memory_contract(measurements)) else {
+            assert false
+            return
+        }
+        assert !valid_observation(sample)
+    }
+}

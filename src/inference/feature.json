@@ -7,6 +7,7 @@
         "files": [
             "series.blood",
             "histogram.blood",
+            "average.blood",
             "panel.blood"
         ],
         "hooks": {

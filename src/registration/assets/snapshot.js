@@ -9,6 +9,7 @@
     const fields = Object.freeze({
         memory_available: ["GiB", 1073741824],
         memory_total: ["GiB", 1073741824],
+        agent_memory: ["MiB", 1048576],
         memory_stall_pct: ["%", 1],
         gpu_pct: ["%", 1],
         gpu_watts: ["W", 1],
@@ -18,6 +19,8 @@
         tx_bps: ["MiB/s", 1048576],
         tokens_per_second: ["tokens/s", 1],
         first_token_ms: ["ms", 1],
+        average: ["tokens/s", 1],
+        running: ["in progress", 1],
         waiting: ["queued", 1],
         cache_pct: ["%", 1]
     })

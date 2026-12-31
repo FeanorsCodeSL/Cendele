@@ -5,7 +5,24 @@
     const state = window.cendele
     let previous
 
-    function card({source, label, available}) {
+    const metricsOption = {
+        sglang: "Start it with --enable-metrics to see its speed and first token.",
+        trtllm: "Set return_perf_metrics and enable_iter_perf_stats to true in its options to see its readings.",
+        ollama: "Update Ollama to 0.41 or later to see its readings."
+    }
+    const limits = {
+        "metrics-off": kind => "Metrics are off. " + (metricsOption[kind?.replace("nim-", "")] ?? "Turn them on in its start command to see its readings."),
+        "slots-off": () => "Start it without --no-slots to see its speed and requests in progress.",
+        "sleep-enabled": () => "Started with --sleep-idle-seconds. Reading it would wake the model, so only its name is shown.",
+        upgrade: () => "Update SGLang to 1.0.1 or later to see its speed. Reading the metrics of this version would interrupt its answers.",
+        "runner-unreachable": () => "Its model processes run inside a container, so live speed is not visible. Run it on the host to see it.",
+        denied: kind => kind
+            ? "It refuses readings without a key, so only its name is shown."
+            : "This address answers without saying which engine it runs. Add its kind to /etc/cendele/agent.json.",
+        unconfirmed: () => "Its start command is not visible. Reading it could wake a sleeping model, so only its name is shown."
+    }
+
+    function card({source, label, available, hint}) {
         const item = document.createElement("li")
         item.dataset.service = available ? "available" : "missing"
         const title = document.createElement("p")
@@ -13,11 +30,18 @@
         const names = document.createElement("strong")
         names.textContent = label
         item.append(title, names)
+        if (hint) {
+            const note = document.createElement("p")
+            note.dataset.limited = ""
+            note.textContent = hint
+            item.append(note)
+        }
         return item
     }
 
     function display(service) {
         if (service.available) return service.names.join(" · ") || "Model name unavailable"
+        if (service.limited === "denied") return "Engine not identified"
         return (service.missing_seconds ?? 3) < 3 ? "Waiting for metrics" : "Service unavailable"
     }
 
@@ -33,8 +57,9 @@
             observed = true
             for (const service of reading.services) {
                 rows.push({
-                    source: agent.name + " · " + service.endpoint,
+                    source: [agent.name, state.engineLabel?.(state.engineKind(service)), service.endpoint].filter(Boolean).join(" · "),
                     label: display(service),
+                    hint: limits[service.limited]?.(service.kind),
                     available: service.available
                 })
             }

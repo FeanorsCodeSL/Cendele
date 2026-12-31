@@ -1,0 +1,426 @@
+namespace registration
+
+priv fn found(kind: str) -> ServiceSource {
+    ServiceSource {
+        endpoint: "127.0.0.1:9000", selected: true, due: true, automatic: true
+        process: kind.clone(), key: "engine-1", sockets: "a1"
+    }
+}
+
+priv fn allowed(kind: str) -> ServiceSource {
+    ServiceSource { endpoint: "127.0.0.1:9000", selected: true, due: true, kind: kind.clone(), sockets: "a1" }
+}
+
+priv struct Endpoint { path: str, status: u64 = 200, body: str = "", target: u64 = 0 }
+
+priv fn serve(endpoints: Vec<Endpoint>, ask: Ask) -> Answer {
+    for endpoint in endpoints {
+        if endpoint.path == ask.path && endpoint.target == ask.target {
+            return Answer { status: endpoint.status, body: endpoint.body.clone() }
+        }
+    }
+    Answer { status: if ask.path == "/v1/models" || ask.path == "/api/ps" { 401 } else { 404 } }
+}
+
+priv struct Visit { read: ServiceRead, paths: str }
+
+priv fn visit(source: ServiceSource, mut state: ServiceState, tick: u64, endpoints: Vec<Endpoint>) -> Visit {
+    let read = ServiceRead { source: source.clone(), state: state.clone() }
+    let asks = begin_read(mut read, tick)
+    let paths = ""
+    while asks.len() > 0 {
+        let next = Vec.new<Ask>()
+        for ask in asks {
+            paths = "$paths ${ask.path}"
+            for more in accept_answer(mut read, ask, serve(endpoints, ask), tick) { next.push(more.clone()) }
+        }
+        asks = next
+    }
+    close_read(mut read, tick)
+    if read.available {
+        update_inventory(mut read.state, read.metrics, tick, read.inventory.clone(), "run-$tick", read.rotated)
+    } else { read.state.names.clear() }
+    state = read.state.clone()
+    Visit { read, paths: paths.trim().clone() }
+}
+
+priv fn catalog(owner: str) -> Endpoint {
+    Endpoint { path: "/v1/models", body: "{\"data\":[{\"id\":\"Acorn\",\"owned_by\":\"$owner\"}]}" }
+}
+
+priv fn vllm_metrics() -> Endpoint {
+    Endpoint { path: "/metrics", body: "vllm:generation_tokens_total{model_name=\"Acorn\"} 42\nvllm:num_requests_running 1\n" }
+}
+
+priv fn loads(version: str) -> Endpoint {
+    Endpoint { path: "/v1/loads", body: "{\"version\":\"$version\",\"process_start_time\":1800000000.5,\"loads\":[{\"num_running_reqs\":2,\"num_waiting_reqs\":1,\"token_usage\":0.5}]}" }
+}
+
+priv fn sglang_metrics() -> Endpoint {
+    Endpoint { path: "/metrics", body: "sglang:realtime_tokens_total{mode=\"decode\"} 7\nsglang:num_running_reqs 2\n" }
+}
+
+priv fn one_slot(id: u64, decoded: u64) -> str {
+    "[{\"id\":$id,\"id_task\":4,\"is_processing\":true,\"next_token\":[{\"n_decoded\":$decoded}]}]"
+}
+
+test "an allowed address is identified before it is read and its answer supplies the names" {
+    let state = ServiceState {}
+    let first = visit(allowed(""), mut state, 1, [catalog("vllm"), vllm_metrics()])
+    assert first.paths == "/v1/models /metrics"
+    assert first.read.available
+    assert state.names[0] == "Acorn"
+    for tick in 2..16 { assert visit(allowed(""), mut state, tick, [catalog("vllm"), vllm_metrics()]).paths == "/metrics" }
+    assert visit(allowed(""), mut state, 16, [catalog("vllm"), vllm_metrics()]).paths == "/metrics /v1/models"
+    assert state.generation == "run-1"
+}
+
+test "an answer that names no engine stops every request except a retry after fifteen ticks" {
+    for answer in [
+        Endpoint { path: "/v1/models", status: 401 }, Endpoint { path: "/v1/models", status: 403 },
+        Endpoint { path: "/v1/models", status: 404 }, Endpoint { path: "/v1/models", status: 302 },
+        Endpoint { path: "/v1/models", body: "{\"data\":[{\"id\":\"A\"" }, catalog("library")
+    ] {
+        let state = ServiceState {}
+        let refused = visit(allowed(""), mut state, 1, [answer.clone(), vllm_metrics()])
+        assert refused.paths == "/v1/models"
+        assert refused.read.refused && !refused.read.available
+        for tick in 2..16 { assert visit(allowed(""), mut state, tick, [catalog("vllm"), vllm_metrics()]).paths.is_empty() }
+        assert visit(allowed(""), mut state, 16, [catalog("vllm"), vllm_metrics()]).paths == "/v1/models /metrics"
+    }
+    let moved = ServiceState {}
+    visit(allowed(""), mut moved, 1, [Endpoint { path: "/v1/models", status: 401 }])
+    let other = allowed("")
+    other.sockets = "b2"
+    assert visit(other, mut moved, 2, [catalog("vllm"), vllm_metrics()]).paths == "/v1/models /metrics"
+}
+
+test "a server fault or a silent address is asked again without being reported as refused" {
+    let state = ServiceState {}
+    for status in [0u64, 500, 503] {
+        let seen = visit(allowed(""), mut state, 1, [Endpoint { path: "/v1/models", status }])
+        assert !seen.read.refused && !seen.read.available
+        assert seen.paths == "/v1/models"
+    }
+}
+
+test "an engine that takes over an address is identified again before any reading" {
+    let state = ServiceState {}
+    visit(allowed(""), mut state, 1, [catalog("vllm"), vllm_metrics()])
+    let taken = allowed("")
+    taken.sockets = "b2"
+    let trtllm = Endpoint { path: "/prometheus/metrics", body: "trtllm_num_requests_running 1\n" }
+    let second = visit(taken, mut state, 2, [catalog("tensorrt_llm"), trtllm.clone(), vllm_metrics()])
+    assert second.paths == "/v1/models /prometheus/metrics"
+    assert second.read.rotated
+    assert state.kind == "trtllm"
+    let hidden = allowed("")
+    hidden.sockets = ""
+    assert visit(hidden, mut state, 3, [catalog("sglang"), loads("0.5.4"), vllm_metrics()]).paths == "/v1/models /v1/loads"
+}
+
+test "a failed reading clears an identity that rests on an answer" {
+    for fault in [
+        Endpoint { path: "/metrics", status: 0 }, Endpoint { path: "/metrics", status: 401 },
+        Endpoint { path: "/metrics", status: 500 }, Endpoint { path: "/metrics", body: "other_metric 1\n" }
+    ] {
+        let state = ServiceState {}
+        visit(allowed(""), mut state, 1, [catalog("vllm"), vllm_metrics()])
+        assert !visit(allowed(""), mut state, 2, [catalog("vllm"), fault.clone()]).read.available
+        assert visit(allowed(""), mut state, 3, [catalog("tensorrt_llm"), vllm_metrics()]).paths == "/v1/models /prometheus/metrics"
+    }
+}
+
+test "a denied list keeps an established identity and the model of the readings" {
+    let state = ServiceState {}
+    visit(allowed(""), mut state, 1, [catalog("vllm"), vllm_metrics()])
+    for tick in 2..40 {
+        let seen = visit(allowed(""), mut state, tick, [Endpoint { path: "/v1/models", status: 403 }, vllm_metrics()])
+        assert seen.read.available && seen.paths.starts_with("/metrics")
+    }
+    assert state.names[0] == "Acorn"
+}
+
+test "TensorRT-LLM and llama.cpp are never asked for the metrics that change their state" {
+    for source in [found("trtllm"), allowed("trtllm")] {
+        for status in [200u64, 401, 403, 404, 500, 0] {
+            let state = ServiceState {}
+            for tick in 1..40 {
+                let seen = visit(source, mut state, tick, [
+                    Endpoint { path: "/prometheus/metrics", status, body: "broken" }, Endpoint { path: "/v1/models", status }
+                ])
+                assert !seen.paths.contains(" /metrics") && !seen.paths.starts_with("/metrics")
+            }
+        }
+    }
+    for status in [200u64, 401, 404, 501, 503, 0] {
+        let state = ServiceState {}
+        for tick in 1..40 {
+            let seen = visit(found("llamacpp"), mut state, tick, [Endpoint { path: "/slots", status, body: "{}" }])
+            assert !seen.paths.contains("metrics")
+        }
+    }
+}
+
+test "SGLang metrics wait for a version whose scrape does not stall streaming" {
+    for old in [loads("0.5.4"), loads("unknown"), Endpoint { path: "/v1/loads", status: 401 }, Endpoint { path: "/v1/loads", status: 404 },
+                Endpoint { path: "/v1/loads", status: 500 }, Endpoint { path: "/v1/loads", body: "{" }] {
+        for source in [found("sglang"), allowed("sglang"), allowed("nim-sglang")] {
+            let state = ServiceState {}
+            for tick in 1..40 { assert !visit(source, mut state, tick, [old.clone(), sglang_metrics()]).paths.contains("metrics") }
+        }
+    }
+    let state = ServiceState {}
+    let first = visit(found("sglang"), mut state, 1, [loads("1.0.1"), sglang_metrics(), catalog("sglang")])
+    assert first.paths == "/v1/models /v1/loads /metrics"
+    assert first.read.limited.is_empty()
+    assert state.generation == "start-1800000000.5"
+    for tick in 2..16 { assert visit(found("sglang"), mut state, tick, [sglang_metrics()]).paths == "/metrics" }
+    assert visit(found("sglang"), mut state, 16, [loads("0.5.4"), sglang_metrics()]).read.limited == "upgrade"
+    assert visit(found("sglang"), mut state, 17, [loads("0.5.4"), sglang_metrics()]).paths == "/v1/loads"
+}
+
+test "SGLang without metrics is read through its loads and asked again later" {
+    let state = ServiceState {}
+    let first = visit(found("sglang"), mut state, 1, [loads("1.0.1"), catalog("sglang")])
+    assert first.paths == "/v1/models /v1/loads /metrics /v1/metrics"
+    assert first.read.limited == "metrics-off"
+    assert first.read.metrics.engines[0].running == .Some(2)
+    for tick in 2..16 { assert visit(found("sglang"), mut state, tick, [loads("1.0.1")]).paths == "/v1/loads" }
+    assert visit(found("sglang"), mut state, 16, [loads("1.0.1"), sglang_metrics()]).paths == "/metrics /v1/models"
+    let split = found("sglang")
+    split.metrics_port = true
+    let apart = sglang_metrics()
+    apart.target = 1
+    assert visit(split, mut ServiceState {}, 1, [loads("1.0.1"), apart.clone()]).read.metrics.counting == "sglang:counter"
+}
+
+test "NIM is recognised by the path that serves its engine's metrics" {
+    let state = ServiceState {}
+    let nim = vllm_metrics()
+    nim.path = "/v1/metrics"
+    let first = visit(found("vllm"), mut state, 1, [nim.clone(), catalog("vllm")])
+    assert first.paths == "/v1/models /metrics /v1/metrics"
+    assert state.kind == "nim-vllm"
+    assert visit(found("vllm"), mut state, 2, [nim.clone()]).paths == "/v1/metrics"
+    assert state.generation == "run-1"
+}
+
+test "a recognised engine without readings appears with its reason and its names" {
+    let cases = Vec.new<Visit>()
+    cases.push(visit(found("vllm"), mut ServiceState {}, 1, [catalog("vllm")]))
+    cases.push(visit(found("trtllm"), mut ServiceState {}, 1, [catalog("tensorrt_llm")]))
+    cases.push(visit(found("tensorfold"), mut ServiceState {}, 1, [Endpoint { path: "/metrics", status: 401 }, catalog("tensorfold")]))
+    cases.push(visit(found("llamacpp"), mut ServiceState {}, 1, [Endpoint { path: "/slots", status: 501 }, catalog("llamacpp")]))
+    cases.push(visit(allowed(""), mut ServiceState {}, 1, [catalog("llamacpp")]))
+    let sleeping = found("llamacpp")
+    sleeping.sleeps = true
+    cases.push(visit(sleeping, mut ServiceState {}, 1, [catalog("llamacpp")]))
+    let closed = found("llamacpp")
+    closed.slots_off = true
+    cases.push(visit(closed, mut ServiceState {}, 1, [catalog("llamacpp")]))
+    let reasons: Vec<str> = ["metrics-off", "metrics-off", "denied", "slots-off", "unconfirmed", "sleep-enabled", "slots-off"]
+    let paths: Vec<str> = [
+        "/v1/models /metrics /v1/metrics", "/v1/models /prometheus/metrics", "/v1/models /metrics",
+        "/v1/models /slots", "/v1/models", "/v1/models", "/v1/models"
+    ]
+    for i in 0..cases.len() {
+        assert cases[i].read.available
+        assert cases[i].read.limited == reasons[i]
+        assert cases[i].paths == paths[i]
+        assert cases[i].read.metrics.engines.is_empty()
+        assert cases[i].read.state.names[0] == "Acorn"
+    }
+}
+
+test "a limited engine is only asked again after fifteen ticks and only while it is present" {
+    let state = ServiceState {}
+    visit(allowed("tensorfold"), mut state, 1, [Endpoint { path: "/metrics", status: 401 }])
+    for tick in 2..16 {
+        let quiet = visit(allowed("tensorfold"), mut state, tick, [])
+        assert quiet.paths.is_empty() && quiet.read.available
+    }
+    let gone = allowed("tensorfold")
+    gone.sockets = ""
+    let silent = visit(gone, mut state, 10, [Endpoint { path: "/metrics", status: 0 }])
+    assert silent.paths == "/metrics" && !silent.read.available
+}
+
+test "an automatic address without its engine receives nothing and keeps its group port" {
+    let state = ServiceState {}
+    let source = found("vllm")
+    source.coordination = 29501
+    visit(source, mut state, 1, [catalog("vllm"), vllm_metrics()])
+    let gone = found("")
+    gone.key = ""
+    let seen = visit(gone, mut state, 2, [catalog("vllm"), vllm_metrics()])
+    assert seen.paths.is_empty() && !seen.read.available
+    assert state.coordination == 29501
+    let replaced = found("trtllm")
+    replaced.key = "engine-2"
+    visit(replaced, mut state, 3, [])
+    assert state.coordination == 0
+}
+
+test "an answer decides between the engine that answers and the one expected at its address" {
+    let trtllm = Endpoint { path: "/prometheus/metrics", body: "trtllm_num_requests_running 1\n" }
+    for source in [allowed("vllm"), found("vllm")] {
+        let state = ServiceState {}
+        for tick in 1..40 {
+            let seen = visit(source, mut state, tick, [catalog("tensorrt_llm"), trtllm.clone(), vllm_metrics()])
+            assert seen.read.available && !seen.paths.starts_with("/metrics") && !seen.paths.contains(" /metrics")
+        }
+        assert state.kind == "trtllm"
+    }
+    let state = ServiceState {}
+    visit(found("vllm"), mut state, 1, [catalog("vllm"), vllm_metrics()])
+    for tick in 2..16 { visit(found("vllm"), mut state, tick, [vllm_metrics()]) }
+    assert !visit(found("vllm"), mut state, 16, [catalog("tensorrt_llm"), vllm_metrics()]).read.available
+    assert visit(found("vllm"), mut state, 17, [catalog("tensorrt_llm"), trtllm.clone(), vllm_metrics()]).paths == "/v1/models /prometheus/metrics"
+}
+
+test "a program that is not the engine starting at its port receives one harmless question" {
+    for answer in [Endpoint { path: "/v1/models", status: 404 }, Endpoint { path: "/v1/models", body: "hello" }] {
+        let state = ServiceState {}
+        let first = visit(found("vllm"), mut state, 1, [answer.clone(), vllm_metrics()])
+        assert first.paths == "/v1/models" && !first.read.available && !first.read.refused
+        for tick in 2..16 { assert visit(found("vllm"), mut state, tick, [catalog("vllm"), vllm_metrics()]).paths.is_empty() }
+        let bound = found("vllm")
+        bound.sockets = "b2"
+        assert visit(bound, mut state, 16, [catalog("vllm"), vllm_metrics()]).paths == "/v1/models /metrics"
+    }
+}
+
+test "a new socket of the same process is identified again before any reading" {
+    let state = ServiceState {}
+    visit(found("vllm"), mut state, 1, [catalog("vllm"), vllm_metrics()])
+    let taken = found("vllm")
+    taken.sockets = "b2"
+    let seen = visit(taken, mut state, 2, [catalog("tensorrt_llm"), Endpoint { path: "/prometheus/metrics", body: "trtllm_num_requests_running 1\n" }, vllm_metrics()])
+    assert seen.paths == "/v1/models /prometheus/metrics"
+    assert seen.read.rotated
+}
+
+test "a permission to read SGLang metrics ends with the identity that gave it" {
+    let state = ServiceState {}
+    visit(allowed(""), mut state, 1, [catalog("sglang"), loads("1.0.1"), sglang_metrics()])
+    assert state.version_safe
+    visit(allowed(""), mut state, 2, [catalog("sglang"), loads("1.0.1"), Endpoint { path: "/metrics", status: 0 }])
+    assert !state.version_safe
+    for tick in 3..40 {
+        assert !visit(allowed(""), mut state, tick, [catalog("sglang"), loads("0.5.4"), sglang_metrics()]).paths.contains("metrics")
+    }
+}
+
+test "a separate metrics port is not read once another program may own it" {
+    let state = ServiceState {}
+    let source = found("sglang")
+    source.metrics_port = true
+    let apart = sglang_metrics()
+    apart.target = 1
+    assert visit(source, mut state, 1, [catalog("sglang"), loads("1.0.1"), apart.clone()]).paths == "/v1/models /v1/loads /metrics"
+    source.metrics_port = false
+    source.metrics_lost = true
+    for tick in 2..40 {
+        let seen = visit(source, mut state, tick, [catalog("sglang"), loads("1.0.1"), apart.clone()])
+        assert seen.read.available && !seen.paths.contains("metrics") && seen.read.limited == "metrics-off"
+    }
+}
+
+test "a replaced llama.cpp process starts a new count" {
+    let state = ServiceState {}
+    visit(found("llamacpp"), mut state, 1, [Endpoint { path: "/slots", body: one_slot(0, 50) }])
+    assert visit(found("llamacpp"), mut state, 2, [Endpoint { path: "/slots", body: one_slot(0, 60) }]).read.metrics.engines[0].tokens == .Some(10)
+    let next = found("llamacpp")
+    next.key = "engine-2"
+    let second = visit(next, mut state, 3, [Endpoint { path: "/slots", body: one_slot(0, 70) }])
+    assert second.read.metrics.engines[0].tokens == .Some(0)
+    assert state.generation == "run-3"
+}
+
+test "Ollama runners are separate scopes of one service and a replaced runner starts a generation" {
+    let state = ServiceState {}
+    let source = found("ollama")
+    source.runners = [RunnerSource { key: "r1", readable: true }, RunnerSource { key: "r2", readable: true }]
+    let models = Endpoint { path: "/api/ps", body: r#"{"models":[{"name":"b:1"},{"name":"a:1"}]}"# }
+    let slots: Vec<Endpoint> = [Endpoint { path: "/slots", target: 2, body: one_slot(0, 10) },
+                 Endpoint { path: "/slots", target: 3, body: one_slot(0, 20) }, models.clone()]
+    let first = visit(source, mut state, 1, slots)
+    assert first.paths == "/api/ps /slots /slots"
+    assert first.read.metrics.engines.len() == 2
+    assert first.read.metrics.engines[0].scope == "1" && first.read.metrics.engines[1].scope == "2"
+    assert state.names[0] == "a:1" && state.names[1] == "b:1"
+    slots[0].body = one_slot(0, 13)
+    slots[1].status = 0
+    let second = visit(source, mut state, 2, slots)
+    assert second.paths == "/slots /slots"
+    assert second.read.metrics.engines[0].tokens == .Some(3)
+    assert second.read.metrics.engines[1].tokens.is_none()
+    assert state.generation == "run-1"
+    source.runners[1].key = "r3"
+    slots[1].status = 200
+    let third = visit(source, mut state, 3, slots)
+    assert third.read.metrics.engines[1].tokens == .Some(0)
+    assert state.generation == "run-3"
+}
+
+test "Ollama without a reachable runner uses its own metrics, says why or shows an idle zero" {
+    let finished = Endpoint { path: "/metrics", body: "ollama_completion_tokens_total 5\nollama_requests_running 0\n" }
+    let hidden = found("ollama")
+    hidden.contained = true
+    let inside = visit(hidden, mut ServiceState {}, 1, [finished.clone()])
+    assert inside.read.limited == "runner-unreachable"
+    assert inside.read.metrics.engines[0].completed == .Some(5)
+    assert visit(found("ollama"), mut ServiceState {}, 1, [finished.clone()]).read.limited.is_empty()
+    let older = visit(hidden, mut ServiceState {}, 1, [])
+    assert older.read.available && older.read.limited == "runner-unreachable"
+    let state = ServiceState {}
+    let empty = Endpoint { path: "/api/ps", body: "{\"models\":[]}" }
+    for tick in 1..4 {
+        let idle = visit(found("ollama"), mut state, tick, [empty.clone()])
+        assert idle.read.limited.is_empty()
+        assert idle.read.metrics.engines[0].running == .Some(0)
+    }
+    for tick in 4..20 {
+        let unsure = visit(found("ollama"), mut state, tick, [Endpoint { path: "/api/ps", status: 503 }])
+        assert tick < 16 || (unsure.read.limited == "metrics-off" && unsure.read.metrics.engines.is_empty())
+    }
+    let guarded = found("ollama")
+    guarded.runners = [RunnerSource { key: "r1", readable: true }]
+    let denied = visit(guarded, mut ServiceState {}, 1, [Endpoint { path: "/slots", target: 2, status: 401 }, finished.clone()])
+    assert denied.paths == "/api/ps /slots /metrics"
+    assert denied.read.metrics.engines[0].completed == .Some(5)
+    let loaded = Endpoint { path: "/api/ps", body: "{\"models\":[{\"name\":\"a:1\"}]}" }
+    let other = visit(found("ollama"), mut ServiceState {}, 1, [loaded.clone()])
+    assert other.read.limited == "metrics-off" && other.read.metrics.engines.is_empty()
+}
+
+test "a llama.cpp router is one service that shows its running models once" {
+    let source = found("llamacpp")
+    source.runners = [RunnerSource { key: "r1", readable: true }]
+    let list = Endpoint { path: "/v1/models", body: r#"{"data":[{"id":"A","owned_by":"llamacpp","status":{"value":"loaded"}},{"id":"B","owned_by":"llamacpp","status":{"value":"unloaded"}}]}"# }
+    let state = ServiceState {}
+    let seen = visit(source, mut state, 1, [Endpoint { path: "/slots", target: 2, body: one_slot(0, 1) }, list.clone()])
+    assert seen.paths == "/v1/models /slots"
+    assert seen.read.metrics.engines[0].scope == "service"
+    assert state.names.len() == 1 && state.names[0] == "A"
+    let idle = Endpoint { path: "/v1/models", body: r#"{"data":[{"id":"B","owned_by":"llamacpp","status":{"value":"unloaded"}}]}"# }
+    let resting = visit(found("llamacpp"), mut ServiceState {}, 1, [Endpoint { path: "/slots", status: 400 }, idle.clone()])
+    assert resting.read.metrics.engines[0].running == .Some(0)
+    assert resting.read.limited.is_empty()
+}
+
+test "the histories of eight full runners and sixteen long names fit the service cache" {
+    let name = "x"
+    while name.len() < 157 { name = "${name}x" }
+    let slots = Vec.new<SlotRecord>()
+    for i in 0..64 { slots.push(SlotRecord { id: 18446744073709551000 + i, task: 9223372036854775807, decoded: 2147483647 }) }
+    let live = LiveCounters { started: true, total: 9007199254740991, sum: 9007199254740991, slots }
+    let state = ServiceState { live: live.clone(), generation: name.clone(), canonical: name.clone(), model: name.clone() }
+    for i in 0..16 { state.names.push("$name-$i") }
+    for i in 0..8 {
+        state.runners.push(RunnerRecord { key: "ffffffffffffffff", live: live.clone() })
+        state.counters.push(CounterRecord { scope: "$i", tokens: .Some(9007199254740991), first_count: .Some(9007199254740991) })
+    }
+    assert std.json.encode(state).len() <= 65536
+}

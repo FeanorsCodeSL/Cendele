@@ -1,0 +1,407 @@
+namespace registration
+
+priv fn read_once(kind: str, path: str, body: str) -> ServiceMetrics {
+    let live = LiveCounters {}
+    read_engine(kind, path, body, mut live)
+}
+
+priv fn slot(id: u64, task: u64, decoded: u64) -> str {
+    "{\"id\":$id,\"n_ctx\":8192,\"speculative\":false,\"is_processing\":true,\"id_task\":$task,\"n_prompt_tokens\":40,\"params\":{\"seed\":1,\"stop\":[]},\"next_token\":[{\"has_next_token\":true,\"n_remain\":-1,\"n_decoded\":$decoded}]}"
+}
+
+priv fn released(id: u64, task: u64) -> str {
+    "{\"id\":$id,\"n_ctx\":8192,\"is_processing\":false,\"id_task\":$task,\"next_token\":[{\"has_next_token\":false,\"n_decoded\":0}]}"
+}
+
+priv fn slot_tokens(mut live: LiveCounters, slots: str) -> Option<u64> {
+    let result = read_engine("llamacpp", "/slots", "[$slots]", mut live)
+    if result.engines.is_empty() { return .None }
+    result.engines[0].tokens
+}
+
+priv fn streams(finished: u64, running: u64) -> str {
+    "tensorfold:generation_tokens_total $finished\ntensorfold:generation_tokens_running $running\ntensorfold:num_requests_running 2\n"
+}
+
+test "SGLang counts decode steps once and sums latency over streaming and priority" {
+    let result = read_once("sglang", "/metrics", r#"# HELP sglang:realtime_tokens_total Total number of tokens processed.
+# TYPE sglang:realtime_tokens_total counter
+sglang:realtime_tokens_total{engine_type="unified",mode="prefill_compute",model_name="Qwen/Qwen3-8B",moe_ep_rank="0",pp_rank="0",priority="",tp_rank="0"} 9000.0
+sglang:realtime_tokens_total{engine_type="unified",mode="decode",model_name="Qwen/Qwen3-8B",moe_ep_rank="0",pp_rank="0",priority="",tp_rank="1"} 1190.0
+sglang:realtime_tokens_total{engine_type="unified",mode="decode",model_name="Qwen/Qwen3-8B",moe_ep_rank="0",pp_rank="0",priority="",tp_rank="0"} 1200.0
+sglang:realtime_tokens_total{engine_type="unified",mode="decode",model_name="Qwen/Qwen3-8B",moe_ep_rank="0",pp_rank="1",priority="",tp_rank="0"} 1180.0
+sglang:generation_tokens_total{engine_type="unified",is_streaming="true",model_name="Qwen/Qwen3-8B",priority="5"} 700.0
+sglang:num_running_reqs{engine_type="unified",model_name="Qwen/Qwen3-8B",moe_ep_rank="0",pp_rank="0",priority="",tp_rank="0"} 5.0
+sglang:num_running_reqs{engine_type="unified",model_name="Qwen/Qwen3-8B",moe_ep_rank="0",pp_rank="0",priority="5",tp_rank="0"} 4.0
+sglang:num_queue_reqs{engine_type="unified",model_name="Qwen/Qwen3-8B",moe_ep_rank="0",pp_rank="0",priority="",tp_rank="0"} 3.0
+sglang:num_queue_reqs{engine_type="unified",model_name="Qwen/Qwen3-8B",moe_ep_rank="0",pp_rank="0",priority="5",tp_rank="0"} 2.0
+sglang:token_usage{engine_type="unified",model_name="Qwen/Qwen3-8B",moe_ep_rank="0",pp_rank="0",priority="",tp_rank="0"} 0.25
+sglang:time_to_first_token_seconds_sum{engine_type="unified",is_streaming="true",model_name="Qwen/Qwen3-8B",priority="5",team="a, b"} 4.5
+sglang:time_to_first_token_seconds_bucket{engine_type="unified",is_streaming="true",le="0.5",model_name="Qwen/Qwen3-8B",priority="5",team="a, b"} 6.0
+sglang:time_to_first_token_seconds_bucket{engine_type="unified",is_streaming="true",le="+Inf",model_name="Qwen/Qwen3-8B",priority="5",team="a, b"} 8.0
+sglang:time_to_first_token_seconds_count{engine_type="unified",is_streaming="true",model_name="Qwen/Qwen3-8B",priority="5",team="a, b"} 8.0
+sglang:time_to_first_token_seconds_bucket{engine_type="unified",is_streaming="false",le="0.5",model_name="Qwen/Qwen3-8B",priority="",team=""} 1.0
+sglang:time_to_first_token_seconds_bucket{engine_type="unified",is_streaming="false",le="+Inf",model_name="Qwen/Qwen3-8B",priority="",team=""} 2.0
+sglang:time_to_first_token_seconds_count{engine_type="unified",is_streaming="false",model_name="Qwen/Qwen3-8B",priority="",team=""} 2.0
+"#)
+    assert result.recognised
+    assert result.model == "Qwen/Qwen3-8B"
+    assert result.engines.len() == 1
+    assert result.engines[0].tokens == .Some(1200)
+    assert result.engines[0].completed == .None
+    assert result.engines[0].running == .Some(5)
+    assert result.engines[0].waiting == .Some(3)
+    assert result.engines[0].cache == .Some(0.25)
+    assert result.engines[0].first_count == .Some(10)
+    assert result.engines[0].buckets.len() == 2
+    assert result.engines[0].buckets[0].count == 7
+    assert result.engines[0].buckets[1].count == 10
+}
+
+test "SGLang ranks add their work and show the fullest cache" {
+    let result = read_once("sglang", "/metrics", r#"sglang:realtime_tokens_total{mode="decode",dp_rank="0",tp_rank="0"} 100
+sglang:realtime_tokens_total{mode="decode",dp_rank="1",tp_rank="1"} 50
+sglang:token_usage{dp_rank="0",tp_rank="0"} 0.25
+sglang:token_usage{dp_rank="1",tp_rank="1"} 0.75
+"#)
+    assert result.engines.len() == 1
+    assert result.engines[0].tokens == .Some(150)
+    assert result.engines[0].cache == .Some(0.75)
+    assert result.engines[0].waiting == .None
+}
+
+test "SGLang without metrics still gives version, running, waiting and cache" {
+    let body = r#"{"timestamp":"2026-12-31T00:00:00+00:00","version":"1.0.1","accelerator":"NVIDIA GB10","num_accelerators":1,"process_start_time":1767139200.25,"loads":[{"dp_rank":0,"num_running_reqs":2,"num_waiting_reqs":0,"token_usage":0.5,"gen_throughput":31.5,"decode_moments":null}]}"#
+    let result = read_once("sglang", "/v1/loads", body)
+    assert result.recognised
+    assert result.version == "1.0.1"
+    assert result.limited == .Some("metrics-off")
+    assert !result.start.is_empty()
+    assert result.engines[0].running == .Some(2)
+    assert result.engines[0].waiting == .Some(0)
+    assert result.engines[0].cache == .Some(0.5)
+    assert result.engines[0].tokens == .None
+    assert result.engines[0].completed == .None
+    let empty = read_once("sglang", "/v1/loads", r#"{"version":"1.0.1","loads":[]}"#)
+    assert empty.recognised
+    assert empty.engines.is_empty()
+}
+
+test "SGLang asks for an upgrade before the version whose scrape no longer stalls streaming" {
+    for version in ["1.0.1", "1.0.1.post2", "1.0.1+cu130", "1.0.2rc1", "1.1.0.dev3+g12ab", "2.0.0"] {
+        assert read_once("sglang", "/v1/loads", "{\"version\":\"$version\",\"loads\":[]}").limited == .Some("metrics-off")
+    }
+    for version in ["1.0.0", "0.5.9", "1.0.1rc1", "1.0.1.dev4", "0.0.0.dev0", "1.0", "", "main", "1.0.x", "<b>1.0.1</b>"] {
+        assert read_once("sglang", "/v1/loads", "{\"version\":\"$version\",\"loads\":[]}").limited == .Some("upgrade")
+    }
+}
+
+test "TensorFold prefers the scheduler counter and reads the shared pool" {
+    let result = read_once("tensorfold", "/metrics", r#"tensorfold:server_info{model="zai/GLM-5.3-Flash",backend="cuda",version="1.5.1",instance="0f3a"} 1
+tensorfold:process_start_time_seconds 1767139200
+tensorfold:scheduler_tokens_total{mode="prefill_compute"} 9000
+tensorfold:scheduler_tokens_total{mode="decode"} 300
+tensorfold:generation_tokens_total 250
+tensorfold:generation_tokens_running 60
+tensorfold:num_requests_running 2
+tensorfold:num_requests_waiting 0
+tensorfold:kv_pool_capacity_tokens{pool="main"} 1000
+tensorfold:kv_pool_available_tokens{pool="main"} 600
+tensorfold:kv_pool_reclaimable_tokens{pool="main"} 150
+tensorfold:kv_cache_usage_perc{stream="0"} 0.9
+tensorfold:time_to_first_token_seconds_bucket{le="0.5"} 3
+tensorfold:time_to_first_token_seconds_bucket{le="+Inf"} 4
+tensorfold:time_to_first_token_seconds_count 4
+"#)
+    assert result.model == "zai/GLM-5.3-Flash"
+    assert result.start == "1767139200.0"
+    assert result.engines[0].tokens == .Some(300)
+    assert result.engines[0].running == .Some(2)
+    assert result.engines[0].waiting == .Some(0)
+    assert result.engines[0].cache == .Some(0.25)
+    assert result.engines[0].first_count == .Some(4)
+    assert result.engines[0].buckets.len() == 2
+    let streaming = read_once("tensorfold", "/metrics", "tensorfold:num_requests_running 1\ntensorfold:kv_cache_usage_perc{stream=\"0\"} 0.9\n")
+    assert streaming.engines[0].cache == .None
+}
+
+test "TensorFold accumulates finished and running tokens and withholds a cancelled tick" {
+    let live = LiveCounters {}
+    let expected: Vec<Option<u64>> = [.Some(0), .Some(30), .Some(30), .Some(70), .None, .Some(85)]
+    let bodies: Vec<str> = [
+        streams(1000, 50), streams(1000, 80), streams(1080, 0), streams(1080, 40), streams(1080, 10), streams(1080, 25)
+    ]
+    for i in 0..bodies.len() {
+        let result = read_engine("tensorfold", "/metrics", bodies[i], mut live)
+        assert result.engines[0].tokens == expected[i]
+        assert result.engines[0].running == .Some(2)
+    }
+    let parked = read_engine("tensorfold", "/metrics", "tensorfold:generation_tokens_total 1105\ntensorfold:engine_parked 1\n", mut live)
+    assert parked.recognised
+    assert parked.engines.is_empty()
+}
+
+test "an accumulated counter beyond the exact range is withheld and never wraps" {
+    let live = LiveCounters {}
+    for _ in 0..2100 {
+        read_engine("tensorfold", "/metrics", streams(0, 0), mut live)
+        read_engine("tensorfold", "/metrics", streams(9007199254740991, 9007199254740991), mut live)
+    }
+    let result = read_engine("tensorfold", "/metrics", streams(9007199254740991, 9007199254740991), mut live)
+    assert result.engines[0].tokens == .None
+    assert result.engines[0].running == .Some(2)
+}
+
+test "llama.cpp slots accumulate through reuse and release without losing or repeating tokens" {
+    let live = LiveCounters {}
+    assert slot_tokens(mut live, "${slot(0, 7, 500)},${released(1, 3)}") == .Some(0)
+    assert slot_tokens(mut live, "${slot(0, 7, 540)},${slot(1, 8, 12)}") == .Some(52)
+    assert slot_tokens(mut live, "${slot(0, 9, 5)},${slot(1, 8, 20)}") == .Some(65)
+    assert slot_tokens(mut live, "${released(0, 9)},${slot(1, 8, 20)}") == .Some(65)
+    assert slot_tokens(mut live, "${slot(0, 10, 4)},${slot(1, 8, 21)}") == .Some(70)
+    assert slot_tokens(mut live, "${slot(1, 8, 22)},${slot(0, 10, 6)}") == .Some(73)
+    assert slot_tokens(mut live, "${slot(0, 10, 2)},${slot(1, 8, 22)}") == .Some(73)
+}
+
+test "slots show requests in progress before the first token and an idle zero" {
+    let live = LiveCounters {}
+    let reading = read_engine("llamacpp", "/slots", "[${slot(0, 1, 0)},${released(1, 0)}]", mut live)
+    assert reading.engines[0].running == .Some(1)
+    assert reading.engines[0].tokens == .Some(0)
+    assert reading.engines[0].waiting == .None
+    assert reading.engines[0].cache == .None
+    assert reading.engines[0].first_count == .None
+    let idle = read_engine("llamacpp", "/slots", r#"[{"id":0,"is_processing":false},{"id":1,"is_processing":false}]"#, mut live)
+    assert idle.engines[0].running == .Some(0)
+}
+
+test "two installations keep separate histories and each survives the service cache" {
+    let first = ServiceState {}
+    let second = ServiceState {}
+    assert slot_tokens(mut first.live, slot(0, 1, 100)) == .Some(0)
+    assert slot_tokens(mut second.live, slot(0, 1, 5)) == .Some(0)
+    let restored = std.json.decode<ServiceState>(std.json.encode(first)) ?? ServiceState {}
+    assert slot_tokens(mut restored.live, slot(0, 1, 130)) == .Some(30)
+    assert slot_tokens(mut second.live, slot(0, 1, 6)) == .Some(1)
+}
+
+test "a full slot history and sixteen long names fit the service cache" {
+    let state = ServiceState { generation: "start-99999999999.123", last_seen: 9007199254740991, refresh_at: 9007199254740991 }
+    let slots = slot(1000, 2147483000, 2147483000)
+    for id in 1..64 { slots = "$slots,${slot(1000 + id, 2147483000 + id, 2147483000)}" }
+    assert slot_tokens(mut state.live, slots) == .Some(0)
+    let name = "m-"
+    while name.len() < 158 { name = "$name-" }
+    for index in 10..26 { state.names.push("$name$index") }
+    assert display_name(state.names[0])
+    assert std.json.encode(state).len() < 8192
+}
+
+test "a malformed slot list gives nothing and leaves the history untouched" {
+    let live = LiveCounters {}
+    assert slot_tokens(mut live, slot(0, 1, 100)) == .Some(0)
+    let many = slot(0, 1, 200)
+    for id in 1..65 { many = "$many,${slot(id, id + 1, 9)}" }
+    for slots in [
+        "", "7", "null", "${slot(0, 1, 200)},${slot(0, 2, 9)}", "${slot(0, 1, 200)},{\"id\":1,\"is_processing\":true}",
+        "${slot(0, 1, 200)},{\"id\":1,\"is_processing\":true,\"id_task\":4,\"next_token\":[]}",
+        "${slot(0, 1, 200)},{\"id\":-1,\"is_processing\":false}", slot(0, 1, 2147483648),
+        "${slot(0, 1, 200)},{\"id\":1", many
+    ] {
+        assert slot_tokens(mut live, slots) == .None
+    }
+    assert !read_engine("llamacpp", "/slots", r#"{"error":{"code":501}}"#, mut live).recognised
+    assert slot_tokens(mut live, slot(0, 1, 103)) == .Some(3)
+}
+
+test "Ollama reports finished tokens apart from live tokens" {
+    let body = r#"# HELP ollama_requests_running Requests being processed by a model.
+# TYPE ollama_requests_running gauge
+ollama_requests_running 1
+ollama_requests_waiting 2
+ollama_requests_total{status="200"} 14
+ollama_time_to_first_token_seconds_bucket{le="0.5"} 9
+ollama_time_to_first_token_seconds_bucket{le="+Inf"} 14
+ollama_time_to_first_token_seconds_sum 11.5
+ollama_time_to_first_token_seconds_count 14
+ollama_completion_tokens_total 4096
+"#
+    let result = read_once("ollama", "/metrics", body)
+    assert result.engines[0].tokens == .None
+    assert result.engines[0].completed == .Some(4096)
+    assert result.engines[0].running == .Some(1)
+    assert result.engines[0].waiting == .Some(2)
+    assert result.engines[0].cache == .None
+    assert result.engines[0].first_count == .Some(14)
+    let runner = read_once("ollama", "/slots", "[${slot(0, 1, 9)}]")
+    assert runner.engines[0].tokens == .Some(0)
+    assert runner.engines[0].completed == .None
+    assert runner.counting != result.counting
+}
+
+test "TensorRT-LLM accepts agreeing process copies and withholds only a disputed reading" {
+    let result = read_once("trtllm", "/prometheus/metrics", r#"trtllm_generation_tokens_total{engine_type="pytorch",model_name="nvidia/Nemotron"} 900.0
+trtllm_num_requests_running{engine_type="pytorch",model_name="nvidia/Nemotron",pid="41"} 3.0
+trtllm_num_requests_running{engine_type="pytorch",model_name="nvidia/Nemotron",pid="42"} 3.0
+trtllm_num_requests_waiting{engine_type="pytorch",model_name="nvidia/Nemotron",pid="41"} 1.0
+trtllm_num_requests_waiting{engine_type="pytorch",model_name="nvidia/Nemotron",pid="42"} 6.0
+trtllm_kv_cache_utilization{dp_rank="0",engine_type="pytorch",model_name="nvidia/Nemotron",pid="41"} 0.5
+trtllm_kv_cache_utilization{dp_rank="1",engine_type="pytorch",model_name="nvidia/Nemotron",pid="41"} 0.75
+"#)
+    assert result.model == "nvidia/Nemotron"
+    assert result.engines[0].tokens == .None
+    assert result.engines[0].completed == .Some(900)
+    assert result.engines[0].running == .Some(3)
+    assert result.engines[0].waiting == .None
+    assert result.engines[0].cache == .Some(0.75)
+    let destructive = read_once("trtllm", "/metrics", "trtllm_generation_tokens_total 900\n")
+    assert !destructive.recognised
+    assert destructive.engines.is_empty()
+}
+
+test "NIM and vLLM share the readings of their engine" {
+    let vllm = "vllm:generation_tokens_total{model_name=\"A\",engine=\"0\"} 12\nvllm:num_requests_running{engine=\"0\"} 4\n"
+    let sglang = "sglang:realtime_tokens_total{mode=\"decode\"} 7\n"
+    for kind in ["vllm", "nim-vllm"] {
+        let result = read_once(kind, if kind == "vllm" { "/metrics" } else { "/v1/metrics" }, vllm)
+        assert result.kind == kind
+        assert result.engines[0].tokens == .Some(12)
+        assert result.engines[0].running == .Some(4)
+    }
+    assert read_once("nim-sglang", "/v1/metrics", sglang).engines[0].tokens == .Some(7)
+    assert !read_once("nim-sglang", "/v1/metrics", vllm).recognised
+}
+
+test "a malformed exposition gives no partial reading" {
+    let good = "sglang:num_running_reqs 1\n"
+    assert read_once("sglang", "/metrics", good).engines.len() == 1
+    for line in [
+        "sglang:num_queue_reqs", "sglang:num_queue_reqs many\n", "sglang:num_queue_reqs 1 1767139200\n",
+        "sglang:num_queue_reqs{tp_rank=\"0} 1\n", "sglang:num_queue_reqs{tp_rank=\"0\" 1\n",
+        "sglang:num_queue_reqs{tp_rank=\"0\",tp_rank=\"1\"} 1\n", "sglang:num_queue_reqs{tp_rank=\"0\"pp_rank=\"0\"} 1\n",
+        "sglang:num_queue_reqs{x=\"\\", "sglang:num_queue_reqs 12",
+        "sglang:num_queue_reqs{model_name=\"A\"} 1\nsglang:num_queue_reqs{model_name=\"B\"} 1\n"
+    ] {
+        let result = read_once("sglang", "/metrics", "$good$line")
+        assert result.recognised
+        assert result.engines.is_empty()
+    }
+}
+
+test "values outside their range withhold only their reading" {
+    let result = read_once("sglang", "/metrics", r#"sglang:num_running_reqs 2
+sglang:num_queue_reqs -1
+sglang:num_queue_reqs{dp_rank="1"} NaN
+sglang:token_usage 1.5
+sglang:realtime_tokens_total{mode="decode"} 10.5
+sglang:time_to_first_token_seconds_count 3
+sglang:time_to_first_token_seconds_bucket{le="1"} 5
+sglang:time_to_first_token_seconds_bucket{le="+Inf"} 3
+"#)
+    assert result.engines[0].running == .Some(2)
+    assert result.engines[0].waiting == .None
+    assert result.engines[0].cache == .None
+    assert result.engines[0].tokens == .None
+    assert result.engines[0].first_count == .Some(3)
+    assert result.engines[0].buckets.is_empty()
+}
+
+test "a label outside the engine's own withholds the reading it marks" {
+    let result = read_once("ollama", "/metrics", r#"ollama_requests_running 1
+ollama_requests_waiting{user="private"} 2
+ollama_completion_tokens_total{le="1"} 5
+ollama_time_to_first_token_seconds_count{user="private"} 1
+"#)
+    assert result.engines[0].running == .Some(1)
+    assert result.engines[0].waiting == .None
+    assert result.engines[0].completed == .None
+    assert result.engines[0].first_count == .None
+}
+
+test "another engine's series never enter a reading" {
+    let body = "vllm:num_requests_waiting 9\nsglang:num_queue_reqs 4\nollama_requests_waiting 7\ntrtllm_num_requests_waiting 8\n"
+    assert read_once("vllm", "/metrics", body).engines[0].waiting == .Some(9)
+    assert read_once("sglang", "/metrics", body).engines[0].waiting == .Some(4)
+    assert read_once("ollama", "/metrics", body).engines[0].waiting == .Some(7)
+    assert !read_once("tensorfold", "/metrics", body).recognised
+}
+
+test "oversized bodies and lines are refused" {
+    let padding = "# padding padding padding padding\n"
+    while padding.len() <= 262144 { padding = "$padding$padding" }
+    for kind in ["vllm", "sglang", "tensorfold", "ollama"] {
+        let result = read_once(kind, "/metrics", "vllm:num_requests_waiting 1\nsglang:num_queue_reqs 1\ntensorfold:num_requests_waiting 1\nollama_requests_waiting 1\n$padding")
+        assert !result.recognised
+        assert result.engines.is_empty()
+    }
+    let long = "x"
+    while long.len() < 2048 { long = "$long$long" }
+    assert read_once("sglang", "/metrics", "sglang:num_running_reqs 1\nsglang:num_queue_reqs{team=\"$long\"} 1\n").engines.is_empty()
+    assert engine_names("sglang", "{\"data\":[{\"id\":\"A\"}]}$padding").is_empty()
+    let deep = "["
+    while deep.len() < 65536 { deep = "$deep$deep" }
+    assert read_once("llamacpp", "/slots", deep).engines.is_empty()
+    assert identify_engine("{\"data\":$deep", "").is_empty()
+}
+
+test "only an agreeing owner identifies an engine" {
+    for owner in ["vllm", "sglang", "tensorfold", "llamacpp"] {
+        assert identify_engine("{\"object\":\"list\",\"data\":[{\"id\":\"A\",\"owned_by\":\"$owner\"}]}", "") == owner
+    }
+    assert identify_engine(r#"{"data":[{"id":"A","owned_by":"tensorrt_llm"}]}"#, "uvicorn") == "trtllm"
+    assert identify_engine(r#"{"data":[{"id":"A","owned_by":"llamacpp"}]}"#, "llama.cpp") == "llamacpp"
+    for inventory in [
+        "", "{}", "broken", r#"{"data":[]}"#, r#"{"data":[{"id":"A"}]}"#, r#"{"data":[{"id":"A","owned_by":"library"}]}"#,
+        r#"{"data":[{"id":"A","owned_by":"vllm"},{"id":"B","owned_by":"sglang"}]}"#,
+        r#"{"data":[{"id":"A","owned_by":"vllm"},{"id":"B"}]}"#
+    ] {
+        assert identify_engine(inventory, "").is_empty()
+        assert identify_engine(inventory, "llama.cpp").is_empty()
+    }
+    assert identify_engine(r#"{"data":[{"id":"A","owned_by":"vllm"}]}"#, "llama.cpp").is_empty()
+}
+
+test "names come from each engine's own list and stay safe" {
+    let catalog = r#"{"object":"list","data":[{"id":"Org/Model"},{"id":"hf_private"},{"id":"Org/Model"}]}"#
+    for kind in ["vllm", "sglang", "tensorfold", "llamacpp", "trtllm", "nim-vllm"] {
+        assert engine_names(kind, catalog).len() == 1
+        assert engine_names(kind, catalog)[0] == "Org/Model"
+    }
+    let loaded = r#"{"models":[{"name":"qwen3:8b","model":"qwen3:8b","size":1},{"name":"gemma3:4b"},{"name":"/etc/key"}]}"#
+    let names = engine_names("ollama", loaded)
+    assert names.len() == 2
+    assert names[0] == "gemma3:4b"
+    assert names[1] == "qwen3:8b"
+    let hosted = r#"{"models":[{"name":"hf.co/org/model:Q4_K_M"},{"name":"registry.local:5000/team/tiny:1b"},{"name":"home/user/model"},{"name":"../a/b"},{"name":"hf.co/a/b/c"},{"name":"hf.co//b"}]}"#
+    let stripped = engine_names("ollama", hosted)
+    assert stripped.len() == 2
+    assert stripped[0] == "org/model:Q4_K_M"
+    assert stripped[1] == "team/tiny:1b"
+    let routed = r#"{"data":[{"id":"A","status":{"value":"loaded"}},{"id":"B","status":{"value":"unloaded","args":[]}},{"id":"C","status":{"value":"sleeping"}},{"id":"D","status":{"value":"loading"}}]}"#
+    let active = engine_names("llamacpp", routed)
+    assert active.len() == 2
+    assert active[0] == "A"
+    assert active[1] == "C"
+    assert engine_names("ollama", catalog).is_empty()
+    assert engine_names("other", catalog).is_empty()
+}
+
+test "a finished-token fall, another engine or another counting mode starts a generation" {
+    let state = ServiceState {}
+    let live = LiveCounters {}
+    let metrics = read_engine("ollama", "/metrics", "ollama_completion_tokens_total 50\n", mut live)
+    update_inventory(mut state, metrics, 1, .Some(r#"{"models":[{"name":"qwen3:8b"}]}"#), "one", false)
+    assert state.generation == "one"
+    assert state.names[0] == "qwen3:8b"
+    update_inventory(mut state, metrics, 2, .None, "", false)
+    assert state.generation == "one"
+    let restarted = read_engine("ollama", "/metrics", "ollama_completion_tokens_total 3\n", mut live)
+    assert changed_run(state, restarted, 3)
+    update_inventory(mut state, restarted, 3, .None, "two", false)
+    let runner = read_engine("ollama", "/slots", "[${slot(0, 1, 9)}]", mut live)
+    assert changed_run(state, runner, 4)
+    update_inventory(mut state, runner, 4, .None, "three", false)
+    assert state.generation == "three"
+    let silent = read_engine("tensorfold", "/metrics", "tensorfold:num_requests_running 0\n", mut live)
+    assert changed_run(state, silent, 5)
+}

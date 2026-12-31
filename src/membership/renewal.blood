@@ -1,0 +1,100 @@
+namespace access
+
+@derive(std.Json)
+priv struct SparkService {
+    endpoint: str
+    generation: str
+    model: str
+}
+
+priv struct SparkMatch {
+    claim: MatchClaim
+    identity: str
+    evidence: str
+}
+
+priv fn spark_digest(source: MatchSource) -> str {
+    let reading = source.readings[0]
+    let services = Vec.new<SparkService>()
+    for service in reading.services {
+        services.push(SparkService {
+            endpoint: service.endpoint.clone()
+            generation: service.generation.clone()
+            model: service.model.clone()
+        })
+    }
+    let peers = reading.peers.clone()
+    for peer in mut peers { peer.kind = .None }
+    peers.sort_by_key { peer => std.json.encode(peer) }
+    let material = std.json.encode(services)
+    material.push(std.json.encode(reading.addresses))
+    material.push(std.json.encode(peers))
+    match_digest(material)
+}
+
+priv fn spark_matches(head: MatchSource, sources: Vec<MatchSource>, owners: Map<str, str>, ms: u64, mut out: Vec<SparkMatch>) {
+    let workers = Vec.new<str>()
+    let evidence: Vec<str> = [spark_digest(head)]
+    let reciprocal = true
+    for worker in sources {
+        if worker.id == head.id || !match_fresh(worker, ms) { continue }
+        let link = match_link(head.readings[0], worker.readings[0], .None)
+        if !linked(link) { continue }
+        workers.push(worker.id.clone())
+        evidence.push("${worker.id}|${spark_digest(worker)}")
+        if !verified_link(link, head.id, worker.id, owners) { reciprocal = false }
+    }
+    workers.sort()
+    evidence.sort()
+    let fingerprint = match_digest("$reciprocal|${std.text.join(evidence, "")}")
+    let endpoints = Set.new<str>()
+    for service in head.readings[0].services {
+        if !endpoints.insert(service.endpoint.clone()) { continue }
+        let id = match_digest("${head.id}|${service.endpoint}")
+        out.push(SparkMatch {
+            identity: match_digest("$id|${service.generation}|${service.model}")
+            evidence: fingerprint.clone()
+            claim: MatchClaim {
+                id, head: head.id.clone(), workers: workers.clone()
+                engine: service.engine.clone(), coordination: .None
+            }
+        })
+    }
+}
+
+priv fn spark_evidence(id: str, sources: Vec<MatchSource>, ms: u64) -> str {
+    let owners = match_owners(sources, ms)
+    let matches = Vec.new<SparkMatch>()
+    for head in sources {
+        if match_fresh(head, ms) { spark_matches(head, sources, owners, ms, mut matches) }
+    }
+    for i in 0..matches.len() {
+        if matches[i].claim.id != id { continue }
+        let conflicts = Vec.new<str>()
+        for j in 0..matches.len() {
+            if matches[j].claim.id != id && shared_spark(matches[i].claim, matches[j].claim) {
+                conflicts.push("${matches[j].identity}|${matches[j].evidence}")
+            }
+        }
+        if conflicts.is_empty() { return matches[i].evidence.clone() }
+        conflicts.sort()
+        return match_digest("${matches[i].evidence}${std.text.join(conflicts, "")}")
+    }
+    ""
+}
+
+priv fn renew_choice(choice: MatchChoice, sources: Map<str, MatchSource>, candidates: Vec<Candidate>, ms: u64) -> Option<MatchChoice> {
+    if choice.engine.is_some() { return .None }
+    for candidate in candidates {
+        if candidate.row.id != choice.id { continue }
+        if candidate.identity != choice.identity || candidate.row.workers != choice.workers ||
+                !candidate.row.reviewable { return .None }
+        let reported = Vec.new<MatchSource>()
+        for id in sources.keys_view() {
+            if sources.lookup(id) is .Some(source) { reported.push(source) }
+        }
+        if spark_evidence(choice.id, reported, ms) != choice.evidence { return .None }
+        return .Some(candidate_choice(candidate, candidates, choice.status))
+    }
+    .None
+}

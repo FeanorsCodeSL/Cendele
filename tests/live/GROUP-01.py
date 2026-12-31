@@ -59,6 +59,14 @@ def capture(browser: Browser, admin: Client, label: str, model: str, status: str
     return observation
 
 
+def review(browser: Browser) -> bool:
+    return browser.script("""
+        const link = document.querySelector('[data-service-row] a[href="/matches"]')
+        link?.click()
+        return Boolean(link)
+    """)
+
+
 def main() -> None:
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with installation(native_arch()) as hub:
@@ -74,7 +82,7 @@ def main() -> None:
                 inferred = capture(browser, admin, "inferred", "Atlas", "inferred", NORTH)
                 with worker(network, admin, SOUTH, ONE_SIDED_PORT):
                     wait_until(lambda: browser.visible("Unresolved"), "Waiting for a one-sided worker")
-                    browser.click('a[href="/matches"]')
+                    wait_until(lambda: review(browser), "Waiting for the review link beside the model")
                     candidate = capture(browser, admin, "candidate", "Atlas", "unresolved", NORTH, SOUTH)
                     browser.click('form[action$="/confirm"] button')
                     confirmed = capture(browser, admin, "confirmed", "Atlas", "confirmed", NORTH, SOUTH)

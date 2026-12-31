@@ -18,6 +18,7 @@ pub struct Measurement {
     @std.Json(omit_empty) gpu_watts: Option<f64> = .None
     @std.Json(omit_empty) gpu_celsius: Option<f64> = .None
     @std.Json(omit_empty) system_celsius: Option<f64> = .None
+    @std.Json(omit_empty) agent_memory: Option<u64> = .None
     @std.Json(omit_empty) network: Vec<NetworkPath> = Vec.new()
 }
 
@@ -31,6 +32,8 @@ pub struct Bucket {
 pub struct Engine {
     scope: str
     @std.Json(omit_empty) tokens: Option<u64> = .None
+    @std.Json(omit_empty) completed: Option<u64> = .None
+    @std.Json(omit_empty) running: Option<u64> = .None
     @std.Json(omit_empty) waiting: Option<u64> = .None
     @std.Json(omit_empty) cache: Option<f64> = .None
     @std.Json(omit_empty) first_count: Option<u64> = .None
@@ -45,6 +48,9 @@ pub struct ServiceEvidence {
     engines: Vec<Engine>
     available: bool
     @std.Json(omit_empty) missing_seconds: Option<u64> = .None
+    @std.Json(omit_empty) kind: Option<str> = .None
+    @std.Json(omit_empty) limited: Option<str> = .None
+    @std.Json(omit_empty) coordination: Option<u64> = .None
 }
 
 @derive(std.Json)
@@ -54,6 +60,14 @@ pub struct PeerEvidence {
     remote_ip: str
     remote_port: u64
     worker: bool
+    @std.Json(omit_empty) kind: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct GpuDriver {
+    version: str
+    source: str
+    support: str
 }
 
 @derive(std.Json)
@@ -67,6 +81,7 @@ pub struct Observation {
     services: Vec<ServiceEvidence>
     peers: Vec<PeerEvidence>
     @std.Json(omit_empty) addresses: Vec<str> = Vec.new()
+    @std.Json(omit_empty) driver: Option<GpuDriver> = .None
 }
 
 @derive(std.Json)
@@ -104,6 +119,23 @@ priv fn safe_label(label: str, separators: str, size: u64) -> bool {
     true
 }
 
+priv fn one_of(value: Option<str>, allowed: Vec<str>) -> bool {
+    if value is .Some(text) { return allowed.contains(text) }
+    true
+}
+
+priv fn valid_port(port: Option<u64>) -> bool {
+    if port is .Some(value) { return value > 0 && value <= 65535 }
+    true
+}
+
+priv fn valid_driver(driver: Option<GpuDriver>) -> bool {
+    let .Some(reading) = driver else { return true }
+    let sources: Vec<str> = ["shared", "nvml", "none"]
+    let support: Vec<str> = ["supported", "unverified", "unsupported", "other"]
+    safe_label(reading.version, ".", 32) && sources.contains(reading.source) && support.contains(reading.support)
+}
+
 priv fn valid_network(paths: Vec<NetworkPath>) -> bool {
     if paths.len() > 32 { return false }
     for path in paths {
@@ -118,7 +150,11 @@ priv fn valid_network(paths: Vec<NetworkPath>) -> bool {
 priv fn valid_service(service: ServiceEvidence) -> bool {
     if !safe_label(service.endpoint, ".:-[]", 96) || !safe_label(service.generation, "-_.:", 96) { return false }
     if service.names.len() > 16 || service.engines.len() > 16 { return false }
-    if !safe_int(service.missing_seconds) { return false }
+    if !safe_int(service.missing_seconds) || !valid_port(service.coordination) { return false }
+    if !one_of(service.kind, ["vllm", "sglang", "tensorfold", "llamacpp", "ollama", "trtllm",
+                              "nim-vllm", "nim-sglang"]) ||
+       !one_of(service.limited, ["metrics-off", "slots-off", "sleep-enabled", "upgrade",
+                                 "runner-unreachable", "denied", "unconfirmed"]) { return false }
     for name in service.names {
         if !safe_label(name, "._-/:", 160) || name.starts_with("/") || name.starts_with(".") { return false }
         let separators: u64 = 0
@@ -146,6 +182,8 @@ pub fn valid_observation(sample: Observation) -> bool {
         if total == 0 { return false }
         if sample.measurements.memory_available is .Some(available) && available > total { return false }
     }
+    if !safe_int(sample.measurements.agent_memory) || sample.measurements.agent_memory == .Some(0) { return false }
+    if !valid_driver(sample.driver) { return false }
     if sample.services.len() > 8 || sample.peers.len() > 32 || sample.addresses.len() > 32 { return false }
     for service in sample.services {
         if !valid_service(service) { return false }
@@ -153,6 +191,7 @@ pub fn valid_observation(sample: Observation) -> bool {
     for peer in sample.peers {
         if peer.local_port == 0 || peer.local_port > 65535 || peer.remote_port == 0 || peer.remote_port > 65535 { return false }
         if !safe_label(peer.local_ip, ".:", 45) || !safe_label(peer.remote_ip, ".:", 45) { return false }
+        if !one_of(peer.kind, ["vllm", "sglang", "tensorfold"]) { return false }
     }
     for address in sample.addresses {
         if !safe_label(address, ".:", 45) { return false }

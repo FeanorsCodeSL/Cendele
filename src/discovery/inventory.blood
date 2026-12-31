@@ -10,8 +10,12 @@ priv struct ModelInventory { data: Vec<ModelCard> }
 priv struct CounterRecord {
     scope: str
     tokens: Option<u64>
+    completed: Option<u64> = .None
     first_count: Option<u64>
 }
+
+@derive(std.Json)
+priv struct RunnerRecord { key: str, live: LiveCounters = LiveCounters {} }
 
 @derive(std.Json)
 priv struct ServiceState {
@@ -24,6 +28,24 @@ priv struct ServiceState {
     canonical: str = ""
     names: Vec<str> = Vec.new()
     counters: Vec<CounterRecord> = Vec.new()
+    kind: str = ""
+    counting: str = ""
+    live: LiveCounters = LiveCounters {}
+    runners: Vec<RunnerRecord> = Vec.new()
+    process: str = ""
+    sockets: str = ""
+    answered: str = ""
+    path: str = ""
+    limited: str = ""
+    coordination: u64 = 0
+    hold_until: u64 = 0
+    retry_at: u64 = 0
+    version_at: u64 = 0
+    metrics_at: u64 = 0
+    version_safe: bool = false
+    idle: bool = false
+    confirmed: bool = false
+    refused: bool = false
 }
 
 priv fn display_name(text: str) -> bool {
@@ -49,6 +71,10 @@ priv fn display_name(text: str) -> bool {
     true
 }
 
+priv fn keep_name(mut names: Vec<str>, name: str) {
+    if names.len() < 16 && display_name(name) && !names.contains(name) { names.push(name.clone()) }
+}
+
 priv fn model_names(model: str, body: str) -> Vec<str> {
     let names = Vec.new<str>()
     if !model.is_empty() { names.push(model.clone()) }
@@ -60,10 +86,7 @@ priv fn model_names(model: str, body: str) -> Vec<str> {
         }
         if !agrees { return names }
     }
-    for card in inventory.data {
-        if names.len() == 16 { break }
-        if display_name(card.id) && !names.contains(card.id) { names.push(card.id.clone()) }
-    }
+    for card in inventory.data { keep_name(mut names, card.id) }
     names
 }
 
@@ -72,35 +95,39 @@ priv fn counters_reset(previous: Vec<CounterRecord>, current: Vec<Engine>) -> bo
         for engine in current {
             if engine.scope != old.scope { continue }
             if engine.tokens is .Some(tokens) && old.tokens is .Some(last) && tokens < last { return true }
+            if engine.completed is .Some(done) && old.completed is .Some(last) && done < last { return true }
             if engine.first_count is .Some(count) && old.first_count is .Some(last) && count < last { return true }
         }
     }
     false
 }
 
+priv fn replaced(previous: str, current: str) -> bool {
+    !previous.is_empty() && !current.is_empty() && previous != current
+}
+
 priv fn changed_run(state: ServiceState, metrics: ServiceMetrics, tick: u64) -> bool {
     state.generation.is_empty() || state.last_seen + 1 != tick ||
     state.start != metrics.start ||
-    (!metrics.model.is_empty() && !state.canonical.is_empty() && metrics.model != state.canonical) ||
+    replaced(state.canonical, metrics.model) ||
+    replaced(state.kind, metrics.kind) || replaced(state.counting, metrics.counting) ||
     counters_reset(state.counters, metrics.engines)
 }
 
 priv fn due_inventory(state: ServiceState, metrics: ServiceMetrics, tick: u64) -> bool {
-    !metrics.engines.is_empty() && (state.refresh_at <= tick || metrics.model != state.model ||
-        changed_run(state, metrics, tick))
+    state.refresh_at <= tick || metrics.model != state.model || changed_run(state, metrics, tick)
 }
 
 priv fn update_inventory(mut state: ServiceState, metrics: ServiceMetrics, tick: u64,
                          inventory: Option<str>, run_id: str, rotated: bool) {
     let changed = rotated || changed_run(state, metrics, tick)
     if inventory is .Some(body) {
-        state.names = model_names(metrics.model, body)
+        state.names = if metrics.kind == "ollama" || metrics.kind == "llamacpp" { engine_names(metrics.kind, body) }
+                      else { model_names(metrics.model, body) }
         state.refresh_at = tick + 15
     }
     let canonical = state.names.get(0) ?? ""
-    if !canonical.is_empty() && !state.canonical.is_empty() && canonical != state.canonical {
-        changed = true
-    }
+    if replaced(state.canonical, canonical) { changed = true }
     if changed {
         if !rotated && !metrics.start.is_empty() && metrics.start != state.start {
             state.generation = "start-${metrics.start}"
@@ -112,6 +139,8 @@ priv fn update_inventory(mut state: ServiceState, metrics: ServiceMetrics, tick:
     if !canonical.is_empty() { state.canonical = canonical }
     state.start = metrics.start.clone()
     state.model = metrics.model.clone()
+    if !metrics.kind.is_empty() { state.kind = metrics.kind.clone() }
+    if !metrics.counting.is_empty() { state.counting = metrics.counting.clone() }
     state.last_seen = tick
     state.backoff = 1
     state.counters.clear()
@@ -119,6 +148,7 @@ priv fn update_inventory(mut state: ServiceState, metrics: ServiceMetrics, tick:
         state.counters.push(CounterRecord {
             scope: engine.scope.clone()
             tokens: engine.tokens
+            completed: engine.completed
             first_count: engine.first_count
         })
     }

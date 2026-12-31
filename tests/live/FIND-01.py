@@ -41,6 +41,7 @@ def main() -> None:
             source.change("Atlas", "Atlas-chat")
             agent.start()
             browser.sign_in(hub)
+            browser.click('a[href^="/sparks/"]:not([href="/sparks/new"])')
             first = capture(browser, "Atlas-chat", "discovery.png")
             source.change("Birch", "Birch-text")
             second = capture(browser, "Birch-text", "replacement.png", first["sequence"])
@@ -48,7 +49,6 @@ def main() -> None:
                 raise AssertionError("Expected a complete replacement on the same host")
             if browser.visible("Atlas") or browser.visible("private"):
                 raise AssertionError("Stale or unsafe inventory remained visible")
-            browser.click('a[href^="/sparks/"]:not([href="/sparks/new"])')
             source.stop()
             stopped = capture(browser, "Service unavailable", "service-warning.png", second["sequence"])
             if stopped["service_available"] or stopped["names"] or stopped["missing_seconds"] < 3:

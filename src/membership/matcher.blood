@@ -20,6 +20,18 @@ priv struct MatchService {
     endpoint: str
     generation: str
     model: str
+    engine: str
+    @std.Json(omit_empty) coordination: Option<u64> = .None
+}
+
+@derive(std.Json)
+priv struct MatchReading {
+    addresses: Vec<str>
+    peers: Vec<PeerEvidence>
+    services: Vec<MatchService>
+    claimed: Vec<u64>
+    evidence: str
+    streak: u64
 }
 
 @derive(std.Json)
@@ -31,59 +43,106 @@ priv struct MatchSource {
     slot: u64
     receipt: u64
     admitted: u64 = 0
-    addresses: Vec<str>
-    peers: Vec<PeerEvidence>
-    services: Vec<MatchService>
-    evidence: str
     revision: str
-    streak: u64
+    readings: Vec<MatchReading>
+}
+
+priv struct MatchLink {
+    signal: bool = false
+    incoming: Vec<str> = Vec.new()
+    outgoing: Vec<str> = Vec.new()
+    worker_addresses: Vec<str> = Vec.new()
+    head_addresses: Vec<str> = Vec.new()
 }
 
 priv struct Candidate {
     row: Membership
     identity: str
     evidence: str
+    engine: str = "vllm"
+    coordination: Option<u64> = .None
+}
+
+priv struct MatchClaim {
+    id: str
+    head: str
+    workers: Vec<str>
+    engine: str
+    coordination: Option<u64>
 }
 
 priv fn match_digest(text: str) -> str {
     std.enc.hex_32(std.crypto.sha256(text))
 }
 
-priv fn match_source(id: str, sample: Observation, slot: u64, receipt: u64, previous: Option<MatchSource>) -> MatchSource {
+priv fn worker_engine(kind: Option<str>) -> str {
+    let engine = kind ?? "vllm"
+    if engine == "nim-vllm" { return "vllm" }
+    if engine == "nim-sglang" { return "sglang" }
+    engine.clone()
+}
+
+priv fn takes_workers(engine: str) -> bool {
+    engine == "vllm" || engine == "sglang" || engine == "tensorfold"
+}
+
+priv fn match_reading_of(sample: Observation) -> MatchReading {
     let services = Vec.new<MatchService>()
+    let claimed = Vec.new<u64>()
     let distinct = Set.new<str>()
     for service in sample.services {
+        let engine = worker_engine(service.kind)
+        let coordination: Option<u64> = if takes_workers(engine) { service.coordination } else { .None }
+        if coordination is .Some(port) && !claimed.contains(port) { claimed.push(port) }
         if !service.available { continue }
         let model = service.names.get_cloned(0) ?? ""
-        if !distinct.insert("${service.endpoint}|${service.generation}|$model") { continue }
+        let port = coordination ?? 0
+        if !distinct.insert("${service.endpoint}|${service.generation}|$model|$engine|$port") { continue }
         services.push(MatchService {
             endpoint: service.endpoint.clone()
             generation: service.generation.clone()
-            model
+            model, engine, coordination
         })
     }
     services.sort_by_key { service => service.endpoint.clone() }
+    claimed.sort()
     let addresses = sample.addresses.clone()
     addresses.sort()
     let peers = sample.peers.clone()
     peers.sort_by_key { peer => std.json.encode(peer) }
     let material = std.json.encode(services)
+    material.push(std.json.encode(claimed))
     material.push(std.json.encode(addresses))
     material.push(std.json.encode(peers))
-    let evidence = match_digest(material)
-    let streak: u64 = 1
+    MatchReading { addresses, peers, services, claimed, evidence: match_digest(material), streak: 1 }
+}
+
+priv fn match_source(id: str, sample: Observation, slot: u64, receipt: u64, previous: Option<MatchSource>) -> MatchSource {
+    let current = match_reading_of(sample)
     let revision = match_digest("$id|${sample.generation}|${sample.sequence}")
-    if previous is .Some(prior) && prior.session == sample.generation && prior.evidence == evidence &&
+    let earlier = Vec.new<MatchReading>()
+    if previous is .Some(prior) && prior.session == sample.generation &&
             prior.sequence + 1 == sample.sequence && prior.tick + 1 == sample.tick && match_fresh(prior, receipt) {
-        streak = std.num.min(prior.streak + 1, 3)
         revision = prior.revision.clone()
+        let covered = current.streak
+        for reading in prior.readings {
+            if earlier.is_empty() && reading.evidence == current.evidence {
+                current.streak = std.num.min(reading.streak + 1, 3)
+                covered = current.streak
+            } else if covered < 3 {
+                earlier.push(reading.clone())
+                covered += reading.streak
+            }
+        }
     }
+    let readings: Vec<MatchReading> = [current]
+    for reading in earlier { readings.push(reading.clone()) }
     MatchSource {
         id: id.clone()
         session: sample.generation.clone()
         sequence: sample.sequence
         tick: sample.tick
-        slot, receipt, addresses, peers, services, evidence, revision, streak
+        slot, receipt, revision, readings
     }
 }
 
@@ -95,7 +154,7 @@ priv fn match_owners(sources: Vec<MatchSource>, ms: u64) -> Map<str, str> {
     let owners = Map.new<str, str>()
     for source in sources {
         if !match_fresh(source, ms) { continue }
-        for address in source.addresses {
+        for address in source.readings[0].addresses {
             if owners.lookup(address) is .Some(owner) && owner != source.id {
                 owners.insert(address.clone(), "")
             } else { owners.insert(address.clone(), source.id.clone()) }
@@ -104,100 +163,205 @@ priv fn match_owners(sources: Vec<MatchSource>, ms: u64) -> Map<str, str> {
     owners
 }
 
-priv fn match_link(head: MatchSource, worker: MatchSource, owners: Map<str, str>) -> Option<bool> {
-    let signal = false
-    let incoming = Vec.new<str>()
-    let outgoing = Vec.new<str>()
-    let verified = true
+priv fn owns_connection(service: MatchService, near: MatchReading, far: MatchReading, near_port: u64, far_port: u64) -> bool {
+    if service.coordination is .Some(port) { return near_port == port }
+    let ephemeral: u64 = 32768
+    !near.claimed.contains(near_port) && !far.claimed.contains(far_port) &&
+        (near_port < ephemeral || far_port >= ephemeral)
+}
+
+priv fn worker_socket(service: Option<MatchService>, head: MatchReading, worker: MatchReading, socket: PeerEvidence) -> bool {
+    if !socket.worker { return false }
+    let .Some(target) = service else { return true }
+    worker_engine(socket.kind) == target.engine &&
+        owns_connection(target, head, worker, socket.remote_port, socket.local_port)
+}
+
+priv fn head_socket(service: Option<MatchService>, head: MatchReading, worker: MatchReading, socket: PeerEvidence) -> bool {
+    let .Some(target) = service else { return true }
+    if !owns_connection(target, head, worker, socket.local_port, socket.remote_port) { return false }
+    let reported = false
+    for other in worker.peers {
+        if other.worker && other.local_ip == socket.remote_ip && other.local_port == socket.remote_port &&
+                other.remote_ip == socket.local_ip && other.remote_port == socket.local_port {
+            if worker_engine(other.kind) == target.engine { return true }
+            reported = true
+        }
+    }
+    if reported { return false }
+    if socket.kind is .Some(kind) { return kind == target.engine }
+    true
+}
+
+priv fn match_link(head: MatchReading, worker: MatchReading, service: Option<MatchService>) -> MatchLink {
+    let link = MatchLink {}
     for socket in worker.peers {
-        if !socket.worker { continue }
+        if !worker_socket(service, head, worker, socket) { continue }
         if !head.addresses.contains(socket.remote_ip) {
-            for incoming_peer in head.peers {
-                if incoming_peer.local_ip == socket.remote_ip && incoming_peer.remote_ip == socket.local_ip &&
-                        worker.addresses.contains(socket.local_ip) { signal = true }
+            if link.signal || !worker.addresses.contains(socket.local_ip) { continue }
+            for peer in head.peers {
+                if peer.local_ip == socket.remote_ip && peer.remote_ip == socket.local_ip { link.signal = true }
             }
             continue
         }
-        signal = true
-        if owners.lookup(socket.local_ip) != .Some(worker.id.clone()) ||
-                owners.lookup(socket.remote_ip) != .Some(head.id.clone()) { verified = false }
-        outgoing.push("${socket.local_ip}|${socket.local_port}|${socket.remote_ip}|${socket.remote_port}")
+        link.signal = true
+        link.worker_addresses.push(socket.local_ip.clone())
+        link.head_addresses.push(socket.remote_ip.clone())
+        let connection = "${socket.local_ip}|${socket.local_port}|${socket.remote_ip}|${socket.remote_port}"
+        if !link.outgoing.contains(connection) { link.outgoing.push(connection) }
     }
-    if !signal { return .None }
     for socket in head.peers {
-        if !worker.addresses.contains(socket.remote_ip) { continue }
-        if !head.addresses.contains(socket.local_ip) { verified = false }
-        incoming.push("${socket.remote_ip}|${socket.remote_port}|${socket.local_ip}|${socket.local_port}")
+        if !worker.addresses.contains(socket.remote_ip) || !head_socket(service, head, worker, socket) { continue }
+        let connection = "${socket.remote_ip}|${socket.remote_port}|${socket.local_ip}|${socket.local_port}"
+        if !link.incoming.contains(connection) { link.incoming.push(connection) }
     }
-    if incoming.is_empty() && outgoing.is_empty() { return .None }
-    incoming.sort()
-    outgoing.sort()
-    .Some(verified && incoming == outgoing)
+    link.incoming.sort()
+    link.outgoing.sort()
+    link
 }
 
-priv fn head_candidates(head: MatchSource, sources: Vec<MatchSource>, owners: Map<str, str>, ms: u64, mut out: Vec<Candidate>) {
+priv fn linked(link: MatchLink) -> bool {
+    link.signal && (!link.incoming.is_empty() || !link.outgoing.is_empty())
+}
+
+priv fn link_text(link: MatchLink) -> str {
+    "${link.signal}|${std.json.encode(link.incoming)}|${std.json.encode(link.outgoing)}"
+}
+
+priv fn verified_link(link: MatchLink, head: str, worker: str, owners: Map<str, str>) -> bool {
+    if link.incoming != link.outgoing { return false }
+    for address in link.worker_addresses {
+        if owners.lookup(address) != .Some(worker.clone()) { return false }
+    }
+    for address in link.head_addresses {
+        if owners.lookup(address) != .Some(head.clone()) { return false }
+    }
+    true
+}
+
+priv fn worker_streak(head: MatchReading, worker: MatchSource, service: MatchService, expected: str) -> u64 {
+    let total: u64 = 0
+    for reading in worker.readings {
+        if link_text(match_link(head, reading, .Some(service.clone()))) != expected { break }
+        total += reading.streak
+    }
+    total
+}
+
+priv fn head_view(head: str, reading: MatchReading, endpoint: str, sources: Vec<MatchSource>, ms: u64) -> str {
+    let view = ""
+    let target: Option<MatchService> = .None
+    for service in reading.services {
+        if service.endpoint != endpoint { continue }
+        view.push("${service.generation}|${service.model};")
+        if target.is_none() { target = .Some(service.clone()) }
+    }
+    let .Some(owner) = target else { return "" }
+    for service in reading.services {
+        if service.endpoint != endpoint && service.engine == owner.engine &&
+                service.coordination == owner.coordination { view.push("${service.endpoint};") }
+    }
+    for source in sources {
+        if source.id == head || ms >= source.receipt + 10000 { continue }
+        view.push("${source.id}|${link_text(match_link(reading, source.readings[0], .Some(owner.clone())))};")
+    }
+    view
+}
+
+priv fn head_streak(head: MatchSource, endpoint: str, sources: Vec<MatchSource>, ms: u64) -> u64 {
+    let expected = head_view(head.id, head.readings[0], endpoint, sources, ms)
+    let total: u64 = 0
+    for reading in head.readings {
+        if head_view(head.id, reading, endpoint, sources, ms) != expected { break }
+        total += reading.streak
+    }
+    total
+}
+
+priv fn deployment_candidate(head: MatchSource, service: MatchService, repeated: u64, sources: Vec<MatchSource>,
+        owners: Map<str, str>, ms: u64) -> Candidate {
+    let reading = head.readings[0]
     let workers = Vec.new<str>()
-    let evidence: Vec<str> = [head.evidence.clone()]
+    let evidence = Vec.new<str>()
     let revisions: Vec<str> = [head.revision.clone()]
     let stale = false
-    let ready = head.streak == 3
+    let ready = true
     let reciprocal = true
     for worker in sources {
-        if worker.id == head.id || ms >= worker.receipt + 10000 { continue }
-        let .Some(reversed) = match_link(head, worker, owners) else { continue }
+        if !takes_workers(service.engine) || worker.id == head.id || ms >= worker.receipt + 10000 { continue }
+        let link = match_link(reading, worker.readings[0], .Some(service.clone()))
+        if !linked(link) { continue }
         if !match_fresh(worker, ms) {
             stale = true
             continue
         }
+        let text = link_text(link)
         workers.push(worker.id.clone())
-        evidence.push("${worker.id}|${worker.evidence}")
+        evidence.push("${worker.id}|$text")
         revisions.push(worker.revision.clone())
-        if !reversed { reciprocal = false }
-        if worker.streak < 3 { ready = false }
+        if !verified_link(link, head.id, worker.id, owners) { reciprocal = false }
+        if worker_streak(reading, worker, service, text) < 3 { ready = false }
     }
     workers.sort()
     evidence.sort()
     revisions.sort()
-    let revision = match_digest(std.text.join(revisions, ""))
-    let fingerprint = match_digest("$reciprocal|${std.text.join(evidence, "")}")
-    let endpoints = Set.new<str>()
-    for service in head.services {
-        if !endpoints.insert(service.endpoint.clone()) { continue }
-        let repeated: u64 = 0
-        for other in head.services {
-            if other.endpoint == service.endpoint { repeated += 1 }
-        }
-        let status = "unresolved"
-        let basis = "reciprocal"
-        if repeated > 1 { basis = "duplicate" }
-        else if stale { basis = "stale" }
-        else if workers.is_empty() {
-            status = "independent"
-            basis = "separate"
-        } else if !reciprocal { basis = "partial" }
-        else if !ready { basis = "collecting" }
-        else { status = "inferred" }
-        let id = match_digest("${head.id}|${service.endpoint}")
-        let identity = match_digest("$id|${service.generation}|${service.model}")
-        let row = Membership {
-            id
-            revision: revision.clone()
-            head: head.id.clone()
-            endpoint: service.endpoint.clone()
-            generation: service.generation.clone()
-            model: service.model.clone()
-            workers: workers.clone()
-            status: status.clone()
-            basis
-            eligible: status != "unresolved"
-            reviewable: !stale && repeated == 1 && !workers.is_empty()
-        }
-        out.push(Candidate { row, identity, evidence: fingerprint.clone() })
+    let status = "unresolved"
+    let basis = "reciprocal"
+    if repeated > 1 { basis = "duplicate" }
+    else if stale { basis = "stale" }
+    else if workers.is_empty() {
+        status = "independent"
+        basis = "separate"
+    } else if !reciprocal { basis = "partial" }
+    else if !ready || head_streak(head, service.endpoint, sources, ms) < 3 { basis = "collecting" }
+    else { status = "inferred" }
+    let id = match_digest("${head.id}|${service.endpoint}")
+    let identity = match_digest("$id|${service.generation}|${service.model}")
+    let row = Membership {
+        id
+        revision: match_digest(std.text.join(revisions, ""))
+        head: head.id.clone()
+        endpoint: service.endpoint.clone()
+        generation: service.generation.clone()
+        model: service.model.clone()
+        workers: workers.clone()
+        status: status.clone()
+        basis
+        eligible: status != "unresolved"
+        reviewable: !stale && repeated == 1 && !workers.is_empty()
+    }
+    Candidate {
+        row, identity
+        evidence: match_digest("$reciprocal|${std.text.join(evidence, "")}")
+        engine: service.engine.clone()
+        coordination: service.coordination
     }
 }
 
-priv fn overlapping_matches(a: Membership, b: Membership) -> bool {
-    if a.id == b.id { return false }
+priv fn head_candidates(head: MatchSource, sources: Vec<MatchSource>, owners: Map<str, str>, ms: u64, mut out: Vec<Candidate>) {
+    let endpoints = Set.new<str>()
+    let services = head.readings[0].services
+    for service in services {
+        if !endpoints.insert(service.endpoint.clone()) { continue }
+        let repeated: u64 = 0
+        for other in services {
+            if other.endpoint == service.endpoint { repeated += 1 }
+        }
+        out.push(deployment_candidate(head, service, repeated, sources, owners, ms))
+    }
+}
+
+priv fn candidate_claim(candidate: Candidate) -> MatchClaim {
+    MatchClaim {
+        id: candidate.row.id.clone()
+        head: candidate.row.head.clone()
+        workers: candidate.row.workers.clone()
+        engine: candidate.engine.clone()
+        coordination: candidate.coordination
+    }
+}
+
+priv fn shared_spark(a: MatchClaim, b: MatchClaim) -> bool {
     if a.workers.contains(b.head) || b.workers.contains(a.head) { return true }
     for worker in a.workers {
         if b.workers.contains(worker) { return true }
@@ -205,21 +369,40 @@ priv fn overlapping_matches(a: Membership, b: Membership) -> bool {
     false
 }
 
+priv fn contested_by(claim: MatchClaim, rival: MatchClaim) -> bool {
+    if claim.id == rival.id || claim.engine != rival.engine ||
+            claim.workers.is_empty() || rival.workers.is_empty() { return false }
+    if claim.head == rival.head { return claim.coordination == rival.coordination }
+    claim.coordination.is_none() && shared_spark(claim, rival)
+}
+
+priv fn overlapping_matches(a: Candidate, b: Candidate) -> bool {
+    let first = candidate_claim(a)
+    let second = candidate_claim(b)
+    contested_by(first, second) && contested_by(second, first)
+}
+
+priv fn match_rivals(claim: MatchClaim, candidates: Vec<Candidate>) -> Vec<Candidate> {
+    let rivals = Vec.new<Candidate>()
+    for other in candidates {
+        if contested_by(claim, candidate_claim(other)) { rivals.push(other.clone()) }
+    }
+    rivals
+}
+
 priv fn match_candidates(sources: Vec<MatchSource>, ms: u64) -> Vec<Candidate> {
     let rows = Vec.new<Candidate>()
     let owners = match_owners(sources, ms)
     for head in sources {
-        if head.services.is_empty() || !match_fresh(head, ms) { continue }
+        if head.readings[0].services.is_empty() || !match_fresh(head, ms) { continue }
         head_candidates(head, sources, owners, ms, mut rows)
     }
     if rows.len() < 2 { return rows }
     let proposed = rows.clone()
     for i in 0..rows.len() {
         let conflicts = Vec.new<str>()
-        for other in proposed {
-            if overlapping_matches(rows[i].row, other.row) {
-                conflicts.push("${other.identity}|${other.evidence}")
-            }
+        for other in match_rivals(candidate_claim(rows[i]), proposed) {
+            conflicts.push("${other.identity}|${other.evidence}")
         }
         if conflicts.is_empty() { continue }
         conflicts.sort()

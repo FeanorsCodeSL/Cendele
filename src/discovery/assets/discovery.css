@@ -19,6 +19,7 @@
     padding: 1rem 1.25rem;
 }
 [data-service] p { font-size: .9rem; margin-bottom: .35rem }
+[data-service] [data-limited] { margin: .35rem 0 0 }
 [data-service] strong { color: var(--accent); font-weight: 600 }
 [data-service="missing"] strong { color: var(--warn) }
 [data-connection="disconnected"] [data-service] strong { color: var(--muted) }

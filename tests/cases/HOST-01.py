@@ -87,6 +87,43 @@ class Hardware(unittest.TestCase):
             self.assertEqual(results[FIRST]["tx_bps"], 0)
             self.assertEqual(results[ETHERNET]["rx_bps"], 0)
 
+    def test_container_interfaces_never_hide_a_physical_port(self) -> None:
+        name = "Container host"
+        self.addCleanup(self.sensors.change, "rm -rf virtual net/veth* net/br*")
+        self.sensors.change("""
+            for number in $(seq 1 40); do
+                for port in veth$number br$number; do
+                    mkdir -p virtual/net/$port/statistics
+                    echo 1 > virtual/net/$port/type
+                    echo $((number + 100)) > virtual/net/$port/ifindex
+                    echo 0 > virtual/net/$port/statistics/rx_bytes
+                    echo 0 > virtual/net/$port/statistics/tx_bytes
+                    ln -s ../virtual/net/$port net/$port
+                done
+                ln -s ../br$number virtual/net/veth$number/master
+            done
+        """)
+        with monitor(self.admin, name, self.sensors):
+            network = paths(observe(self.admin, name, 1)["latest"]["measurements"])
+        self.assertLessEqual({ETHERNET, FIRST, SECOND}, set(network))
+        self.assertEqual(network[ETHERNET]["rx_bps"], 0)
+        self.assertEqual(len(network), 32)
+        self.assertFalse([port for _, port in network if port.startswith("veth")])
+
+    def test_a_renumbered_thermal_zone_is_followed(self) -> None:
+        name = "Renumbered zones"
+        swap = """
+            mv thermal/thermal_zone7/device/path thermal/swapped
+            mv thermal/thermal_zone0/device/path thermal/thermal_zone7/device/path
+            mv thermal/swapped thermal/thermal_zone0/device/path
+        """
+        with monitor(self.admin, name, self.sensors):
+            before = observe(self.admin, name)["latest"]
+            self.assertEqual(before["measurements"]["system_celsius"], 61.5)
+            self.addCleanup(self.sensors.change, swap)
+            self.sensors.change(swap)
+            observe(self.admin, name, before["sequence"], lambda sample: sample.get("system_celsius") == 86)
+
     def test_denied_thermal_zone_missing_nvml_and_one_denied_counter(self) -> None:
         name = "Fallback"
         denied = "thermal/thermal_zone7/temp infiniband/mlx5_0/ports/1/counters/port_xmit_data"

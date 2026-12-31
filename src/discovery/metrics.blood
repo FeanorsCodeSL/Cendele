@@ -10,6 +10,11 @@ priv struct ServiceMetrics {
     start: str = ""
     model: str = ""
     engines: Vec<Engine> = Vec.new()
+    kind: str = ""
+    counting: str = ""
+    version: str = ""
+    recognised: bool = false
+    limited: Option<str> = .None
 }
 
 priv struct Series {
@@ -99,6 +104,10 @@ priv fn record_series(mut series: Series, metric: str, labels: SeriesLabels, val
             if series.value.tokens is .Some(old) && old != count { series.conflict = true }
             series.value.tokens = .Some(count)
         },
+        "vllm:num_requests_running" => {
+            if series.value.running is .Some(old) && old != count { series.conflict = true }
+            series.value.running = .Some(count)
+        },
         "vllm:num_requests_waiting" => {
             if series.value.waiting is .Some(old) && old != count { series.conflict = true }
             series.value.waiting = .Some(count)
@@ -112,7 +121,8 @@ priv fn record_series(mut series: Series, metric: str, labels: SeriesLabels, val
 }
 
 priv fn wanted_metric(name: str) -> bool {
-    name == "vllm:generation_tokens_total" || name == "vllm:num_requests_waiting" ||
+    name == "vllm:generation_tokens_total" || name == "vllm:num_requests_running" ||
+    name == "vllm:num_requests_waiting" ||
     name == "vllm:kv_cache_usage_perc" || name == "vllm:time_to_first_token_seconds_count" ||
     name == "vllm:time_to_first_token_seconds_bucket"
 }
@@ -128,7 +138,7 @@ priv fn parse_metrics(body: str) -> ServiceMetrics {
             if start > 0.0 && start <= 99999999999.0 { result.start = "$start" }
             continue
         }
-        if !line.starts_with("vllm:") { continue }
+        if !line.starts_with("vllm:") || !wanted_metric(line[0..metric_end(line)]) { continue }
         let fields = line.split_whitespace()
         if fields.len() != 2 { continue }
         let label = SeriesLabels {}
@@ -165,7 +175,7 @@ priv fn parse_metrics(body: str) -> ServiceMetrics {
         }
         let engine = item.value
         if item.bad_buckets || !complete_buckets(mut engine) { engine.buckets.clear() }
-        if engine.tokens.is_none() && engine.waiting.is_none() &&
+        if engine.tokens.is_none() && engine.running.is_none() && engine.waiting.is_none() &&
            engine.cache.is_none() && engine.first_count.is_none() { continue }
         result.engines.push(engine)
     }

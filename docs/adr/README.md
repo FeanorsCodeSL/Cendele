@@ -15,7 +15,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## Hardware
 
 - [Isolate optional hardware probes and report shared memory once](0004-optional-hardware-probes.md)
-- [Read shared telemetry on a matching DGX Spark driver](0011-spark-driver-telemetry.md)
+- [Read shared telemetry through verified DGX Spark driver layouts](0012-spark-driver-layouts.md)
 
 ## History
 
@@ -24,24 +24,26 @@ One record per decision that explains today's behavior, grouped by capability. A
 
 ## Discovery
 
-- [Discover serving endpoints from bounded local evidence](0005-bounded-local-discovery.md)
+- [Find engines from their processes and identify them before reading](0013-engine-discovery.md)
 - [Link the agent with an HTTP-only libcurl build](0010-agent-http-dependencies.md)
 - [Subordinate model aliases with safe-name redaction and shed histogram buckets first](0600-model-name-redaction-and-bucket-shedding.md)
 
 ## Inference
 
 - [Derive rates within a continuous service run](0007-service-counter-identity.md)
+- [Give every engine the same numbers and keep averages out of live speed](0014-unified-engine-numbers.md)
 - [Withhold unbounded percentiles, unsafe integer counters, overlapping scopes, and unverified totals](0700-bounded-percentile-and-scope-withholding.md)
 
 ## Membership
 
 - [Require corroboration before grouping workers](0006-membership-evidence.md)
 - [Persist match choices in Hub storage with revision checks and provider sentinel](0800-durable-match-choices-and-revision-concurrency.md)
+- [Attribute workers to one deployment by engine and port](0016-group-attribution.md)
 
 ## Overview
 
 - [Keep one selected second across the dashboard](0008-shared-selection.md)
-- [Show one representative engine and the busiest port on the overview](0900-representative-engine-and-busiest-port.md)
+- [Show every model service on the overview and the busiest port on each card](0015-every-model-on-the-overview.md)
 
 ## Measurement
 
