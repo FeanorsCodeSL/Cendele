@@ -331,6 +331,14 @@ static bool container_address(int directory, const struct inventory *inventory, 
         out->port = published->host_port;
         out->wildcard = wildcard_host(&published->host);
         out->metrics_port = metrics && IN6_ARE_ADDR_EQUAL(&metrics->host, &published->host) ? metrics->host_port : 0;
+        for (size_t j = 0; j < inventory->proxy_count && out->other_count < MAX_PUBLICATIONS; ++j) {
+            if (ports[j].host_port == published->host_port || ports[j].container_port != listener->port ||
+                !IN6_ARE_ADDR_EQUAL(&ports[j].container, &own[i])) continue;
+            struct publication *other = &out->others[out->other_count++];
+            connect_address(&ports[j].host, other->ip);
+            other->port = ports[j].host_port;
+            other->wildcard = wildcard_host(&ports[j].host);
+        }
         return true;
     }
     for (size_t i = 0; i < count; ++i) {
@@ -443,9 +451,11 @@ size_t group_claims(struct group_claim *out, size_t capacity) {
         const struct start_command *command = &inventory->engines[i].command;
         bool seen = !command->coordination;
         for (size_t j = 0; j < count; ++j) {
-            seen |= out[j].port == command->coordination && out[j].kind == command->kind;
+            if (out[j].port != command->coordination || out[j].kind != command->kind) continue;
+            out[j].heads |= command->serving;
+            seen = true;
         }
-        if (!seen) out[count++] = (struct group_claim){command->coordination, command->kind};
+        if (!seen) out[count++] = (struct group_claim){command->coordination, command->kind, command->serving};
     }
     return count;
 }

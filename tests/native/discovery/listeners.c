@@ -287,6 +287,49 @@ static void an_engine_behind_a_shared_listener_joins_its_configured_address(void
     puts(__func__);
 }
 
+static void one_engine_published_twice_is_one_service(void) {
+    static struct service_registry registry;
+    registry = configured(2);
+    struct candidate found = engine("vllm", "127.0.0.1", 8100, 1);
+    found.wildcard = true;
+    found.others[found.other_count++] = (struct publication){.ip = "127.0.0.1", .port = 8000};
+    attach_engines(&registry, &found, 1, 1);
+    assert(registry.count == 2 && registry.origins[0].engine.pid == 1 && !registry.origins[1].engine.pid);
+    found.others[found.other_count++] = (struct publication){.ip = "127.0.0.1", .port = 8001};
+    registry.listeners.services[1] = known_service(LISTENER_SPECIFIC, "same counters");
+    for (uint64_t tick = 2; tick < 4; ++tick) {
+        attach_engines(&registry, &found, 1, tick);
+        assert(registry.count == 2 && registry.origins[0].engine.pid == 1);
+        assert(registry.origins[1].duplicate && !registry.origins[1].engine.pid);
+        assert(!registry.listeners.services[1].saved && !registry.listeners.services[1].observed);
+    }
+    attach_engines(&registry, NULL, 0, 4);
+    assert(!registry.origins[1].duplicate);
+    puts(__func__);
+}
+
+static void a_changed_socket_outlives_a_scan_until_the_engine_is_located_again(void) {
+    static struct service_registry registry;
+    registry = configured(1);
+    struct candidate found = engine("sglang", "127.0.0.1", 8000, 1);
+    struct service_origin *origin = &registry.origins[0];
+    found.metrics_port = 9100;
+    attach_engines(&registry, &found, 1, 1);
+    assert(observe_engine(origin, 7, 0, false) && !origin->metrics_ready);
+    assert(observe_engine(origin, 7, 40, false) && origin->metrics_ready);
+    assert(observe_engine(origin, 7, 41, false) && !origin->metrics_ready);
+    found.checks = 1;
+    attach_engines(&registry, &found, 1, 2);
+    assert(!observe_engine(origin, 8, 41, false) && !origin->metrics_ready);
+    found.checks = 0;
+    attach_engines(&registry, &found, 1, 3);
+    assert(observe_engine(origin, 8, 41, false) && !origin->metrics_ready);
+    found.started = 2;
+    attach_engines(&registry, &found, 1, 4);
+    assert(observe_engine(origin, 9, 41, false) && origin->metrics_ready);
+    puts(__func__);
+}
+
 static void runners_belong_to_the_process_that_started_them(void) {
     static struct service_registry registry;
     registry = configured(1);
@@ -325,6 +368,8 @@ int main(void) {
     a_full_registry_replaces_only_the_engine_missing_longest();
     configured_addresses_always_keep_their_slots();
     an_engine_behind_a_shared_listener_joins_its_configured_address();
+    one_engine_published_twice_is_one_service();
+    a_changed_socket_outlives_a_scan_until_the_engine_is_located_again();
     runners_belong_to_the_process_that_started_them();
     return 0;
 }

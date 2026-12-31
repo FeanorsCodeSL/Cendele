@@ -179,6 +179,22 @@ class SeveralModels(HistoryCase):
         self.assertIn("Open its Spark to see why", rows["9931"]["note"])
         self.assertNotIn("vLLM", self.browser.script("return document.querySelector('main').innerText"))
 
+    def test_a_link_to_a_past_second_opens_without_a_script_error(self) -> None:
+        for tick in range(1, 4):
+            self.send(tick, [])
+        self.show(3)
+        boot = self.browser.script("return window.cendele.snapshot.boot")
+        script = self.browser.command("/goog/cdp/execute", {
+            "cmd": "Page.addScriptToEvaluateOnNewDocument",
+            "params": {"source": "window.failures = []; addEventListener('error', event => failures.push(event.message))"},
+        })
+        self.addCleanup(self.browser.command, "/goog/cdp/execute", {
+            "cmd": "Page.removeScriptToEvaluateOnNewDocument", "params": script})
+        self.browser.visit(f"/?at={boot}.{self.start + 2}")
+        wait_until(lambda: self.browser.script("return window.cendele?.history?.selected") == self.start + 2,
+                   "Waiting for the linked second")
+        self.assertEqual(self.browser.script("return window.failures"), [])
+
     def test_a_model_that_stops_or_changes_keeps_its_own_line(self) -> None:
         def second(tick: int) -> list[dict]:
             if tick <= 6:

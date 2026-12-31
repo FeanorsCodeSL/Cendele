@@ -268,7 +268,7 @@ static void one_address_names_at_most_one_engine(void) {
 
 static void coordination_ports_name_the_engine_of_their_worker(void) {
     const uint8_t vllm = 1U << ENGINE_VLLM, sglang = 1U << ENGINE_SGLANG, tensorfold = 1U << ENGINE_TENSORFOLD;
-    const struct group_claim claims[] = {{20000, ENGINE_SGLANG}, {29583, ENGINE_TENSORFOLD}};
+    const struct group_claim claims[] = {{20000, ENGINE_SGLANG, true}, {29583, ENGINE_TENSORFOLD, false}};
     assert(port_workers(20000, claims, 2, vllm | sglang, 0) == sglang);
     assert(port_workers(20000, claims, 2, vllm, 0) == 0);
     assert(port_workers(29583, claims, 2, vllm | tensorfold, 0) == tensorfold);

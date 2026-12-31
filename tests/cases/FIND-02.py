@@ -96,6 +96,7 @@ def verify_every_engine_is_found(spark: Spark) -> None:
     host.start("llama-server", 9004, "--api-key", SECRET)
     host.start("trtllm-serve", 9005)
     host.start("ollama", 11434, runners=[9106], models=["hf.co/org/tiny:q4"])
+    host.start("vllm", 9051, "--headless", "--master-port", "9003", "--master-addr", "10.0.0.1")
     expected = {9001: "vllm", 9002: "sglang", 9003: "tensorfold", 9004: "llamacpp", 9005: "trtllm", 11434: "ollama"}
     found = spark.expect(lambda s: all(local(port) in s and s[local(port)]["available"] and s[local(port)]["names"]
                                        and engine(s[local(port)]).get("running") for port in expected),
@@ -121,7 +122,7 @@ def verify_every_engine_is_found(spark: Spark) -> None:
         raise AssertionError(f"Another engine inherited an address: {taken[local(9002)]}")
     for port in (9001, 9003, 9004, 9005, 11434):
         spark.uninterrupted(local(port), start)
-    if spark.paths(9050):
+    if spark.paths(9050) or spark.paths(9051):
         raise AssertionError("An unrelated listener was contacted")
 
 
@@ -195,6 +196,11 @@ def verify_allowed_addresses(spark: Spark) -> None:
     host.swap(9307, "vllm")
     spark.expect(lambda s: s[local(9307)]["available"] and s[local(9307)]["kind"] == "vllm",
                  "Identifying an engine at a refused address without waiting for the retry", timeout=8)
+    previous = spark.services()[local(9307)]["generation"]
+    host.swap(9307, "unrelated", status={"/v1/models": 403})
+    refused = spark.expect(lambda s: s[local(9307)].get("limited") == "denied", "Forgetting the engine that left an address")
+    if "kind" in refused[local(9307)] or refused[local(9307)]["generation"] == previous:
+        raise AssertionError(f"An unidentified program kept the name of an engine: {refused[local(9307)]}")
     for port in (8000, 9305, 9306):
         spark.uninterrupted(local(port), start)
     if set(spark.paths(9304)) != {"/v1/models"}:
@@ -211,10 +217,14 @@ def verify_runners(spark: Spark) -> None:
     host.install(address, 1200, runners=[9421], models=["c:1"])
     host.start("llama-server", 9404, runners=[9441], models=["Routed"])
     host.start("vllm", 9405)
-    found = spark.expect(lambda s: all(s.get(endpoint, {}).get("available") for endpoint in (first, second, router, slow))
+    host.start("vllm", 9406, metrics="/v1/metrics")
+    host.start("sglang", 9407, metrics="/v1/metrics")
+    found = spark.expect(lambda s: all(s.get(endpoint, {}).get("available") for endpoint in (first, second, router, slow, local(9406), local(9407)))
                          and len(s[first]["engines"]) == 2 and engine(s[second]).get("running") and engine(s[router]).get("running"),
                          "Reading every runner through its own installation")
-    if len(found) != 4 or [row["scope"] for row in found[first]["engines"]] != ["1", "2"]:
+    if [found[local(port)]["kind"] for port in (9406, 9407)] != ["nim-vllm", "nim-sglang"]:
+        raise AssertionError(f"NIM was not recognised by its metrics path: {found}")
+    if len(found) != 6 or [row["scope"] for row in found[first]["engines"]] != ["1", "2"]:
         raise AssertionError(f"A runner was shown apart from its service: {found}")
     if [found[endpoint]["names"] for endpoint in (first, second, router)] != [["a:1", "b:1"], ["c:1"], ["Routed"]]:
         raise AssertionError("Loaded models were not named once")
@@ -239,13 +249,18 @@ def verify_containers(spark: Spark, network: str) -> None:
     with ExitStack() as stack, ThreadPoolExecutor(max_workers=8) as pool:
         def container(port: int) -> Engines:
             engines = stack.enter_context(engine_host(network, *shared))
+            if port == 8106:
+                host.publish(8000, engines)
+                host.publish(port, engines)
             if port in published:
                 engines.start("vllm", 8000, "--host", "0.0.0.0", user=2000, models=[f"Model-{port}"], **published[port])
             else:
                 engines.start("unrelated", 8000, "vllm", "serve", user=2000)
-            host.publish(port, engines)
+            if port != 8106:
+                host.publish(port, engines)
             return engines
 
+        shown = {port: local(8000 if port == 8106 else port) for port in published}
         ports = [*published, 8104, 8108]
         containers = dict(zip(ports, pool.map(container, ports)))
         linked = stack.enter_context(engine_host("none", *shared, "--cap-add", "NET_ADMIN"))
@@ -255,13 +270,13 @@ def verify_containers(spark: Spark, network: str) -> None:
         host.start("ollama", 11434, models=[])
         direct = "10.98.7.2:11434"
         found = spark.expect(lambda s: all(s.get(endpoint, {}).get("available")
-                                           for endpoint in (*map(local, published), local(11434), direct)),
+                                           for endpoint in (*shown.values(), local(11434), direct)),
                              "Reaching engines in containers by published and by direct address", timeout=40)
         if len(found) != 7:
             raise AssertionError(f"An unrelated container was shown: {sorted(found)}")
         for port in published:
-            if facts(found[local(port)]) != ("vllm", True, [f"Model-{port}"], None):
-                raise AssertionError(f"Unexpected published engine: {found[local(port)]}")
+            if facts(found[shown[port]]) != ("vllm", True, [f"Model-{port}"], None):
+                raise AssertionError(f"Unexpected published engine: {found[shown[port]]}")
         if [engine(found[local(port)])["tokens"] for port in (8101, 8102, 8103)] != [0, 0, 0]:
             raise AssertionError("A model that generates no text lost its zero")
         if facts(found[direct]) != ("ollama", True, ["e:1"], "runner-unreachable"):
@@ -272,7 +287,7 @@ def verify_containers(spark: Spark, network: str) -> None:
         start = spark.after(2)
         linked.stop(11434)
         containers[8106].stop(8000)
-        spark.expect(lambda s: all(s[endpoint].get("missing_seconds", 0) >= 3 for endpoint in (direct, local(8106))),
+        spark.expect(lambda s: all(s[endpoint].get("missing_seconds", 0) >= 3 for endpoint in (direct, shown[8106])),
                      "Noticing stopped container engines")
         for port in (8100, 8101, 8102, 8103, 11434):
             spark.uninterrupted(local(port), start)

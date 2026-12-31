@@ -115,6 +115,15 @@ class DriverSelection(unittest.TestCase):
         with self.sensors.live_page(1, 131, 44250, 54.5):
             self.reject("Impossible activity")
 
+    def test_a_page_that_starts_to_move_at_the_end_of_the_trial_is_refused(self) -> None:
+        self.install(UNLISTED)
+        with self.sensors.live_page(2, 31, 44250, 54.5, waits=True), \
+                monitor(self.admin, "Late page", self.sensors, gpu=True) as agent:
+            wait_until(lambda: len(self.history("Late page")) >= 9, "Waiting for the last seconds of the trial", timeout=20)
+            self.sensors.change("touch advance")
+            observe(self.admin, "Late page", ready=lambda m: gpu(m) == LIBRARY, timeout=15)
+            self.assertFalse(mapped_page(agent))
+
     def test_another_branch_uses_the_library_and_never_opens_the_page(self) -> None:
         self.install("595.84")
         with self.sensors.live_page(2, 31, 44250, 54.5), \

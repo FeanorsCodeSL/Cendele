@@ -19,6 +19,7 @@ priv struct ServiceSource {
     slots_off: bool = false
     sleeps: bool = false
     metrics_port: bool = false
+    metrics_lost: bool = false
     coordination: u64 = 0
     crowded: bool = false
     runners: Vec<RunnerSource> = Vec.new()
@@ -36,12 +37,14 @@ priv struct ServiceRead {
     inventory: Option<str> = .None
     tried: Vec<str> = Vec.new()
     identifying: bool = false
+    confirming: bool = false
     naming: bool = false
     rotated: bool = false
     available: bool = false
     refused: bool = false
     limited: str = ""
     awaited: u64 = 0
+    denied: u64 = 0
 }
 
 priv fn engine_family(kind: str) -> str {
@@ -63,8 +66,8 @@ priv fn takes_group(kind: str) -> bool {
 }
 
 priv fn known_kind(source: ServiceSource, state: ServiceState) -> str {
-    let kind = if !source.process.is_empty() { source.process.clone() }
-               else if !state.answered.is_empty() && !source.sockets.is_empty() { state.answered.clone() }
+    let kind = if !state.answered.is_empty() && present(source) { state.answered.clone() }
+               else if !source.process.is_empty() { source.process.clone() }
                else { source.kind.clone() }
     for named in [state.kind.clone(), source.kind.clone()] {
         if !named.is_empty() && engine_family(named) == engine_family(kind) { return named.clone() }
@@ -85,6 +88,7 @@ priv fn forget_engine(mut state: ServiceState) {
     state.metrics_at = 0
     state.version_safe = false
     state.idle = false
+    state.confirmed = false
 }
 
 priv fn present(source: ServiceSource) -> bool {
@@ -95,9 +99,16 @@ priv fn vouched(source: ServiceSource) -> bool {
     !source.process.is_empty() || !source.kind.is_empty()
 }
 
+priv fn starts_as(read: ServiceRead) -> bool {
+    !read.source.process.is_empty() && engine_family(read.source.process) == engine_family(read.kind)
+}
+
+priv fn names_path(kind: str) -> str {
+    if kind == "ollama" { "/api/ps" } else { "/v1/models" }
+}
+
 priv fn begin_read(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
-    let moved = replaced(read.state.process, read.source.key) ||
-        (read.source.process.is_empty() && replaced(read.state.sockets, read.source.sockets))
+    let moved = replaced(read.state.process, read.source.key) || replaced(read.state.sockets, read.source.sockets)
     if moved { forget_engine(mut read.state) }
     read.rotated = moved || read.source.rotated
     if !read.source.key.is_empty() {
@@ -107,7 +118,12 @@ priv fn begin_read(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
     if !read.source.sockets.is_empty() { read.state.sockets = read.source.sockets.clone() }
     if !read.source.selected || !read.source.due { return [] }
     read.kind = known_kind(read.source, read.state)
-    if !read.kind.is_empty() { return ask_readings(mut read, tick) }
+    if !read.kind.is_empty() {
+        if read.state.confirmed && (read.state.answered.is_empty() || present(read.source)) { return ask_readings(mut read, tick) }
+        if read.state.retry_at > tick { return [] }
+        read.confirming = true
+        return [Ask { path: names_path(read.kind) }]
+    }
     if read.source.automatic { return [] }
     if read.state.retry_at > tick {
         read.refused = true
@@ -123,6 +139,12 @@ priv fn identify(mut read: ServiceRead) -> Vec<Ask> {
 
 priv fn lose_identity(mut read: ServiceRead) -> Vec<Ask> {
     read.state.answered = ""
+    read.state.path = ""
+    read.state.version_safe = false
+    read.state.version_at = 0
+    read.state.metrics_at = 0
+    read.state.idle = false
+    read.state.confirmed = false
     []
 }
 
@@ -134,7 +156,7 @@ priv fn conclude(mut read: ServiceRead, limited: str, tick: u64) -> Vec<Ask> {
     if read.inventory.is_some() || read.naming ||
        !(read.rotated || due_inventory(read.state, read.metrics, tick)) { return [] }
     read.naming = true
-    [Ask { path: if read.kind == "ollama" { "/api/ps" } else { "/v1/models" } }]
+    [Ask { path: names_path(read.kind) }]
 }
 
 priv fn hold(mut read: ServiceRead, limited: str, tick: u64) -> Vec<Ask> {
@@ -149,7 +171,7 @@ priv fn refuse(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
 
 priv fn ask_readings(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
     let family = engine_family(read.kind)
-    if (family == "llamacpp" || family == "ollama") && follow_runners(mut read) { return ask_runners(mut read, tick) }
+    if starts_as(read) && (family == "llamacpp" || family == "ollama") && follow_runners(mut read) { return ask_runners(mut read, tick) }
     if read.state.hold_until > tick && present(read.source) {
         let limited = read.state.limited.clone()
         return conclude(mut read, limited, tick)
@@ -159,7 +181,8 @@ priv fn ask_readings(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
         "ollama" => [Ask { path: "/metrics" }],
         "trtllm" => [Ask { path: "/prometheus/metrics" }],
         "sglang" => {
-            if read.state.version_safe && read.state.version_at > tick && read.state.metrics_at <= tick {
+            if starts_as(read) && !read.source.metrics_lost &&
+               read.state.version_safe && read.state.version_at > tick && read.state.metrics_at <= tick {
                 return ask_metrics(mut read)
             }
             [Ask { path: "/v1/loads" }]
@@ -173,12 +196,12 @@ priv fn ask_metrics(mut read: ServiceRead) -> Vec<Ask> {
     if path.is_empty() { path = if read.kind.starts_with("nim-") { "/v1/metrics" } else { "/metrics" } }
     if read.tried.contains(path) { path = if path == "/metrics" { "/v1/metrics" } else { "/metrics" } }
     read.tried.push(path.clone())
-    let target: u64 = if read.source.metrics_port && path == "/metrics" { 1 } else { 0 }
+    let target: u64 = if starts_as(read) && read.source.metrics_port && path == "/metrics" { 1 } else { 0 }
     [Ask { target, path }]
 }
 
 priv fn ask_slots(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
-    if read.source.process.is_empty() {
+    if !starts_as(read) {
         if read.inventory.is_none() && read.source.sockets.is_empty() { return identify(mut read) }
         return conclude(mut read, "unconfirmed", tick)
     }
@@ -229,6 +252,7 @@ priv fn ask_runners(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
 
 priv fn accept_answer(mut read: ServiceRead, ask: Ask, answer: Answer, tick: u64) -> Vec<Ask> {
     if read.identifying { return accept_identity(mut read, answer, tick) }
+    if read.confirming { return accept_confirmation(mut read, answer, tick) }
     if read.naming {
         accept_names(mut read, answer)
         return []
@@ -249,20 +273,52 @@ priv fn accept_identity(mut read: ServiceRead, answer: Answer, tick: u64) -> Vec
         return []
     }
     read.state.answered = named.clone()
+    read.state.confirmed = true
     read.inventory = .Some(answer.body.clone())
     read.kind = if engine_family(read.state.kind) == named { read.state.kind.clone() } else { named }
     ask_readings(mut read, tick)
 }
 
+priv fn lists_models(kind: str, body: str) -> bool {
+    if kind == "ollama" {
+        std.json.decode<LoadedModels>(body) catch { _ => return false }
+        return true
+    }
+    std.json.decode<ModelInventory>(body) catch { _ => return false }
+    true
+}
+
+priv fn accept_confirmation(mut read: ServiceRead, answer: Answer, tick: u64) -> Vec<Ask> {
+    read.confirming = false
+    if answer.status == 0 || answer.status >= 500 { return lose_identity(mut read) }
+    let named = if answer.status == 200 && read.kind != "ollama" { identify_engine(answer.body, answer.server) } else { "" }
+    let guarded = answer.status == 401 || answer.status == 403
+    let listed = answer.status == 200 && lists_models(read.kind, answer.body)
+    if !guarded && !listed && read.source.kind.is_empty() {
+        read.state.retry_at = tick + 15
+        return lose_identity(mut read)
+    }
+    if !named.is_empty() && named != engine_family(read.kind) {
+        lose_identity(mut read)
+        read.state.answered = named.clone()
+        read.kind = named
+    }
+    read.state.confirmed = true
+    accept_names(mut read, answer)
+    ask_readings(mut read, tick)
+}
+
 priv fn accept_names(mut read: ServiceRead, answer: Answer) {
     read.inventory = .Some(if answer.status == 200 { answer.body.clone() } else { "" })
+    read.state.idle = false
     if answer.status != 200 { return }
     if read.kind == "ollama" || read.kind == "llamacpp" {
         read.state.idle = nothing_loaded(read.kind, answer.body)
         if read.kind == "ollama" { return }
     }
     let named = identify_engine(answer.body, answer.server)
-    if !read.source.process.is_empty() || named.is_empty() || named == engine_family(read.kind) { return }
+    if named.is_empty() || named == engine_family(read.kind) { return }
+    lose_identity(mut read)
     read.state.answered = named
     read.available = false
 }
@@ -277,8 +333,14 @@ priv fn accept_runner(mut read: ServiceRead, ask: Ask, answer: Answer, tick: u64
             read.metrics.engines[index].scope = scope
         }
     }
+    if answer.status == 401 || answer.status == 403 { read.denied += 1 }
     read.awaited -= 1
     if read.awaited > 0 { return [] }
+    if read.denied > 0 && read.denied == read.metrics.engines.len() {
+        read.metrics = ServiceMetrics {}
+        if engine_family(read.kind) == "ollama" { return [Ask { path: "/metrics" }] }
+        return conclude(mut read, "denied", tick)
+    }
     conclude(mut read, "", tick)
 }
 
@@ -290,7 +352,9 @@ priv fn accept_loads(mut read: ServiceRead, answer: Answer, tick: u64) -> Vec<As
             read.metrics = metrics
             read.state.version_safe = read.metrics.limited == .Some("metrics-off")
             read.state.version_at = tick + 15
-            if read.state.version_safe && read.state.metrics_at <= tick { return ask_metrics(mut read) }
+            if read.state.version_safe && read.state.metrics_at <= tick && !(starts_as(read) && read.source.metrics_lost) {
+                return ask_metrics(mut read)
+            }
             let limited = read.metrics.limited ?? ""
             return conclude(mut read, limited, tick)
         }

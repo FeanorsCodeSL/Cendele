@@ -396,6 +396,22 @@ test "GROUP-02 each engine takes only workers of its own kind on its own port" {
     }
 }
 
+test "GROUP-02 a worker of two engines on one port joins the head of each" {
+    let ready = Vec.new<MatchSource>()
+    let sockets = Vec.new<PeerEvidence>()
+    let port: u64 = 40000
+    for (name, kind, address) in [("first", "vllm", "10.0.0.1"), ("second", "sglang", "10.0.0.3")] {
+        ready.push(steady_peer(name, group_reading(address, [group_service("a:1", .Some(kind.clone()), .Some(29501))],
+            [group_socket(address, 29501, "10.0.0.2", port, .None, false)])))
+        for reported in ["vllm", "sglang"] { sockets.push(group_socket("10.0.0.2", port, address, 29501, .Some(reported.clone()), true)) }
+        port += 1
+    }
+    ready.push(steady_peer("worker", group_reading("10.0.0.2", [], sockets)))
+    let rows = match_candidates(ready, 3000)
+    assert status_at(rows, "first", "a:1") == "inferred:reciprocal:worker"
+    assert status_at(rows, "second", "a:1") == "inferred:reciprocal:worker"
+}
+
 test "GROUP-02 groups crossing the same two Sparks stay apart on their own ports" {
     let first: Vec<PeerEvidence> = [
         group_socket("10.0.0.1", 29501, "10.0.0.2", 40000, .Some("vllm"), true)

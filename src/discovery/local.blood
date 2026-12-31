@@ -89,7 +89,7 @@ priv fn send_requests(mut read: ServiceRead, service: u64, asks: Vec<Ask>, tick:
     while waiting.len() > 0 {
         let next = Vec.new<Ask>()
         for ask in waiting {
-            let ticket = Agent.request(service, ask.target, ask.path)
+            let ticket = Agent.request(service, ask.target, ask.path, engine_family(read.kind))
             if ticket > 0 { open.push(OpenRequest { ticket, service, ask: ask.clone() }) }
             else { for more in accept_answer(mut read, ask, Answer {}, tick) { next.push(more.clone()) } }
         }
@@ -148,8 +148,14 @@ priv fn evidence(index: u64, tick: u64, mut read: ServiceRead) -> Option<Service
         let run_id = ""
         if read.inventory.is_some() || read.rotated || changed_run(read.state, read.metrics, tick) { run_id = next_run() }
         update_inventory(mut read.state, read.metrics, tick, read.inventory.clone(), run_id, read.rotated)
+        read.state.refused = false
     } else {
         read.state.names.clear()
+        if read.refused && !read.state.refused {
+            read.state.generation = ""
+            read.state.kind = ""
+            read.state.refused = true
+        }
         begin_generation(mut read, tick)
         if read.state.generation.is_empty() {
             due = tick + read.state.backoff

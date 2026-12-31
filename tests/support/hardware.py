@@ -88,7 +88,7 @@ import os
 import struct
 import sys
 import time
-size, power, lag, busy, watts, temperature = map(int, sys.argv[1:])
+size, power, lag, busy, watts, temperature, waits = map(int, sys.argv[1:])
 page = os.open("gb10", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
 os.ftruncate(page, size)
 while True:
@@ -96,6 +96,8 @@ while True:
     for offset, stamp, value in ((1976, now, busy), (2296, now, temperature), (power, now - lag, watts)):
         os.pwrite(page, struct.pack("<QI", stamp, value), offset)
     print("written", flush=True)
+    while waits and not os.path.exists("advance"):
+        time.sleep(0.05)
     time.sleep(0.2)
 """
 
@@ -149,12 +151,12 @@ with open("gb10", "r+b", buffering=0) as output:
 
     @contextmanager
     def live_page(self, layout: int, busy: int, milliwatts: int, celsius: float, *,
-                  size: int = 0, power_lag: int = 0) -> Iterator[None]:
+                  size: int = 0, power_lag: int = 0, waits: bool = False) -> Iterator[None]:
         fitted, power = LAYOUTS[layout]
-        self.change("rm -f gb10")
+        self.change("rm -f gb10 advance")
         writer = docker("run", "-d", "--network", "none", "-v", f"{self.volume}:/fixture",
                         "-w", "/fixture", self.builder, "python3", "-c", LIVE_PAGE, str(size or fitted),
-                        str(power), str(power_lag * 10**9), str(busy), str(milliwatts), str(int(celsius * 256)))
+                        str(power), str(power_lag * 10**9), str(busy), str(milliwatts), str(int(celsius * 256)), str(int(waits)))
         try:
             wait_until(lambda: "written" in docker("logs", writer), "Waiting for the GPU telemetry page")
             yield

@@ -44,6 +44,8 @@ priv struct ServiceState {
     metrics_at: u64 = 0
     version_safe: bool = false
     idle: bool = false
+    confirmed: bool = false
+    refused: bool = false
 }
 
 priv fn display_name(text: str) -> bool {

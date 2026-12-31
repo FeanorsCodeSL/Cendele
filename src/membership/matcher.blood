@@ -180,12 +180,15 @@ priv fn worker_socket(service: Option<MatchService>, head: MatchReading, worker:
 priv fn head_socket(service: Option<MatchService>, head: MatchReading, worker: MatchReading, socket: PeerEvidence) -> bool {
     let .Some(target) = service else { return true }
     if !owns_connection(target, head, worker, socket.local_port, socket.remote_port) { return false }
+    let reported = false
     for other in worker.peers {
         if other.worker && other.local_ip == socket.remote_ip && other.local_port == socket.remote_port &&
                 other.remote_ip == socket.local_ip && other.remote_port == socket.local_port {
-            return worker_engine(other.kind) == target.engine
+            if worker_engine(other.kind) == target.engine { return true }
+            reported = true
         }
     }
+    if reported { return false }
     if socket.kind is .Some(kind) { return kind == target.engine }
     true
 }
@@ -204,11 +207,13 @@ priv fn match_link(head: MatchReading, worker: MatchReading, service: Option<Mat
         link.signal = true
         link.worker_addresses.push(socket.local_ip.clone())
         link.head_addresses.push(socket.remote_ip.clone())
-        link.outgoing.push("${socket.local_ip}|${socket.local_port}|${socket.remote_ip}|${socket.remote_port}")
+        let connection = "${socket.local_ip}|${socket.local_port}|${socket.remote_ip}|${socket.remote_port}"
+        if !link.outgoing.contains(connection) { link.outgoing.push(connection) }
     }
     for socket in head.peers {
         if !worker.addresses.contains(socket.remote_ip) || !head_socket(service, head, worker, socket) { continue }
-        link.incoming.push("${socket.remote_ip}|${socket.remote_port}|${socket.local_ip}|${socket.local_port}")
+        let connection = "${socket.remote_ip}|${socket.remote_port}|${socket.local_ip}|${socket.local_port}"
+        if !link.incoming.contains(connection) { link.incoming.push(connection) }
     }
     link.incoming.sort()
     link.outgoing.sort()

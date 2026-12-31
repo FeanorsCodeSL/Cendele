@@ -204,13 +204,14 @@ static bool fits(const struct layout *candidate, struct evidence *seen, uint64_t
 enum gpu_page hardware_try_page(void) {
     uint64_t now = hardware_now();
     unsigned fitting = 0;
-    for (size_t i = 0; i < LAYOUTS; ++i) {
+    const bool expired = now - trial.started >= trial_limit;
+    for (size_t i = 0; !expired && i < LAYOUTS; ++i) {
         if (!fits(&layouts[i], trial.seen[i], now)) continue;
         layout = &layouts[i];
         ++fitting;
     }
     if (fitting == 1) return PAGE_READY;
-    if (!fitting && now - trial.started < trial_limit) return PAGE_ON_TRIAL;
+    if (!fitting && !expired) return PAGE_ON_TRIAL;
     unmap_page();
     return PAGE_REFUSED;
 }

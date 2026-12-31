@@ -474,7 +474,7 @@
 
     function render(changed) {
         if (!state.snapshot?.inference) return
-        if (changed) readWindow()
+        if (changed || state.snapshot.agents.some(({id}) => !recorded.has(id))) readWindow()
         const shown = shownServices()
         const lines = shown.flatMap(linesOf)
         if (changed || lines.some(line => !drawn.has(line.key))) {

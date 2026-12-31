@@ -27,6 +27,7 @@ struct transfer {
 struct resource {
     const char *path;
     size_t limit;
+    const char *kinds[6];
 };
 
 enum target {
@@ -36,13 +37,13 @@ enum target {
 };
 
 static const struct resource resources[] = {
-    {"/v1/models", 65536},
-    {"/api/ps", 65536},
-    {"/metrics", 262144},
-    {"/v1/metrics", 262144},
-    {"/prometheus/metrics", 262144},
-    {"/v1/loads", 262144},
-    {"/slots", 262144}
+    {"/v1/models", 65536, {NULL}},
+    {"/api/ps", 65536, {"ollama"}},
+    {"/metrics", 262144, {"vllm", "nim-vllm", "sglang", "nim-sglang", "tensorfold", "ollama"}},
+    {"/v1/metrics", 262144, {"vllm", "nim-vllm", "sglang", "nim-sglang"}},
+    {"/prometheus/metrics", 262144, {"trtllm"}},
+    {"/v1/loads", 262144, {"sglang", "nim-sglang"}},
+    {"/slots", 262144, {"llamacpp", "ollama"}}
 };
 
 static struct service_registry registry;
@@ -153,11 +154,7 @@ static void check_engines(const struct listener_evidence *evidence) {
         struct service_origin *origin = &registry.origins[i];
         uint64_t current = sockets[i] = evidence->sockets[i];
         if (!origin->engine.pid) continue;
-        if (!origin->settled) {
-            origin->sockets = current;
-            origin->settled = true;
-        }
-        if ((!current || !origin->sockets || current == origin->sockets) &&
+        if (observe_engine(origin, current, evidence->metrics_sockets[i], registry.bindings[i].on_link) &&
             process_alive(&origin->engine)) continue;
         locate_again(origin->engine.pid);
         origin->engine.pid = 0;
@@ -174,6 +171,9 @@ static void inspect(void) {
     }
     struct listener_evidence evidence = inspect_links(registry.bindings, registry.count, deadline, tick);
     plan = select_listeners(&registry.listeners, registry.bindings, registry.count, &evidence, tick);
+    for (size_t i = 0; i < registry.count; ++i) {
+        if (registry.origins[i].duplicate) plan.selected[i] = plan.scrape[i] = false;
+    }
     check_engines(&evidence);
 }
 
@@ -248,10 +248,11 @@ uint64_t agent_service_source(uint64_t index, char *out, size_t capacity) {
     if (engine->pid) {
         append(out, capacity, &size,
                ",\"process\":\"%s\",\"key\":\"%llx\",\"contained\":%s,\"slots_off\":%s,\"sleeps\":%s,"
-               "\"metrics_port\":%s,\"coordination\":%u,\"crowded\":%s,\"runners\":[",
+               "\"metrics_port\":%s,\"metrics_lost\":%s,\"coordination\":%u,\"crowded\":%s,\"runners\":[",
                engine->kind, (unsigned long long)process_key(engine), json_flag(engine->container),
                json_flag(engine->flags & CANDIDATE_NO_SLOTS), json_flag(engine->flags & CANDIDATE_SLEEP_IDLE),
-               json_flag(engine->metrics_port), engine->coordination, json_flag(origin->crowded));
+               json_flag(origin->metrics_ready),
+               json_flag(engine->metrics_port && !origin->metrics_ready), engine->coordination, json_flag(origin->crowded));
         for (size_t i = 0; i < origin->runner_count; ++i) {
             struct candidate *runner = &origin->runners[i];
             const bool readable = !(runner->flags & (CANDIDATE_NO_SLOTS | CANDIDATE_SLEEP_IDLE)) &&
@@ -288,22 +289,39 @@ void agent_save_service(uint64_t index, const char *data, size_t length, uint64_
     if (service->due <= tick) service->due = due;
 }
 
-uint64_t agent_request(uint64_t index, uint64_t target, const char *path, size_t length) {
+static bool serves(const struct resource *resource, const char *kind, size_t length) {
+    if (!resource->kinds[0]) return true;
+    for (size_t i = 0; i < sizeof resource->kinds / sizeof *resource->kinds && resource->kinds[i]; ++i) {
+        if (strlen(resource->kinds[i]) == length && !memcmp(resource->kinds[i], kind, length)) return true;
+    }
+    return false;
+}
+
+static bool closed_slots(const struct candidate *process) {
+    return !process->pid || process->flags & (CANDIDATE_NO_SLOTS | CANDIDATE_SLEEP_IDLE);
+}
+
+uint64_t agent_request(uint64_t index, uint64_t target, const char *path, size_t length,
+                       const char *kind, size_t kind_length) {
     const struct resource *resource = NULL;
     for (size_t i = 0; i < sizeof resources / sizeof *resources; ++i) {
         if (strlen(resources[i].path) == length && !memcmp(resources[i].path, path, length)) resource = &resources[i];
     }
-    if (!resource || index >= registry.count || !plan.selected[index]) return 0;
+    if (!resource || index >= registry.count || !plan.selected[index] || !serves(resource, kind, kind_length)) return 0;
+    const bool slots = !strcmp(resource->path, "/slots");
+    if ((target == TARGET_METRICS && strcmp(resource->path, "/metrics")) || (target >= TARGET_RUNNER && !slots)) return 0;
     const struct binding *binding = &registry.bindings[index];
     const struct service_origin *origin = &registry.origins[index];
     const char *ip = binding->ip;
     uint16_t port = binding->port;
+    if (target == TARGET_SERVICE && slots && closed_slots(&origin->engine)) return 0;
     if (target == TARGET_METRICS) {
+        if (!origin->metrics_ready) return 0;
         ip = origin->engine.ip;
         port = origin->engine.metrics_port;
     } else if (target >= TARGET_RUNNER) {
         size_t runner = target - TARGET_RUNNER;
-        if (runner >= origin->runner_count) return 0;
+        if (runner >= origin->runner_count || closed_slots(&origin->runners[runner])) return 0;
         ip = origin->runners[runner].ip;
         port = origin->runners[runner].port;
     }

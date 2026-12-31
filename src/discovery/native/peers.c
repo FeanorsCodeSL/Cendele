@@ -55,6 +55,14 @@ static bool coordination_port(unsigned port) {
     return false;
 }
 
+static bool heads_group(unsigned port) {
+    if (port == coordination[0]) return true;
+    for (size_t i = 0; i < claim_count; ++i) {
+        if (claims[i].heads && claims[i].port == port) return true;
+    }
+    return false;
+}
+
 static bool refresh_ports(void) {
     uint16_t before[4];
     size_t previous = coordination_count;
@@ -144,7 +152,7 @@ static void refresh_addresses(uint64_t tick) {
 
 static void match_addresses(const struct binding *bindings, size_t count, bool *local) {
     for (size_t i = 0; i < count; ++i) {
-        if (coordination_port(bindings[i].port)) continue;
+        if (heads_group(bindings[i].port)) continue;
         local[i] = bindings[i].on_link;
         for (size_t j = 0; !local[i] && j < local_count; ++j) local[i] = !strcmp(bindings[i].ip, local_addresses[j]);
     }
@@ -327,17 +335,17 @@ static bool sockets(struct inspection *scan, int family, uint32_t states,
     }
 }
 
-static bool answering_socket(const struct binding *binding, uint64_t until, uint64_t *identity) {
+static bool answering_socket(const char *ip, int family, uint16_t port, uint64_t until, uint64_t *identity) {
     struct { struct nlmsghdr header; struct inet_diag_req_v2 filter; } request = {
         .header = {.nlmsg_len = sizeof request, .nlmsg_type = SOCK_DIAG_BY_FAMILY,
                    .nlmsg_flags = NLM_F_REQUEST, .nlmsg_seq = ++sequence},
-        .filter = {.sdiag_family = (uint8_t)binding->family, .sdiag_protocol = IPPROTO_TCP, .idiag_states = 1U << TCP_LISTEN,
-                   .id = {.idiag_sport = htons(binding->port),
+        .filter = {.sdiag_family = (uint8_t)family, .sdiag_protocol = IPPROTO_TCP, .idiag_states = 1U << TCP_LISTEN,
+                   .id = {.idiag_sport = htons(port),
                           .idiag_cookie = {INET_DIAG_NOCOOKIE, INET_DIAG_NOCOOKIE}}}
     };
     _Alignas(struct nlmsghdr) unsigned char page[1024];
     const struct nlmsghdr *reply = (const struct nlmsghdr *)page;
-    if (inet_pton(binding->family, binding->ip, request.filter.id.idiag_src) != 1 ||
+    if (inet_pton(family, ip, request.filter.id.idiag_src) != 1 ||
         send(diagnostics, &request, sizeof request, MSG_DONTWAIT) != sizeof request) return false;
     struct pollfd read_fd = {.fd = diagnostics, .events = POLLIN};
     uint64_t now = discovery_now();
@@ -355,7 +363,10 @@ static void identify_listeners(struct inspection *scan) {
     for (size_t i = 0; i < scan->count; ++i) {
         const struct binding *binding = &scan->bindings[i];
         if (!scan->evidence.local[i] || binding->on_link) continue;
-        if (answering_socket(binding, scan->deadline, &scan->evidence.sockets[i])) continue;
+        const int family = strchr(binding->metrics_ip, ':') ? AF_INET6 : AF_INET;
+        if (answering_socket(binding->ip, binding->family, binding->port, scan->deadline, &scan->evidence.sockets[i]) &&
+            (!binding->metrics_port || answering_socket(binding->metrics_ip, family, binding->metrics_port,
+                                                        scan->deadline, &scan->evidence.metrics_sockets[i]))) continue;
         reopen_diagnostics();
         return;
     }
@@ -441,19 +452,26 @@ struct listener_evidence inspect_links(const struct binding *bindings, size_t co
     return scan.evidence;
 }
 
+static bool append_row(char *out, size_t capacity, size_t *size, const char *text, const char *worker, const char *kind) {
+    int n = snprintf(out + *size, capacity - *size, "%s%s%s\n", text, worker, kind);
+    if (n < 0 || (size_t)n >= capacity - *size) return false;
+    *size += (size_t)n;
+    return true;
+}
+
 uint64_t agent_peer_data(char *out, size_t capacity) {
-    size_t size = 0;
-    for (size_t i = 0; i < address_count + peer_count; ++i) {
-        int n;
-        if (i < address_count) n = snprintf(out + size, capacity - size, "%s\n", addresses[i]);
-        else {
-            uint8_t workers = peer_workers[i - address_count];
-            bool single = workers && !(workers & (workers - 1));
-            n = snprintf(out + size, capacity - size, "%s %d%s%s\n", peers[i - address_count], workers != 0,
-                         single ? " " : "", single ? engine_kind_name((enum engine_kind)__builtin_ctz(workers)) : "");
+    size_t size = 0, spare = sizeof peers / sizeof *peers - peer_count;
+    for (size_t i = 0; i < address_count; ++i) {
+        if (!append_row(out, capacity, &size, addresses[i], "", "")) return 0;
+    }
+    for (size_t i = 0; i < peer_count; ++i) {
+        unsigned workers = peer_workers[i];
+        if (!workers && !append_row(out, capacity, &size, peers[i], " 0", "")) return 0;
+        for (bool first = true; workers && (first || spare); workers &= workers - 1, first = false) {
+            const char *kind = engine_kind_name((enum engine_kind)__builtin_ctz(workers));
+            if (!append_row(out, capacity, &size, peers[i], " 1 ", kind)) return 0;
+            if (!first) --spare;
         }
-        if (n < 0 || (size_t)n >= capacity - size) return 0;
-        size += (size_t)n;
     }
     return size;
 }

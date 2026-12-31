@@ -144,15 +144,68 @@ size_t register_binding(struct service_registry *registry, const char *ip, int f
     return i;
 }
 
-static bool shares_listener(const struct service_registry *registry, size_t index, const struct candidate *engine,
-                            int family) {
+static bool shares_listener(const struct service_registry *registry, size_t index, const struct publication *address) {
     const struct binding *binding = &registry->bindings[index];
     const struct listener_state *listeners = &registry->listeners;
-    if (!registry->origins[index].configured || !engine->wildcard || binding->port != engine->port ||
-        listeners->v4.specific[index] || listeners->v6.specific[index]) return false;
+    const int family = strchr(address->ip, ':') ? AF_INET6 : AF_INET;
+    if (!registry->origins[index].configured || binding->port != address->port) return false;
+    if (!strcmp(binding->ip, address->ip)) return true;
+    if (!address->wildcard || listeners->v4.specific[index] || listeners->v6.specific[index]) return false;
     enum wildcard_scope scope = wildcard_scope(listeners, index, binding->family);
     if (binding->family == AF_INET) return scope == (family == AF_INET ? WILDCARD_IPV4 : WILDCARD_DUAL);
     return family == AF_INET6 && scope != WILDCARD_NONE;
+}
+
+static void attach_engine(struct service_registry *registry, size_t index, const struct candidate *engine) {
+    struct service_origin *origin = &registry->origins[index];
+    struct binding *binding = &registry->bindings[index];
+    const bool same = origin->engine.pid == engine->pid && origin->engine.started == engine->started;
+    if (!same || !engine->checks) origin->settled = false;
+    if (!same) origin->metrics_sockets = 0;
+    origin->engine = *engine;
+    binding->metrics_port = engine->on_link ? 0 : engine->metrics_port;
+    strcpy(binding->metrics_ip, engine->ip);
+}
+
+static void drop_duplicate(struct service_registry *registry, size_t index) {
+    struct service_origin *origin = &registry->origins[index];
+    if (origin->duplicate) return;
+    origin->duplicate = true;
+    clear_service(&registry->listeners.services[index]);
+}
+
+static bool attach_configured(struct service_registry *registry, const struct candidate *engine, bool *attached) {
+    struct publication known[MAX_PUBLICATIONS + 1] = {{.port = engine->port, .wildcard = engine->wildcard}};
+    uint16_t chosen = 0;
+    strcpy(known[0].ip, engine->ip);
+    memcpy(known + 1, engine->others, engine->other_count * sizeof *known);
+    for (size_t i = 0; i < registry->count; ++i) {
+        bool shared = false;
+        for (size_t j = 0; j <= engine->other_count; ++j) shared |= shares_listener(registry, i, &known[j]);
+        if (!shared) continue;
+        const uint16_t port = registry->bindings[i].port;
+        if (!chosen) chosen = port;
+        if (port != chosen) {
+            drop_duplicate(registry, i);
+            attached[i] = true;
+            continue;
+        }
+        registry->origins[i].duplicate = false;
+        attach_engine(registry, i, engine);
+        attached[i] = true;
+    }
+    return chosen;
+}
+
+bool observe_engine(struct service_origin *origin, uint64_t current, uint64_t metrics, bool on_link) {
+    if (!origin->settled) {
+        origin->sockets = current;
+        origin->settled = true;
+    }
+    if (!origin->metrics_sockets) origin->metrics_sockets = metrics;
+    origin->metrics_ready = origin->engine.metrics_port &&
+        (on_link || (metrics && metrics == origin->metrics_sockets));
+    return !current || !origin->sockets || current == origin->sockets;
 }
 
 static const struct candidate *serving_parent(const struct candidate *candidates, size_t count,
@@ -173,12 +226,12 @@ static void attach_runners(struct service_origin *origin, const struct candidate
 
 void attach_engines(struct service_registry *registry, const struct candidate *candidates, size_t count,
                     uint64_t tick) {
+    bool attached[MAX_SERVICES] = {false};
     for (size_t i = 0; i < registry->count; ++i) {
         struct service_origin *origin = &registry->origins[i];
         if (origin->engine.pid) origin->left = tick;
-        origin->engine = (struct candidate){0};
         origin->runner_count = 0;
-        origin->settled = origin->crowded = false;
+        origin->crowded = false;
         registry->bindings[i].on_link = false;
     }
     for (int pass = 0; pass < 2; ++pass) {
@@ -188,23 +241,32 @@ void attach_engines(struct service_registry *registry, const struct candidate *c
             const int family = strchr(engine->ip, ':') ? AF_INET6 : AF_INET;
             char endpoint[sizeof registry->bindings->endpoint];
             if (serving_parent(candidates, count, engine)) continue;
+            if (known && attach_configured(registry, engine, attached)) continue;
+            if (!known) {
+                bool taken = false;
+                for (size_t j = 0; j < registry->count; ++j) {
+                    taken |= attached[j] && registry->origins[j].engine.pid == engine->pid;
+                }
+                if (taken) continue;
+            }
             snprintf(endpoint, sizeof endpoint, family == AF_INET6 ? "[%s]:%u" : "%s:%u", engine->ip, engine->port);
             size_t own = find_binding(registry, endpoint);
-            const bool found = own < registry->count;
-            bool shared = false;
-            for (size_t j = 0; !found && j < registry->count; ++j) {
-                if (!shares_listener(registry, j, engine, family)) continue;
-                registry->origins[j].engine = *engine;
-                shared = true;
-            }
-            if (shared || found != known) continue;
-            if (!found) own = register_binding(registry, engine->ip, family, engine->port);
+            if ((own < registry->count) != known) continue;
+            if (!known) own = register_binding(registry, engine->ip, family, engine->port);
             if (own == MAX_SERVICES) continue;
-            registry->origins[own].engine = *engine;
+            attach_engine(registry, own, engine);
             registry->bindings[own].on_link = engine->on_link;
+            attached[own] = true;
+        }
+        for (size_t i = 0; known && i < registry->count; ++i) {
+            if (attached[i]) continue;
+            registry->origins[i].engine = (struct candidate){0};
+            registry->origins[i].duplicate = false;
+            registry->bindings[i].metrics_port = 0;
         }
     }
     for (size_t i = 0; i < registry->count; ++i) {
+        if (registry->origins[i].duplicate) registry->origins[i].engine = (struct candidate){0};
         if (registry->origins[i].engine.pid) attach_runners(&registry->origins[i], candidates, count);
     }
 }

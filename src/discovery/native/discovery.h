@@ -7,6 +7,7 @@
 
 #define MAX_SERVICES 8
 #define MAX_RUNNERS 8
+#define MAX_PUBLICATIONS 4
 #define SERVICE_STATE 65536
 
 struct binding {
@@ -15,6 +16,8 @@ struct binding {
     uint16_t port;
     int family;
     bool on_link;
+    char metrics_ip[INET6_ADDRSTRLEN];
+    uint16_t metrics_port;
 };
 
 enum wildcard_scope {
@@ -34,6 +37,7 @@ struct listener_evidence {
     bool local[MAX_SERVICES];
     bool attempted;
     uint64_t sockets[MAX_SERVICES];
+    uint64_t metrics_sockets[MAX_SERVICES];
     struct listener_scan v4, v6;
 };
 
@@ -132,6 +136,12 @@ struct listener_list {
     bool complete;
 };
 
+struct publication {
+    char ip[INET6_ADDRSTRLEN];
+    uint16_t port;
+    bool wildcard;
+};
+
 struct candidate {
     char kind[12];
     char ip[INET6_ADDRSTRLEN];
@@ -147,10 +157,13 @@ struct candidate {
     uint32_t inode;
     uint32_t checks;
     uint64_t started;
+    struct publication others[MAX_PUBLICATIONS];
+    size_t other_count;
 };
 
 struct service_origin {
     bool configured;
+    bool duplicate;
     bool standard;
     bool settled;
     bool crowded;
@@ -159,6 +172,8 @@ struct service_origin {
     struct candidate runners[MAX_RUNNERS];
     size_t runner_count;
     uint64_t sockets;
+    uint64_t metrics_sockets;
+    bool metrics_ready;
     uint64_t left;
 };
 
@@ -172,6 +187,7 @@ struct service_registry {
 struct group_claim {
     uint16_t port;
     enum engine_kind kind;
+    bool heads;
 };
 
 const char *engine_kind_name(enum engine_kind kind);
@@ -189,6 +205,7 @@ uint16_t reachable_metrics_port(const struct start_command *command, uint32_t ui
 const struct published_port *find_published(const struct published_port *ports, size_t count,
                                             const struct in6_addr *container, uint16_t port);
 void connect_address(const struct in6_addr *listening, char *out);
+bool observe_engine(struct service_origin *origin, uint64_t current, uint64_t metrics, bool on_link);
 size_t settle_candidates(struct candidate *candidates, const bool *port_given, size_t count);
 uint8_t port_workers(uint16_t port, const struct group_claim *claims, size_t count,
                      uint8_t confirmed, uint8_t possible);
