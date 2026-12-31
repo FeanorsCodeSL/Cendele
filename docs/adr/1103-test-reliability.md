@@ -1,0 +1,5 @@
+# Report every independent suite failure before tagging
+
+One failing story can leave later defects invisible for another full CI cycle. After shared preparation succeeds, the deterministic full run attempts every contracted suite once and reports every failed ID with a failing exit. Setup errors and interruptions still stop the run. Use the event or retained report under test to establish readiness because polling speed, fixture startup and report arrival can vary independently. Keep real negative cases and integration deadlines. Retries and wider tolerances could hide missed readings. Check the CI result for the exact release commit before tagging because a pull request and its merge can have different results. A manual check avoids duplicating the full job on every tag or requiring a lookup of earlier results in the publishing workflow.
+
+Governs [Engineering](../specification/engineering/README.md), [verification](../agents/verify.md), [installation and delivery](../specification/engineering/stories/install.md), the [harness](../../scripts/harness.py) and [CI](../../.github/workflows/ci.yml).

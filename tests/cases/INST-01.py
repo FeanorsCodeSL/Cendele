@@ -1,5 +1,6 @@
 import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -12,7 +13,9 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from chromium import IMAGE as CHROMIUM_IMAGE
 from hub import docker, fingerprint, installation, native_arch, wait_until
@@ -1342,6 +1345,65 @@ finally:
             ], timeout=240)
             self.assertEqual(res.returncode, 0, f"{res.stderr}\n{res.stdout}")
             self.assertIn("AGENT_INSTALLER_OK", res.stdout)
+
+
+class SuiteReporting(unittest.TestCase):
+    def setUp(self) -> None:
+        from scripts import harness
+
+        self.stories = harness.select_stories("all")
+        self.attempted = []
+        self.output = io.StringIO()
+        self.errors = io.StringIO()
+        self.enterContext(redirect_stdout(self.output))
+        self.enterContext(redirect_stderr(self.errors))
+        self.enterContext(patch.object(harness.subprocess, "check_output", return_value="amd64"))
+
+    def run_checks(self, failures: dict[str, int], selector: str = "all", live: bool = False,
+                   setup_failure: bool = False) -> None:
+        from scripts import harness
+
+        def launch(*args, env=None):
+            path = Path(args[1])
+            if path.parent in (harness.TESTS / "cases", harness.TESTS / "live"):
+                self.attempted.append(path.stem)
+                if path.stem in failures:
+                    raise subprocess.CalledProcessError(failures[path.stem], args)
+            elif setup_failure:
+                raise subprocess.CalledProcessError(1, args)
+
+        with patch.object(sys, "argv", ["check", selector]), patch.object(harness, "invoke", launch):
+            harness.run(live)
+
+    def test_all_reports_each_failure_and_finishes_the_inventory(self) -> None:
+        first, second = self.stories[:2]
+        with self.assertRaises(SystemExit) as failure:
+            self.run_checks({first: 1, second: 2})
+        self.assertEqual(self.attempted, self.stories)
+        self.assertIn(f"{first}, {second}", str(failure.exception))
+        self.assertIn(f"Failed {first} (exit 1)", self.errors.getvalue())
+        self.assertIn(f"Failed {second} (exit 2)", self.errors.getvalue())
+        self.assertNotIn("Passed", self.output.getvalue())
+
+    def test_all_passes_only_after_the_complete_inventory(self) -> None:
+        self.run_checks({})
+        self.assertEqual(self.attempted, self.stories)
+        self.assertIn(f"Passed {len(self.stories)} story suites", self.output.getvalue())
+
+    def test_setup_failure_stops_before_any_suite(self) -> None:
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_checks({}, setup_failure=True)
+        self.assertEqual(self.attempted, [])
+
+    def test_single_live_and_interrupted_runs_stop_immediately(self) -> None:
+        first = self.stories[0]
+        for selector, live, code in ((first, False, 1), ("all", True, 1), ("all", False, -2),
+                                     ("all", False, 130), ("all", False, 0xC000013A)):
+            with self.subTest(selector=selector, live=live, code=code):
+                self.attempted.clear()
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.run_checks({first: code}, selector, live)
+                self.assertEqual(self.attempted, [first])
 
 
 class WorkflowContracts(unittest.TestCase):

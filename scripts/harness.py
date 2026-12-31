@@ -1,6 +1,7 @@
 import argparse
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
+INTERRUPTED = {-signal.SIGINT, -signal.SIGTERM, 128 + signal.SIGINT, 128 + signal.SIGTERM, 0xC000013A}
 
 
 def invoke(*args: str | Path, env: dict[str, str] | None = None) -> None:
@@ -93,14 +95,23 @@ def run(live: bool) -> None:
             env["CENDELE_EXPORT_MEASURE_ARM64"] = export_binary(
                 "measure", "arm64", not live, root_path / "measure-arm64"
             )
+        failures = []
         for story in stories:
             suite = "live" if live else "cases"
             print(f"Running {story} ({suite})", flush=True)
             evidence = ROOT / ".artifacts" / story
             before = {path: path.stat().st_mtime_ns for path in evidence.glob("*")} if live else {}
-            invoke(sys.executable, TESTS / suite / f"{story}.py", env=env)
+            try:
+                invoke(sys.executable, TESTS / suite / f"{story}.py", env=env)
+            except subprocess.CalledProcessError as error:
+                if live or selector != "all" or error.returncode in INTERRUPTED:
+                    raise
+                print(f"Failed {story} (exit {error.returncode})", file=sys.stderr, flush=True)
+                failures.append(story)
             if live:
                 if not any(path.is_file() and path.stat().st_size and before.get(path) != path.stat().st_mtime_ns
                            for path in evidence.glob("*")):
                     raise SystemExit(f"Missing live evidence for {story}")
+    if failures:
+        raise SystemExit(f"Failed {len(failures)} of {len(stories)} story suites. {', '.join(failures)}")
     print(f"Passed {len(stories)} story suites. {', '.join(stories)}")

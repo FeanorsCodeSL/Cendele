@@ -56,24 +56,30 @@ class Sensor:
                 raise self.failure
 
 
-def state(browser: Browser) -> dict:
-    return browser.script("""
-        const snapshot = window.cendele?.snapshot
-        if (!snapshot || !window.cendele.history) return {}
-        const spark = snapshot.agents.find(agent => agent.name === "Sensor test")
-        const peer = snapshot.agents.find(agent => agent.name === "Peer")
-        const card = document.querySelector('[data-agent="' + spark.id + '"]')
-        const points = window.cendele.history.points(spark.id)
-        return {
-            status: spark.status, age_ms: spark.age_ms, sensor: spark.memory_status,
-            sensor_age_ms: spark.freshness.memory_available,
-            display: card.querySelector("[data-memory]").innerText,
-            warning: card.querySelector(".history-status").innerText,
-            peer: peer.status, peer_sequence: peer.latest?.sequence,
-            slots: points.map(point => point.slot),
-            missing: points.filter(point => point.observation.measurements.memory_available == null)
-                           .map(point => point.slot)
+def observe_transitions(browser: Browser) -> None:
+    browser.script("""
+        function read() {
+            const snapshot = window.cendele?.snapshot
+            if (!snapshot || !window.cendele.history) return {}
+            const spark = snapshot.agents.find(agent => agent.name === "Sensor test")
+            const peer = snapshot.agents.find(agent => agent.name === "Peer")
+            const card = document.querySelector('[data-agent="' + spark.id + '"]')
+            const points = window.cendele.history.points(spark.id)
+            return {
+                status: spark.status, age_ms: spark.age_ms, sensor: spark.memory_status,
+                sensor_age_ms: spark.freshness.memory_available,
+                display: card.querySelector("[data-memory]").innerText,
+                warning: card.querySelector(".history-status").innerText,
+                peer: peer.status, peer_sequence: peer.latest?.sequence,
+                slots: points.map(point => point.slot),
+                missing: points.filter(point => point.observation.measurements.memory_available == null)
+                               .map(point => point.slot)
+            }
         }
+        const changes = []
+        window.sensorChanges = changes
+        document.addEventListener("cendele:history", () => changes.push(read()))
+        changes.push(read())
     """)
 
 
@@ -81,8 +87,19 @@ def wait_state(browser: Browser, key: str, expected: str) -> dict:
     result = {}
 
     def visible() -> bool:
-        result.update(state(browser))
-        return result.get(key) == expected and result.get("peer") == "online"
+        transition = browser.script("""
+            const [key, expected] = arguments
+            const changes = window.sensorChanges
+            while (changes.length) {
+                const state = changes.shift()
+                if (state[key] === expected && state.peer === "online") return state
+            }
+            return null
+        """, key, expected)
+        if transition is None:
+            return False
+        result.update(transition)
+        return True
 
     wait_until(visible, f"Waiting for {key} to reach {expected}", timeout=18)
     return result
@@ -100,6 +117,7 @@ def main() -> None:
             peer.start()
             with sensor.running():
                 browser.sign_in(hub)
+                observe_transitions(browser)
                 initial = wait_state(browser, "display", "0 GiB")
                 sensor.omit.set()
                 missing = wait_state(browser, "sensor", "missing")
