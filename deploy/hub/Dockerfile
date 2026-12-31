@@ -40,7 +40,9 @@ RUN set -eu; version=580.196.07; archive="open-gpu-kernel-modules-$version"; \
     mkdir /driver; tar -xzf /tmp/nvidia.tgz -C /driver --strip-components=1 \
         "$archive/src/common/sdk/nvidia/inc" "$archive/src/common/inc" \
         "$archive/src/nvidia/arch/nvalloc/unix/include" "$archive/COPYING"; \
-    printf '#define CENDELE_DRIVER_VERSION "%s"\n' "$version" > /driver/driver_version.h
+    mkdir /driver/layout1; \
+    curl -fsSL --retry 3 "https://raw.githubusercontent.com/NVIDIA/open-gpu-kernel-modules/580.142/src/common/sdk/nvidia/inc/class/cl00de.h" -o /driver/layout1/cl00de.h; \
+    echo "135e90e69a01fb7c52b3c3216320aa0e9446707219bbf90c40e48d75afa083bd  /driver/layout1/cl00de.h" | sha256sum --check
 
 FROM toolchain AS hub-sdk
 FROM toolchain AS measure-sdk

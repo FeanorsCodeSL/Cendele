@@ -138,7 +138,7 @@ def stage(role: str, folder: Path, testing: bool) -> Path:
         registry.write_text(extend_registry(registry.read_text(), hooks))
     if "linux: Link {" in package:
         flags = ["-Wall", "-Wextra", "-Werror"]
-        if role == "agent" and Path("/driver/driver_version.h").is_file():
+        if role == "agent" and Path("/driver").is_dir():
             flags.append("-DCENDELE_GB10")
             shutil.copytree("/driver", target / "driver")
             package = add_link_fields(package, {"include_dirs": [

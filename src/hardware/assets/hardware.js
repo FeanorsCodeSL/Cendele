@@ -8,6 +8,7 @@
         const panel = template.content.firstElementChild.cloneNode(true)
         card.append(panel)
         panels.set(card.dataset.agent, {
+            driver: panel.querySelector("[data-gpu-driver]"),
             sensors: panel.querySelectorAll("[data-hardware-field]"),
             network: panel.querySelector("[data-network]")
         })
@@ -22,6 +23,21 @@
     function update(target, text) {
         if (target.textContent !== text) target.textContent = text
         target.toggleAttribute("data-stale", text.startsWith("Stale"))
+    }
+
+    const driverSupport = {unverified: "not yet verified", unsupported: "unsupported driver"}
+    const driverSource = {
+        shared: "read directly from the driver",
+        nvml: "read through NVIDIA's management library",
+        none: "GPU activity and power not available"
+    }
+
+    function showDriver(target, driver) {
+        const text = driver
+            ? ["Driver " + driver.version, driverSupport[driver.support], driverSource[driver.source]].filter(Boolean).join(" · ")
+            : ""
+        if (target.textContent !== text) target.textContent = text
+        target.hidden = !text
     }
 
     function showPorts(target, paths, freshness, unavailable) {
@@ -74,6 +90,7 @@
             const measurements = offline || gap ? null : latest?.measurements
             const freshness = live && !offline ? agent.freshness ?? {} : {}
             const missing = offline ? "Offline" : gap ? "Gap" : !latest ? "Awaiting data" : "Unavailable"
+            showDriver(panel.driver, offline ? null : latest?.driver)
             for (const element of panel.sensors) {
                 const field = element.dataset.hardwareField
                 update(element, reading(field, measurements?.[field], freshness[field], missing))

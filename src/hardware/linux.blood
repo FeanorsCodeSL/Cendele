@@ -32,14 +32,33 @@ priv fn memory_stall(pressure: str) -> Option<f64> {
     .None
 }
 
-priv fn collect_hardware(mut readings: Measurement, deadline_ns: u64) needs { Agent, std.sys.Clock } {
+priv fn gpu_driver(text: str) -> Option<GpuDriver> {
+    let fields = text.split("\t")
+    if fields.len() != 3 { return .None }
+    let driver: Option<GpuDriver> = .Some(GpuDriver {
+        version: fields[0].clone()
+        source: fields[1].clone()
+        support: fields[2].clone()
+    })
+    if !valid_driver(driver) { return .None }
+    driver
+}
+
+priv fn hardware_driver() -> Option<GpuDriver> needs { Agent } {
+    let data = Vec.filled<u8>(128, 0)
+    let size = Agent.hardware_driver(mut data)
+    gpu_driver(std.text.from_utf8_slice(data[0..size]) ?? "")
+}
+
+priv fn collect_hardware(mut sample: Observation, deadline_ns: u64) needs { Agent, std.sys.Clock } {
     Agent.hardware_finish(hardware_budget(deadline_ns))
-    readings.memory_stall_pct = memory_stall(hardware_source("pressure"))
-    readings.system_celsius = sensor_number(hardware_source("TSOC"), 1000.0, -273.15, 1000.0)
-    read_gpu(mut readings, hardware_source("gpu_pct"), hardware_source("gpu_milliwatts"),
+    sample.driver = hardware_driver()
+    sample.measurements.memory_stall_pct = memory_stall(hardware_source("pressure"))
+    sample.measurements.system_celsius = sensor_number(hardware_source("TSOC"), 1000.0, -273.15, 1000.0)
+    read_gpu(mut sample.measurements, hardware_source("gpu_pct"), hardware_source("gpu_milliwatts"),
              hardware_source("gpu_celsius"), hardware_source("TGPU"))
     for transport in ["rdma", "ethernet"] {
-        append_paths(mut readings.network, transport,
+        append_paths(mut sample.measurements.network, transport,
                      hardware_source(transport, true), hardware_source(transport))
     }
 }

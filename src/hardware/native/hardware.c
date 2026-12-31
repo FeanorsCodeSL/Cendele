@@ -59,6 +59,7 @@ static void *sample(void *argument) {
 }
 
 void agent_hardware_start(void) {
+    hardware_identify_driver();
     for (size_t i = 0; i < count; ++i) {
         pthread_t thread;
         if (pthread_create(&thread, NULL, sample, &probes[i]) == 0) {

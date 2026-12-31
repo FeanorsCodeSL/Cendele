@@ -30,6 +30,13 @@
 }
 .hardware [data-stale] { color: var(--warn) }
 .hardware p { margin: .55rem 0 1rem; max-width: 62ch }
+.hardware .gpu-driver { color: var(--muted); overflow-wrap: anywhere }
+.spark-grid .gpu-driver {
+    order: 4;
+    grid-column: 1 / -1;
+    margin: .3rem 0 .2rem;
+    font-size: .8rem;
+}
 [data-connection="disconnected"] .hardware { color: var(--muted) }
 .spark-detail .hardware .sensors, .spark-detail [data-network] {
     display: grid;
