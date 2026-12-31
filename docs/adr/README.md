@@ -15,7 +15,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## Hardware
 
 - [Isolate optional hardware probes and report shared memory once](0004-optional-hardware-probes.md)
-- [Read shared telemetry on a matching DGX Spark driver](0011-spark-driver-telemetry.md)
+- [Read shared telemetry through verified DGX Spark driver layouts](0012-spark-driver-layouts.md)
 
 ## History
 

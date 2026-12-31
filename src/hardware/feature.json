@@ -16,18 +16,22 @@
             "native/hardware.h",
             "native/hardware.c",
             "native/linux.c",
+            "native/driver.c",
+            "native/gb10.h",
             "native/gb10.c",
+            "native/gb10_layout1.c",
             "native/nvml.c"
         ],
         "extern": "hardware.ffi",
         "link": {
-            "c_sources": ["native/hardware.c", "native/linux.c", "native/gb10.c", "native/nvml.c"],
+            "c_sources": ["native/hardware.c", "native/linux.c", "native/driver.c", "native/gb10.c",
+                          "native/gb10_layout1.c", "native/nvml.c"],
             "libs": ["dl", "pthread"]
         },
         "hooks": {
             "start_collectors": "Agent.hardware_start()",
             "begin_collection": "Agent.hardware_begin(tick, hardware_budget(deadline_ns))",
-            "collect_extra": "collect_hardware(mut sample.measurements, deadline_ns)"
+            "collect_extra": "collect_hardware(mut sample, deadline_ns)"
         }
     }
 }

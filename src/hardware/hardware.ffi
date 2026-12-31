@@ -1,4 +1,5 @@
 fn hardware_start() = "agent_hardware_start"
 fn hardware_begin(tick: u64, budget: u64) = "agent_hardware_begin"
 fn hardware_finish(budget: u64) = "agent_hardware_finish"
+fn hardware_driver(mut out: [u8]) -> u64 = "agent_hardware_driver"
 fn hardware_read(source: [u8], previous: bool, mut out: [u8]) -> u64 = "agent_hardware_read"

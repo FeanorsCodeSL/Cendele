@@ -1,7 +1,7 @@
 # Read each Spark’s hardware without double-counting memory
 [Hardware](../README.md) · [User stories](../../stories.md)
 
-This contract defines what the administrator can observe about each Spark's memory, pressure, GPU, thermal, and network hardware on the overview and Spark detail pages, and names the tests that prove each criterion.
+This contract defines what the administrator can observe about each Spark's memory, pressure, GPU, NVIDIA driver, thermal, and network hardware on the overview and Spark detail pages, and names the tests that prove each criterion.
 
 ## User Stories
 
@@ -18,6 +18,15 @@ This contract defines what the administrator can observe about each Spark's memo
 - **AC5:** Given a Spark using shared-driver GPU telemetry, when the agent first attaches, encounters an out-of-range GPU reading, stops receiving timestamp updates past the freshness timeout, or later receives a newer timestamp, then initial and expired shared GPU readings are withheld without hiding unaffected sensors, an out-of-range field is dropped while valid fields continue, and fresh timestamps restore GPU reporting.
 - **AC6:** Given a Spark whose GPU driver temperature is unavailable or whose shared GPU telemetry has expired, when the machine exposes a GPU thermal zone sensor, then the dashboard displays that thermal zone reading as the GPU temperature while unavailable GPU metrics remain marked unavailable.
 
+#### HOST-02 — Know which driver is read and how
+
+**Story.** As the administrator, I want every Spark on an official 580 driver to be read the light way and to see its driver, so that monitoring stays small after an update and I know when it does not.
+
+- **AC1:** Given a Spark running one of the eight 580 drivers delivered to DGX Spark, when the agent reports, then GPU activity, GPU-reported power and GPU temperature appear without loading NVIDIA's management library.
+- **AC2:** Given a Spark running a 580 driver that is not on the list, when the agent starts, then it tries the known arrangements for about ten seconds without missing a report and keeps showing the GPU temperature from the thermal sensor. When one arrangement fits, GPU readings appear and the driver is marked "not yet verified". When none fits, readings come from NVIDIA's management library and the dashboard says so.
+- **AC3:** Given a Spark running driver 590 or later, when I view it, then the dashboard shows "unsupported driver" and readings from NVIDIA's management library.
+- **AC4:** Given a Spark whose agent reports its driver, when I view the overview or its detail page, live or at a selected second, then I see the driver version and how it is read at that moment. A Spark whose agent does not report a driver shows no driver line.
+
 ## Test contract
 
 | Story | Criterion | Test |
@@ -28,3 +37,7 @@ This contract defines what the administrator can observe about each Spark's memo
 | HOST-01 | AC4 | `tests/cases/HOST-01.py`: `Hardware.test_denied_thermal_zone_missing_nvml_and_one_denied_counter`, `Hardware.test_a_blocked_power_query_is_not_duplicated_and_late_results_are_discarded`; `tests/live/HOST-01.py`: `main` |
 | HOST-01 | AC5 | `tests/cases/HOST-01.py`: `Hardware.test_shared_gpu_counters_require_fresh_valid_data_and_recover` |
 | HOST-01 | AC6 | `tests/blood/hardware/agent/hardware_tests.blood`: `test "HOST-01 adds GPU readings without changing Linux memory or confusing watts with milliwatts"`; `tests/cases/HOST-01.py`: `Hardware.test_denied_thermal_zone_missing_nvml_and_one_denied_counter`, `Hardware.test_shared_gpu_counters_require_fresh_valid_data_and_recover`; `tests/live/HOST-01.py`: `main` |
+| HOST-02 | AC1 | `tests/cases/HOST-02.py`: `DriverSelection.test_every_listed_driver_reads_its_own_arrangement_without_the_library` |
+| HOST-02 | AC2 | `tests/cases/HOST-02.py`: `DriverSelection.test_an_unlisted_580_driver_settles_on_whichever_arrangement_fits`, `DriverSelection.test_a_frozen_page_never_passes_the_trial`, `DriverSelection.test_a_page_that_fits_neither_arrangement_hands_over_to_the_library`, `DriverDisplay.test_live_and_selected_seconds_show_the_driver_that_was_read_then`; `tests/live/HOST-02.py`: `main` |
+| HOST-02 | AC3 | `tests/cases/HOST-02.py`: `DriverSelection.test_another_branch_uses_the_library_and_never_opens_the_page`, `DriverDisplay.test_live_and_selected_seconds_show_the_driver_that_was_read_then`; `tests/live/HOST-02.py`: `main` |
+| HOST-02 | AC4 | `tests/blood/hardware/agent/hardware_tests.blood`: `test "HOST-02 reports a driver only when its version, source and support are all known"`; `tests/cases/HOST-02.py`: `DriverSelection.test_installed_module_and_product_decide_support_and_a_refused_page_falls_back`, `DriverDisplay.test_live_and_selected_seconds_show_the_driver_that_was_read_then`; `tests/live/HOST-02.py`: `main` |

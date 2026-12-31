@@ -72,3 +72,15 @@ test "HOST-01 isolates an unsafe link label or interface and never exceeds admis
     assert paths.len() == 32
     assert valid_network(paths)
 }
+
+test "HOST-02 reports a driver only when its version, source and support are all known" {
+    let driver = gpu_driver("580.196.11\tshared\tsupported") ??
+        GpuDriver { version: "", source: "", support: "" }
+    assert driver.version == "580.196.11" && driver.source == "shared" && driver.support == "supported"
+    assert gpu_driver("595.84\tnvml\tunsupported").is_some()
+    assert gpu_driver("").is_none()
+    assert gpu_driver("580.196.11\tshared").is_none()
+    assert gpu_driver("580 <b>\tnvml\tunverified").is_none()
+    assert gpu_driver("580.196.11\tlibrary\tsupported").is_none()
+    assert gpu_driver("580.196.11\tnone\tunknown").is_none()
+}

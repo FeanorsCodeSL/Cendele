@@ -6,7 +6,7 @@ The product contracts of Cendelë, one per feature. Each contract says what a pe
 |---|---|
 | [Access](access/stories/hub.md) | HUB-01, HUB-02 |
 | [Registration](registration/stories/pairing.md) | PAIR-01 |
-| [Hardware](hardware/stories/readings.md) | HOST-01 |
+| [Hardware](hardware/stories/readings.md) | HOST-01, HOST-02 |
 | [History](history/stories/window.md) | LIVE-01, LIVE-02 |
 | [Discovery](discovery/stories/models.md) | FIND-01 · Find running models as listeners change |
 | [Inference](inference/stories/performance.md) | RATE-01 |
