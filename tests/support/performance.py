@@ -46,6 +46,29 @@ class Stream(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
+def served(kind: str, port: int, *engines: dict, generation: str = "run-1") -> dict:
+    return {"endpoint": f"127.0.0.1:{port}", "generation": generation, "names": ["Acorn-" + kind],
+            "engines": list(engines), "available": True, "kind": kind}
+
+
+def engine_cards(browser) -> dict:
+    return browser.script("""
+        const text = node => node?.getClientRects().length ? node.innerText.trim() : ""
+        const panel = document.querySelector("[data-inference]")
+        const services = [...panel.querySelectorAll("[data-inference-service]")].map(card => [
+            card.dataset.inferenceService, {
+                source: text(card.querySelector("[data-inference-source]")),
+                summary: text(card.querySelector("[data-inference-summary]")),
+                engines: Object.fromEntries([...card.querySelectorAll("[data-engine]")].map(engine => [
+                    engine.dataset.engine, Object.fromEntries(
+                        ["rate", "average", "running", "waiting", "cache", "p95", "first-count"].map(key =>
+                            [key, text(engine.querySelector("[data-" + key + "]"))]))
+                ]))
+            }])
+        return {totals: text(panel.querySelector("[data-inference-totals]")), services: Object.fromEntries(services)}
+    """)
+
+
 @contextmanager
 def counter_stream(network: str) -> Iterator[str]:
     from chromium import IMAGE

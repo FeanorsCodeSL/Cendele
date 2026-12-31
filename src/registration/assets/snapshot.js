@@ -18,6 +18,8 @@
         tx_bps: ["MiB/s", 1048576],
         tokens_per_second: ["tokens/s", 1],
         first_token_ms: ["ms", 1],
+        average: ["tokens/s", 1],
+        running: ["in progress", 1],
         waiting: ["queued", 1],
         cache_pct: ["%", 1]
     })

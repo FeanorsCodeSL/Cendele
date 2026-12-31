@@ -1,0 +1,114 @@
+namespace access
+
+priv fn finished_sample(tick: u64, completed: u64) -> Observation {
+    let sample = inference_sample(tick, [Engine {
+        scope: "0"
+        completed: .Some(completed)
+        running: .Some(1)
+        waiting: .Some(0)
+    }])
+    sample.services[0].kind = .Some("trtllm")
+    sample
+}
+
+priv fn finished_run(first: u64, count: u64) -> Vec<Observation> {
+    let samples = Vec.new<Observation>()
+    for offset in 0..count { samples.push(finished_sample(first + offset, 5000)) }
+    samples
+}
+
+priv fn finished_average(samples: Vec<Observation>) -> Option<f64> {
+    let last = samples.len() - 1
+    let start: u64 = 0
+    if last > 60 { start = last - 60 }
+    let rows = inference_services("a", samples[last], samples.slice(start, last))
+    assert rows[0].tokens_per_second == .None
+    assert rows[0].averaged
+    assert !rows[0].partial
+    assert rows[0].engines[0].average_tokens_per_second == rows[0].average_tokens_per_second
+    rows[0].average_tokens_per_second
+}
+
+test "RATE-02 a finished burst counts once inside its minute and leaves a measured zero afterwards" {
+    let samples = finished_run(1, 60)
+    samples.push(finished_sample(61, 5900))
+    assert finished_average(samples.slice(0, 60)) == .None
+    assert finished_average(samples) == .Some(15.0)
+    for tick in 62..=120 { samples.push(finished_sample(tick, 5900)) }
+    assert finished_average(samples) == .Some(15.0)
+    samples.push(finished_sample(121, 5900))
+    assert finished_average(samples) == .Some(0.0)
+}
+
+test "RATE-02 every interruption restarts the average and one further full minute restores it" {
+    for fault in 0..6 {
+        let samples = finished_run(1, 121)
+        if fault == 0 {
+            for i in 60..121 { samples[i].services[0].engines[0].completed = .Some(30) }
+        } else if fault == 1 {
+            for i in 60..121 { samples[i].services[0].generation = "later" }
+        } else if fault == 2 {
+            for i in 60..121 { samples[i].tick += 1 }
+        } else if fault == 3 {
+            for i in 60..121 { samples[i].generation = "reconnected" }
+        } else if fault == 4 {
+            samples[59].services[0].available = false
+        } else {
+            samples[59].services[0].engines[0].completed = .None
+        }
+        assert finished_average(samples.slice(0, 120)) == .None
+        assert finished_average(samples) == .Some(0.0)
+    }
+}
+
+test "RATE-02 a missing or unsafe finished count is unavailable instead of averaged" {
+    let history = finished_run(1, 60)
+    let missing = finished_sample(61, 5000)
+    missing.services[0].engines[0].completed = .None
+    for row in inference_services("a", missing, history.clone()) {
+        assert row.average_tokens_per_second == .None
+        assert !row.averaged
+        assert row.partial
+    }
+    for row in inference_services("a", finished_sample(61, 9007199254740992), history) {
+        assert row.average_tokens_per_second == .None
+        assert !row.averaged
+        assert row.partial
+    }
+}
+
+test "RATE-02 averages add across engines only when every engine has a full minute" {
+    let history = finished_run(1, 60)
+    let current = finished_sample(61, 5600)
+    let other = Engine { scope: "1", completed: .Some(900), running: .Some(2), waiting: .Some(1) }
+    current.services[0].engines.push(other.clone())
+    let warming = inference_services("a", current, history.clone())
+    assert warming[0].engines[0].average_tokens_per_second == .Some(10.0)
+    assert warming[0].average_tokens_per_second == .None
+    assert warming[0].averaged
+    assert !warming[0].partial
+    assert warming[0].running == .Some(3)
+    other.completed = .Some(600)
+    for sample in mut history { sample.services[0].engines.push(other.clone()) }
+    let whole = inference_services("a", current, history)
+    assert whole[0].average_tokens_per_second == .Some(15.0)
+}
+
+test "RATE-02 overlapping scopes and mixed counting never publish a combined average" {
+    let history = finished_run(1, 60)
+    let current = finished_sample(61, 5600)
+    let whole = Engine { scope: "service", completed: .Some(5600), running: .Some(1), waiting: .Some(0) }
+    let overlapping = current.clone()
+    overlapping.services[0].engines.push(whole.clone())
+    for sample in mut history { sample.services[0].engines.push(whole.clone()) }
+    let overlap = inference_services("a", overlapping, history.clone())
+    assert overlap[0].average_tokens_per_second == .None
+    assert overlap[0].running == .None
+    assert overlap[0].partial
+    let live = Engine { scope: "1", tokens: .Some(42), running: .Some(1), waiting: .Some(0) }
+    current.services[0].engines.push(live)
+    let mixed = inference_services("a", current, history)
+    assert mixed[0].average_tokens_per_second == .None
+    assert !mixed[0].averaged
+    assert mixed[0].partial
+}

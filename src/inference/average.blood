@@ -1,0 +1,17 @@
+namespace access
+
+priv fn inference_average(history: Vec<Observation>, sample: Observation, service: ServiceEvidence,
+                          engine: Engine) -> Option<f64> {
+    if history.len() != 60 { return .None }
+    let .Some(total) = inference_count(engine.completed) else { return .None }
+    let next = total
+    for offset in 1..=60 {
+        let previous = history[60 - offset]
+        if !inference_contiguous(previous, sample, offset) { return .None }
+        let .Some(earlier) = inference_source(previous, service, engine.scope) else { return .None }
+        let .Some(count) = inference_count(earlier.completed) else { return .None }
+        if count > next { return .None }
+        next = count
+    }
+    .Some((total - next).to_f64() / 60.0)
+}

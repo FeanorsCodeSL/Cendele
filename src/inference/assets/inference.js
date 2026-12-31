@@ -6,17 +6,72 @@
     const totals = panel.querySelector("[data-inference-totals]")
     const serviceTemplate = document.getElementById("inference-service")
     const engineTemplate = document.getElementById("inference-engine")
-    const fields = ["tokens_per_second", "waiting", "cache_pct", "p95_ms"]
+    const fields = ["tokens_per_second", "average_tokens_per_second", "running", "waiting", "cache_pct", "p95_ms"]
+    const engines = Object.freeze({
+        vllm: "vLLM",
+        sglang: "SGLang",
+        tensorfold: "TensorFold",
+        llamacpp: "llama.cpp",
+        ollama: "Ollama",
+        trtllm: "TensorRT-LLM",
+        "nim-vllm": "NIM (vLLM)",
+        "nim-sglang": "NIM (SGLang)"
+    })
+    const averaging = ["ollama", "trtllm"]
+    const unreported = Object.freeze({
+        llamacpp: ["waiting", "cache_pct", "first_count", "p95_ms"],
+        ollama: ["cache_pct"],
+        trtllm: ["tokens_per_second"]
+    })
+    const slotReads = ["waiting", "first_count", "p95_ms"]
 
-    function waiting(count) {
-        return count == null ? "Unavailable" : count + " waiting"
+    function engineLabel(kind) {
+        const key = kind ?? "vllm"
+        return Object.hasOwn(engines, key) ? engines[key] : "Unknown engine"
     }
 
-    function summary(node, values) {
-        const rate = state.seriesValue("tokens_per_second", values.tokens_per_second)
-        const label = values.partial ? "Partial total" : "Total"
+    function reported(kind, field, averaged = false) {
+        const key = kind ?? "vllm"
+        if (field === "average_tokens_per_second") return averaging.includes(key)
+        if (averaged && field === "tokens_per_second") return false
+        if (!averaged && key === "ollama" && slotReads.includes(field)) return false
+        return !(Object.hasOwn(unreported, key) && unreported[key].includes(field))
+    }
+
+    state.engineLabel = engineLabel
+    state.reported = reported
+
+    function absent(kind, field, averaged) {
+        return reported(kind, field, averaged) ? "Unavailable" : "Not reported"
+    }
+
+    function amount(count, unit, name, missing) {
+        return count == null ? name + " " + missing : count + " " + unit
+    }
+
+    function summary(node, values, speed) {
+        const missing = values.partial ? "unavailable" : "not reported"
+        const parts = [values.partial ? "Partial total" : "Total"]
+        parts.push(speed ?? (values.tokens_per_second == null ? "Speed " + missing
+            : state.seriesValue("tokens_per_second", values.tokens_per_second)))
+        if (values.running !== undefined) parts.push(amount(values.running, "in progress", "In progress", "unavailable"))
+        parts.push(amount(values.waiting, "waiting", "Queue", missing))
         node.toggleAttribute("data-partial", values.partial)
-        node.textContent = label + " · " + rate + " · " + waiting(values.waiting)
+        node.textContent = parts.join(" · ")
+    }
+
+    function clusterSummary(values) {
+        summary(totals, values)
+        if (values.averaged) {
+            totals.textContent += " · " + values.averaged + " averaged " +
+                (values.averaged === 1 ? "service" : "services") + " left out of speed"
+        }
+    }
+
+    function averageSpeed(service) {
+        if (!service.averaged) return undefined
+        if (service.average_tokens_per_second == null) return "Averaged speed needs one full minute"
+        return state.seriesValue("average", service.average_tokens_per_second) + " averaged over 1 min"
     }
 
     function chart(svg, field, points) {
@@ -44,7 +99,8 @@
         return row.endpoint === service.endpoint && row.generation === service.generation
     }
 
-    function engineCard(service, engine, points, freshness) {
+    function engineCard(service, source, engine, points, freshness) {
+        const kind = source?.kind
         const card = engineTemplate.content.firstElementChild.cloneNode(true)
         card.dataset.engine = engine.scope
         card.querySelector("h4").textContent = engine.scope === "service" ? "Service" : "Engine " + engine.scope
@@ -56,13 +112,22 @@
             target.textContent = stale ? "Stale · " + Math.floor(age / 1000) + " s" : value
             target.toggleAttribute("data-warning", stale)
         }
-        show("rate", state.seriesValue("tokens_per_second", engine.tokens_per_second), "tokens")
-        show("waiting", waiting(engine.waiting), "waiting")
-        show("cache", state.seriesValue("cache_pct", engine.cache_pct).replace(" %", "%"), "cache")
+        function value(key, field) {
+            return engine[field] == null ? absent(kind, field, engine.averaged) : state.seriesValue(key, engine[field])
+        }
+        show("rate", value("tokens_per_second", "tokens_per_second"), "tokens")
+        show("average", engine.averaged && engine.average_tokens_per_second == null ? "Insufficient data"
+            : value("average", "average_tokens_per_second"), "completed")
+        card.querySelector("[data-average]").parentElement.hidden = !engine.averaged && reported(kind, "tokens_per_second")
+        show("running", value("running", "running"), "running")
+        show("waiting", engine.waiting == null ? absent(kind, "waiting", engine.averaged) : engine.waiting + " waiting", "waiting")
+        show("cache", value("cache_pct", "cache_pct").replace(" %", "%"), "cache")
         const count = engine.first_count
         const insufficient = count == null || count < 20
-        show("p95", insufficient ? "Insufficient data" : state.seriesValue("first_token_ms", engine.p95_ms), "buckets")
-        card.querySelector("[data-first-count]").textContent = count == null ? "Count unavailable"
+        const measuresFirst = reported(kind, "p95_ms", engine.averaged)
+        show("p95", !measuresFirst ? "Not reported" : insufficient ? "Insufficient data"
+            : state.seriesValue("first_token_ms", engine.p95_ms), "buckets")
+        card.querySelector("[data-first-count]").textContent = !measuresFirst ? "" : count == null ? "Count unavailable"
             : count + (count === 1 ? " first token" : " first tokens")
         const readings = []
         for (const point of points) {
@@ -79,13 +144,15 @@
         card.dataset.inferenceService = service.endpoint
         const source = observation?.services.find(row => matching(service, row))
         card.querySelector("h3").textContent = source?.names.join(" · ") || "Model name unavailable"
-        card.querySelector("[data-inference-source]").textContent = agent.name + " · " + service.endpoint + " · Last 15 min"
+        card.querySelector("[data-inference-source]").textContent = [
+            agent.name, ...source ? [engineLabel(source.kind)] : [], service.endpoint, "Last 15 min"
+        ].join(" · ")
         const text = card.querySelector("[data-inference-summary]")
-        if (service.engines.length > 1) summary(text, service)
-        else if (!service.engines.length) text.textContent = "Service unavailable"
+        if (service.engines.length > 1) summary(text, service, averageSpeed(service))
+        else if (!service.engines.length) text.textContent = source?.available ? "No readings" : "Service unavailable"
         else text.hidden = true
         for (const engine of service.engines) {
-            card.append(engineCard(service, engine, points, live ? agent.freshness : {}))
+            card.append(engineCard(service, source, engine, points, live ? agent.freshness : {}))
         }
         return card
     }
@@ -111,7 +178,7 @@
             }
         }
         totals.hidden = !live || !!spark || snapshot.inference.totals == null
-        if (!totals.hidden) summary(totals, snapshot.inference.totals)
+        if (!totals.hidden) clusterSummary(snapshot.inference.totals)
         rows.replaceChildren(...cards)
         panel.hidden = !cards.length
     }

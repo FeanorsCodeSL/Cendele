@@ -233,7 +233,8 @@ class SharedTimeline(HistoryCase):
 
     def assert_totals(self, tick: int, rate: int, queue: int, partial: bool) -> None:
         self.assertEqual(self.at(tick)["inference"]["totals"],
-                         {"tokens_per_second": rate, "waiting": queue, "partial": partial})
+                         {"tokens_per_second": rate, "waiting": queue, "running": None, "averaged": 0,
+                          "partial": partial})
         self.assert_metrics(screen(self.browser), rate, queue, partial)
 
     def assert_metrics(self, view: dict, rate: int, queue: int, partial: bool) -> None:

@@ -21,6 +21,8 @@ priv fn measured_keys(sample: Observation) -> Vec<str> {
         for engine in service.engines {
             let prefix = "service/${service.endpoint}/${service.generation}/${engine.scope}"
             if engine.tokens.is_some() { keys.push("$prefix/tokens") }
+            if engine.completed.is_some() { keys.push("$prefix/completed") }
+            if engine.running.is_some() { keys.push("$prefix/running") }
             if engine.waiting.is_some() { keys.push("$prefix/waiting") }
             if engine.cache.is_some() { keys.push("$prefix/cache") }
             if engine.first_count.is_some() { keys.push("$prefix/first_count") }
