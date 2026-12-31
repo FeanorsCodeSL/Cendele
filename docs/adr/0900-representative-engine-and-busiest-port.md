@@ -1,5 +1,0 @@
-# Show one representative engine and the busiest port on the overview
-
-The overview header presents one indicator row for first-token P95 latency and KV cache usage even when multiple eligible services or engine scopes report, and each collapsed Spark card presents one compact network summary row even when a Spark reports multiple Ethernet and RDMA ports. For overview latency and cache, `src/overview/assets/timeline.js` selects `service.engines[0]` from the first eligible service with a non-empty `engines` array and labels that source in `#engine-source`, while each collapsed Spark card displays only the single port maximizing `(rx_bps ?? 0) + (tx_bps ?? 0)` (leaving full per-service and per-port readings to the inference cards, `<details class="hardware">`, and the Spark detail page). The reason for this choice was not recorded.
-
-Governs [Overview](../specification/overview/README.md), [Compare a selected second](../specification/overview/timeline.md) and [time selection](../../src/overview/assets/timeline.js).
