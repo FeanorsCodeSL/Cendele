@@ -1,5 +1,6 @@
 #include "discovery.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static enum wildcard_scope wildcard_scope(const struct listener_state *state, size_t i, int family) {
@@ -101,4 +102,109 @@ struct listener_plan select_listeners(struct listener_state *state, const struct
         plan.scrape[i] = plan.selected[i] && tick >= state->services[i].due;
     }
     return plan;
+}
+
+static size_t find_binding(const struct service_registry *registry, const char *endpoint) {
+    size_t i = 0;
+    while (i < registry->count && strcmp(registry->bindings[i].endpoint, endpoint)) ++i;
+    return i;
+}
+
+static size_t longest_missing(const struct service_registry *registry) {
+    size_t found = MAX_SERVICES;
+    for (size_t i = 0; i < registry->count; ++i) {
+        const struct service_origin *origin = &registry->origins[i];
+        if (origin->configured || origin->engine.pid) continue;
+        if (found == MAX_SERVICES || origin->left < registry->origins[found].left) found = i;
+    }
+    return found;
+}
+
+size_t register_binding(struct service_registry *registry, const char *ip, int family, uint16_t port) {
+    struct binding next = {.family = family, .port = port};
+    snprintf(next.ip, sizeof next.ip, "%s", ip);
+    snprintf(next.endpoint, sizeof next.endpoint, family == AF_INET6 ? "[%s]:%u" : "%s:%u", next.ip, port);
+    size_t i = find_binding(registry, next.endpoint);
+    if (i < registry->count) return i;
+    const bool reused = registry->count == MAX_SERVICES;
+    if (!reused) i = registry->count++;
+    else if ((i = longest_missing(registry)) == MAX_SERVICES) return i;
+    struct listener_state *listeners = &registry->listeners;
+    struct service_cache *service = &listeners->services[i];
+    memset(service->data, 0, service->saved);
+    service->saved = 0;
+    service->due = 0;
+    service->was_local = service->observed = false;
+    service->rotated = reused;
+    service->kind = LISTENER_UNKNOWN;
+    listeners->v4.specific[i] = listeners->v6.specific[i] = false;
+    listeners->v4.wildcard[i] = listeners->v6.wildcard[i] = 0;
+    registry->bindings[i] = next;
+    registry->origins[i] = (struct service_origin){0};
+    return i;
+}
+
+static bool shares_listener(const struct service_registry *registry, size_t index, const struct candidate *engine,
+                            int family) {
+    const struct binding *binding = &registry->bindings[index];
+    const struct listener_state *listeners = &registry->listeners;
+    if (!registry->origins[index].configured || !engine->wildcard || binding->port != engine->port ||
+        listeners->v4.specific[index] || listeners->v6.specific[index]) return false;
+    enum wildcard_scope scope = wildcard_scope(listeners, index, binding->family);
+    if (binding->family == AF_INET) return scope == (family == AF_INET ? WILDCARD_IPV4 : WILDCARD_DUAL);
+    return family == AF_INET6 && scope != WILDCARD_NONE;
+}
+
+static const struct candidate *serving_parent(const struct candidate *candidates, size_t count,
+                                              const struct candidate *runner) {
+    for (size_t i = 0; runner->parent && i < count; ++i) {
+        if (candidates[i].pid == runner->parent) return &candidates[i];
+    }
+    return NULL;
+}
+
+static void attach_runners(struct service_origin *origin, const struct candidate *candidates, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (candidates[i].parent != origin->engine.pid) continue;
+        if (origin->runner_count < MAX_RUNNERS) origin->runners[origin->runner_count++] = candidates[i];
+        else origin->crowded = true;
+    }
+}
+
+void attach_engines(struct service_registry *registry, const struct candidate *candidates, size_t count,
+                    uint64_t tick) {
+    for (size_t i = 0; i < registry->count; ++i) {
+        struct service_origin *origin = &registry->origins[i];
+        if (origin->engine.pid) origin->left = tick;
+        origin->engine = (struct candidate){0};
+        origin->runner_count = 0;
+        origin->settled = origin->crowded = false;
+        registry->bindings[i].on_link = false;
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool known = pass == 0;
+        for (size_t i = 0; i < count; ++i) {
+            const struct candidate *engine = &candidates[i];
+            const int family = strchr(engine->ip, ':') ? AF_INET6 : AF_INET;
+            char endpoint[sizeof registry->bindings->endpoint];
+            if (serving_parent(candidates, count, engine)) continue;
+            snprintf(endpoint, sizeof endpoint, family == AF_INET6 ? "[%s]:%u" : "%s:%u", engine->ip, engine->port);
+            size_t own = find_binding(registry, endpoint);
+            const bool found = own < registry->count;
+            bool shared = false;
+            for (size_t j = 0; !found && j < registry->count; ++j) {
+                if (!shares_listener(registry, j, engine, family)) continue;
+                registry->origins[j].engine = *engine;
+                shared = true;
+            }
+            if (shared || found != known) continue;
+            if (!found) own = register_binding(registry, engine->ip, family, engine->port);
+            if (own == MAX_SERVICES) continue;
+            registry->origins[own].engine = *engine;
+            registry->bindings[own].on_link = engine->on_link;
+        }
+    }
+    for (size_t i = 0; i < registry->count; ++i) {
+        if (registry->origins[i].engine.pid) attach_runners(&registry->origins[i], candidates, count);
+    }
 }

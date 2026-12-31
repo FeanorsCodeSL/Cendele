@@ -8,7 +8,7 @@ The product contracts of Cendelë, one per feature. Each contract says what a pe
 | [Registration](registration/stories/pairing.md) | PAIR-01 |
 | [Hardware](hardware/stories/readings.md) | HOST-01, HOST-02 |
 | [History](history/stories/window.md) | LIVE-01, LIVE-02 |
-| [Discovery](discovery/stories/models.md) | FIND-01 · Find running models as listeners change |
+| [Discovery](discovery/stories/models.md) | FIND-01 · Find running models as listeners change, FIND-02 · Recognise any engine by itself |
 | [Inference](inference/stories/performance.md) | RATE-01, RATE-02 |
 | [Membership](membership/stories/review.md) | GROUP-01 · Resolve worker matches at their assigned observation slot |
 | [Membership](membership/stories/groups.md) | GROUP-02 · Keep several groups apart |

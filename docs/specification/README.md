@@ -17,7 +17,7 @@ What Cendelë does, one capability per folder. A capability's `README.md` says w
 | [Registration](registration/README.md) | One-time Spark pairing, permanent machine identities, the native agent lifecycle, observation admission, shared wire and hook contracts, and browser snapshot polling |
 | [Hardware](hardware/README.md) | Bounded Linux memory pressure, thermal, GPU, and network collectors and per-Spark hardware presentation |
 | [History](history/README.md) | Volatile 900-second Hub receipt-time window, cursor-paginated snapshots, contact and sensor freshness tracking, and the browser history cache |
-| [Discovery](discovery/README.md) | Local vLLM binding allowlist, `/metrics` and `/v1/models` scraping, service generations, safe model naming, and coordination-peer diagnostics |
+| [Discovery](discovery/README.md) | Engine processes and addresses, identity before reading, safe local reads of every supported engine, service generations, safe model naming, and coordination-peer diagnostics |
 | [Inference](inference/README.md) | Per-engine throughput, queue depth, KV cache occupancy, 60-second first-token P95 latency estimation, eligible cluster totals, and browser performance cards |
 | [Membership](membership/README.md) | Corroborated worker grouping, three-tick streaks, competing-endpoint detection, administrator match review, and persisted match choices |
 | [Overview](overview/README.md) | Synchronized 15-minute overview and Spark detail timeline, URL selection state, responsive navigation, and disconnect and expiry presentation |

@@ -15,6 +15,9 @@ priv struct CounterRecord {
 }
 
 @derive(std.Json)
+priv struct RunnerRecord { key: str, live: LiveCounters = LiveCounters {} }
+
+@derive(std.Json)
 priv struct ServiceState {
     last_seen: u64 = 0
     refresh_at: u64 = 0
@@ -28,6 +31,19 @@ priv struct ServiceState {
     kind: str = ""
     counting: str = ""
     live: LiveCounters = LiveCounters {}
+    runners: Vec<RunnerRecord> = Vec.new()
+    process: str = ""
+    sockets: str = ""
+    answered: str = ""
+    path: str = ""
+    limited: str = ""
+    coordination: u64 = 0
+    hold_until: u64 = 0
+    retry_at: u64 = 0
+    version_at: u64 = 0
+    metrics_at: u64 = 0
+    version_safe: bool = false
+    idle: bool = false
 }
 
 priv fn display_name(text: str) -> bool {
@@ -97,15 +113,14 @@ priv fn changed_run(state: ServiceState, metrics: ServiceMetrics, tick: u64) -> 
 }
 
 priv fn due_inventory(state: ServiceState, metrics: ServiceMetrics, tick: u64) -> bool {
-    !metrics.engines.is_empty() && (state.refresh_at <= tick || metrics.model != state.model ||
-        changed_run(state, metrics, tick))
+    state.refresh_at <= tick || metrics.model != state.model || changed_run(state, metrics, tick)
 }
 
 priv fn update_inventory(mut state: ServiceState, metrics: ServiceMetrics, tick: u64,
                          inventory: Option<str>, run_id: str, rotated: bool) {
     let changed = rotated || changed_run(state, metrics, tick)
     if inventory is .Some(body) {
-        state.names = if metrics.kind == "ollama" { engine_names(metrics.kind, body) }
+        state.names = if metrics.kind == "ollama" || metrics.kind == "llamacpp" { engine_names(metrics.kind, body) }
                       else { model_names(metrics.model, body) }
         state.refresh_at = tick + 15
     }

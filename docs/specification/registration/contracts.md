@@ -34,7 +34,7 @@ Read this for the shared JSON wire structs in `contracts.blood`, the agent and H
 - `tick_features()`: runs on each 1-second libevent timer tick (`registration`, `history`). History advances Membership through `history_advanced`.
 - `agent_request(path: str) -> bool`: handles `POST /api/v1/*` requests with valid `Host` and absent `Origin` (`registration`).
 - `admin_request(path: str, csrf: str) -> bool`: handles authenticated admin routes beyond `/`, `/logout`, and `/assets/*` (`registration`, `membership`).
-- `overview_panels(csrf: str) -> str`: appends server-rendered HTML fragments to `GET /` (`registration`, `history`, `hardware`, `discovery`, `inference`, `membership`, `overview`).
+- `overview_panels(csrf: str) -> str`: appends server-rendered HTML fragments to `GET /` (`registration`, `history`, `hardware`, `inference`, `membership`, `overview`).
 - `detail_panels(id: str) -> str`: appends server-rendered HTML fragments to `GET /sparks/{agentId}` (`history`, `hardware`, `discovery`, `inference`, `overview`).
 - `report_admitted(id: str, observation: str)`: runs immediately after `hub_accept_observation` commits a sanitized observation (`history`).
 - `snapshot_view(latest: str, query: str) -> str`: transforms the base `Snapshot` JSON served by `GET /api/v1/snapshot`; defaults to returning `latest` unchanged (`history`).

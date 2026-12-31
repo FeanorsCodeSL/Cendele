@@ -6,12 +6,15 @@
 #include <arpa/inet.h>
 
 #define MAX_SERVICES 8
+#define MAX_RUNNERS 8
+#define SERVICE_STATE 65536
 
 struct binding {
     char ip[INET6_ADDRSTRLEN];
     char endpoint[INET6_ADDRSTRLEN + 8];
     uint16_t port;
     int family;
+    bool on_link;
 };
 
 enum wildcard_scope {
@@ -30,6 +33,7 @@ struct listener_scan {
 struct listener_evidence {
     bool local[MAX_SERVICES];
     bool attempted;
+    uint64_t sockets[MAX_SERVICES];
     struct listener_scan v4, v6;
 };
 
@@ -41,7 +45,7 @@ enum listener_kind {
 
 struct service_cache {
     uint64_t due;
-    char data[8192];
+    char data[SERVICE_STATE];
     size_t saved;
     bool was_local;
     bool observed;
@@ -136,8 +140,33 @@ struct candidate {
     uint16_t metrics_port;
     uint8_t flags;
     bool container;
+    bool on_link;
+    bool wildcard;
     uint32_t pid;
     uint32_t parent;
+    uint32_t inode;
+    uint32_t checks;
+    uint64_t started;
+};
+
+struct service_origin {
+    bool configured;
+    bool standard;
+    bool settled;
+    bool crowded;
+    char kind[12];
+    struct candidate engine;
+    struct candidate runners[MAX_RUNNERS];
+    size_t runner_count;
+    uint64_t sockets;
+    uint64_t left;
+};
+
+struct service_registry {
+    struct binding bindings[MAX_SERVICES];
+    struct service_origin origins[MAX_SERVICES];
+    struct listener_state listeners;
+    size_t count;
 };
 
 struct group_claim {
@@ -165,12 +194,19 @@ uint8_t port_workers(uint16_t port, const struct group_claim *claims, size_t cou
                      uint8_t confirmed, uint8_t possible);
 
 void scan_processes(uint64_t until);
+bool process_alive(struct candidate *process);
+void locate_again(uint32_t pid);
 size_t group_claims(struct group_claim *out, size_t capacity);
 void present_workers(uint8_t *confirmed, uint8_t *possible);
 size_t engine_candidates(struct candidate *out, size_t capacity);
 
 uint64_t discovery_now(void);
+void request_scan(void);
+uint64_t completed_scans(void);
 struct listener_evidence inspect_links(const struct binding *bindings, size_t count,
                                        uint64_t deadline, uint64_t tick);
 struct listener_plan select_listeners(struct listener_state *state, const struct binding *bindings,
                                       size_t count, const struct listener_evidence *evidence, uint64_t tick);
+size_t register_binding(struct service_registry *registry, const char *ip, int family, uint16_t port);
+void attach_engines(struct service_registry *registry, const struct candidate *candidates, size_t count,
+                    uint64_t tick);
