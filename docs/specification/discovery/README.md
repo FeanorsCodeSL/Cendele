@@ -5,13 +5,14 @@ Read this for how a Spark agent discovers local vLLM endpoints, parses metrics a
 
 ## What it owns
 
-Local vLLM binding allowlist loading, bounded local HTTP `/metrics` and `/v1/models` scraping, Prometheus series parsing, safe model naming, service generation tracking, observed local interface addresses, coordination-peer socket and local worker-process diagnostics, and the Hub's `Served models` panel.
+Local vLLM binding allowlist loading, bounded local HTTP `/metrics` and `/v1/models` scraping, Prometheus series parsing, safe model naming, service generation tracking, observed local interface addresses, coordination-peer socket diagnostics, inference engine process, address and worker discovery, and the Hub's `Served models` panel.
 
 ## How it behaves
 
 - At startup the agent loads [allowed serving endpoints](models.md#local-binding-allowlist-and-transport). Each tick, [listener selection](peers.md#listener-selection) chooses the first eligible binding for each shared wildcard listener, preserves independent listeners and decides which reads are due before HTTP begins. The selected binding inherits an ongoing wildcard outage without leaving a warning on the displaced binding.
 - One bounded HTTP `GET /metrics` read per due endpoint supplies both discovery labels and typed engine counters (withholding all readings on any engine scope with conflicting duplicate scalar series—returning no service if no valid engine remains, or appending empty conflicted scopes after valid siblings so healthy latency/cache readings stay primary while downstream totals remain marked partial—while clearing only invalid histogram buckets), while `/v1/models` refreshes every 15 ticks or on observed change; unsafe or unverified names are filtered out, generations rotate on restarts, resets, model changes, or missed ticks, and overflowing `Observation.services` payloads shed histogram buckets before dropping services ([Local models and metrics](models.md)).
-- Each tick refreshes active local interface addresses, verifies known coordination sockets directly on non-refresh ticks, runs periodic netlink dumps to find new peers or recover from incomplete lookups, and checks a single cached worker `/proc/<pid>/comm` path when `peer_count > 0` before falling back to a bounded `/proc` scan ([Coordination peer and worker checks](peers.md)).
+- Each tick refreshes active local interface addresses, verifies known coordination sockets directly on non-refresh ticks, runs periodic netlink dumps to find new peers or recover from incomplete lookups, and re-reads the names of known workers when `peer_count > 0` ([Coordination peer and worker checks](peers.md)).
+- Every four ticks a bounded [process scan](peers.md#process-scan) recognises engine start commands, matches each one to a listener that belongs to it, and collects the coordination ports of start commands. The resulting candidates stay inside the agent; HTTP reads use the allowed bindings.
 - Missing, denied, malformed, slow, or withdrawn endpoints never suppress hardware readings or independent local bindings; the Hub `Served models` panel hides when contact lapses and renders `Waiting for metrics`, `Service unavailable`, `Model name unavailable`, or `No local vLLM service detected.` from current availability ([Local models and metrics](models.md)).
 
 ## Where to change it
@@ -24,7 +25,9 @@ Local vLLM binding allowlist loading, bounded local HTTP `/metrics` and `/v1/mod
 | Prometheus `/metrics` parsing, label validation, and histogram bucket checks | `src/discovery/metrics.blood` |
 | Native `/etc/cendele/agent.json` reading, local libcurl scraping, and random run IDs | `src/discovery/native/discovery.c`, `src/discovery/native/discovery.h` |
 | Listener selection, retry eligibility, cache ownership and rotation before HTTP | `src/discovery/native/listeners.c`, `src/discovery/native/discovery.h` |
-| Interface address collection, netlink socket diagnostics, and `/proc` worker checks | `src/discovery/native/peers.c` |
+| Interface address collection, netlink socket diagnostics, coordination ports and peer labels | `src/discovery/native/peers.c` |
+| Engine names, start-command options, listener and address selection rules | `src/discovery/native/candidates.c`, `src/discovery/native/discovery.h` |
+| Bounded `/proc` reads, process identity and the candidate list | `src/discovery/native/processes.c` |
 | Hub server-rendered `Served models` panel and live browser updates | `src/discovery/panel.blood`, `src/discovery/assets/discovery.js`, `src/discovery/assets/discovery.css` |
 
 ## Source and verification
@@ -32,7 +35,7 @@ Local vLLM binding allowlist loading, bounded local HTTP `/metrics` and `/v1/mod
 | Behavior | Implementation | Tests |
 |---|---|---|
 | [Local models and metrics](models.md) | `src/discovery/local.blood`, `src/discovery/inventory.blood`, `src/discovery/metrics.blood`, `src/discovery/panel.blood`, `src/discovery/native/discovery.c`, `src/discovery/native/listeners.c`, `src/discovery/native/discovery.h`, `src/discovery/assets/discovery.js`, `src/discovery/assets/discovery.css` | `tests/native/discovery/listeners.c`, `tests/blood/discovery/agent/inventory_tests.blood`, `tests/blood/discovery/agent/metrics_tests.blood`, `tests/blood/discovery/hub/service_tests.blood`, `tests/cases/FIND-01.py`, `tests/live/FIND-01.py` |
-| [Coordination peer and worker checks](peers.md) | `src/discovery/local.blood`, `src/discovery/native/peers.c`, `src/discovery/native/listeners.c`, `src/discovery/native/discovery.h` | `tests/native/discovery/listeners.c`, `tests/cases/FIND-01.py` |
+| [Coordination peer and worker checks](peers.md) | `src/discovery/local.blood`, `src/discovery/native/peers.c`, `src/discovery/native/candidates.c`, `src/discovery/native/processes.c`, `src/discovery/native/listeners.c`, `src/discovery/native/discovery.h` | `tests/native/discovery/candidates.c`, `tests/native/discovery/listeners.c`, `tests/cases/FIND-01.py` |
 
 Product contract: [Discover locally served vLLM models without host administration](stories/models.md). Run commands: [Verification playbook](../../agents/verify.md).
 
@@ -45,7 +48,9 @@ Product contract: [Discover locally served vLLM models without host administrati
 | Typed engine zeroes, cache fractions, and cumulative open-ended buckets parse cleanly; malformed, unsupported, or conflicting duplicate scalar series cannot invent or survive on an engine while conflicted scopes alongside healthy siblings mark downstream totals partial, and invalid histograms preserve throughput | Run `python scripts/check.py FIND-01` and `python scripts/check.py RATE-01` | `tests/blood/discovery/agent/metrics_tests.blood` (`"vLLM engines and classic histogram retain typed zero, fractions and open bucket"`, `"malformed and unsupported series cannot introduce a service"`, `"a bad histogram does not erase throughput"`, `"conflicting first-token counts clear the conflicted engine and keep partial coverage visible"`), `tests/cases/RATE-01.py` (`Performance.test_cleared_conflicted_engine_marks_service_and_cluster_totals_partial`) |
 | Local requests stay inside the allowed local bindings without redirects or inference credentials, deduplicate same-family and dual-stack wildcard listeners without suppressing address-specific or `IPV6_V6ONLY = 1` independent listeners or leaving stale outage warnings when preferred bindings change, and endpoint faults never suppress hardware readings or other local bindings | Run `python scripts/check.py FIND-01` and `python scripts/live.py FIND-01` | `tests/cases/FIND-01.py::main`, `tests/live/FIND-01.py::main` |
 | Missing metrics clear visible names immediately, display `Waiting for metrics` before three seconds and `Service unavailable` from three seconds, escape HTML, and display `Model name unavailable` when an available service has no safe name | Run `python scripts/check.py FIND-01` and `python scripts/live.py FIND-01` | `tests/blood/discovery/hub/service_tests.blood` (`"missing metrics suppress names immediately and warn only from three seconds"`), `tests/cases/FIND-01.py::main`, `tests/live/FIND-01.py::main` |
-| Coordination socket and local worker signals appear only while live, and stable worker detection rechecks its cached path without scanning unrelated `/proc` entries | Run `python scripts/check.py FIND-01` | `tests/cases/FIND-01.py::main` |
+| Coordination socket and local worker signals appear only while live, and stable worker detection rechecks known workers without reading unrelated process names | Run `python scripts/check.py FIND-01` | `tests/cases/FIND-01.py::main` |
+| A coordination port given only in a start command is watched, and its peers carry the engine of the local worker | Run `python scripts/check.py FIND-01` | `tests/native/discovery/candidates.c`, `tests/cases/FIND-01.py::verify_native_decisions` |
+| Only an address that belongs to a recognised engine becomes a candidate, including from another network namespace, and no text of a start command survives parsing | Run `python scripts/check.py FIND-01` | `tests/native/discovery/candidates.c`, `tests/cases/FIND-01.py::verify_native_decisions` |
 | When a specific listener moves, its replacement cannot inherit its counters. A shared listener retains its outage on the fallback binding. Duplicate bindings without a cached service leave the retry schedule intact. | Run `python scripts/check.py FIND-01` | `tests/native/discovery/listeners.c`, `tests/cases/FIND-01.py::verify_listener_transitions_and_backoff`, `tests/cases/FIND-01.py::verify_reuseport_and_interface_switch` |
 | An incomplete listener dump withdraws peers while preserving established listener deduplication. | Exceed the IPv6 row limit on a configured port with a connected worker. Check distinct services during failure and peer recovery after the listeners close. | `tests/native/discovery/listeners.c`, `tests/cases/FIND-01.py::verify_dual_stack_dedup` |
 
@@ -68,4 +73,4 @@ Browser routes, static assets, wire interfaces, and browser events that surface 
 ## Topics
 
 - [Local models and metrics](models.md): Local binding allowlist, bounded HTTP scraping, metrics parsing, safe model naming, generation rotation, 40 KiB capping, and Hub panel rendering.
-- [Coordination peer and worker checks](peers.md): Interface address collection, netlink socket inspection, wildcard-listener deduplication, and bounded `/proc` worker detection.
+- [Coordination peer and worker checks](peers.md): Interface address collection, netlink socket inspection, wildcard-listener deduplication, engine processes and their addresses, coordination ports and worker kinds.

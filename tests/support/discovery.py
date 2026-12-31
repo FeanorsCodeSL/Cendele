@@ -150,7 +150,7 @@ while os.read(events, 4096):
         wait_until(lambda: bool(docker("logs", process)), "Opening the isolated test connection")
         local, port = docker("logs", process).splitlines()[0].split()
         yield WorkerConnection(process, {"local_ip": local, "local_port": int(port), "remote_ip": remote,
-                                         "remote_port": 8102, "worker": True})
+                                         "remote_port": 8102, "worker": True, "kind": "vllm"})
 
 
 def primary(reading: dict) -> dict:

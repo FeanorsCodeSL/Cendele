@@ -60,6 +60,115 @@ struct listener_plan {
     bool scrape[MAX_SERVICES];
 };
 
+enum engine_kind {
+    ENGINE_NONE,
+    ENGINE_VLLM,
+    ENGINE_SGLANG,
+    ENGINE_TENSORFOLD,
+    ENGINE_LLAMACPP,
+    ENGINE_OLLAMA,
+    ENGINE_TRTLLM
+};
+
+enum process_role {
+    PROCESS_OTHER,
+    PROCESS_ENGINE,
+    PROCESS_INTERPRETER,
+    PROCESS_SHELL,
+    PROCESS_WORKER,
+    PROCESS_PROXY
+};
+
+struct process_name {
+    enum process_role role;
+    enum engine_kind kind;
+};
+
+enum candidate_flag {
+    CANDIDATE_ENABLE_METRICS = 1,
+    CANDIDATE_NO_SLOTS = 2,
+    CANDIDATE_SLEEP_IDLE = 4
+};
+
+enum host_scope {
+    HOST_ANY,
+    HOST_LOOPBACK,
+    HOST_WILDCARD,
+    HOST_ADDRESS
+};
+
+struct start_command {
+    enum engine_kind kind;
+    enum host_scope scope;
+    struct in6_addr host;
+    uint16_t port;
+    uint16_t coordination;
+    uint16_t metrics_port;
+    uint8_t flags;
+    bool port_given;
+    bool serving;
+};
+
+struct published_port {
+    struct in6_addr host;
+    struct in6_addr container;
+    uint16_t host_port;
+    uint16_t container_port;
+};
+
+struct listener {
+    struct in6_addr address;
+    uint32_t uid;
+    uint16_t port;
+};
+
+struct listener_list {
+    struct listener entries[64];
+    size_t count;
+    bool complete;
+};
+
+struct candidate {
+    char kind[12];
+    char ip[INET6_ADDRSTRLEN];
+    uint16_t port;
+    uint16_t coordination;
+    uint16_t metrics_port;
+    uint8_t flags;
+    bool container;
+    uint32_t pid;
+    uint32_t parent;
+};
+
+struct group_claim {
+    uint16_t port;
+    enum engine_kind kind;
+};
+
+const char *engine_kind_name(enum engine_kind kind);
+struct process_name classify_name(const char *name, size_t length);
+bool parse_start_command(const char *text, size_t size, struct start_command *out);
+bool parse_published_port(const char *text, size_t size, struct published_port *out);
+bool parse_listener(const char *line, struct listener *out);
+size_t parse_local_addresses(const char *text, size_t size, struct in6_addr *out, size_t capacity);
+bool uses_port(const struct start_command *command, uint16_t port);
+const struct listener *select_listener(const struct start_command *command, uint32_t uid,
+                                       const struct listener_list *listeners, bool container,
+                                       const uint16_t *ignored, size_t ignored_count);
+uint16_t reachable_metrics_port(const struct start_command *command, uint32_t uid,
+                                const struct listener_list *listeners, bool container);
+const struct published_port *find_published(const struct published_port *ports, size_t count,
+                                            const struct in6_addr *container, uint16_t port);
+void connect_address(const struct in6_addr *listening, char *out);
+size_t settle_candidates(struct candidate *candidates, const bool *port_given, size_t count);
+uint8_t port_workers(uint16_t port, const struct group_claim *claims, size_t count,
+                     uint8_t confirmed, uint8_t possible);
+
+void scan_processes(uint64_t until);
+size_t group_claims(struct group_claim *out, size_t capacity);
+void present_workers(uint8_t *confirmed, uint8_t *possible);
+size_t engine_candidates(struct candidate *out, size_t capacity);
+
 uint64_t discovery_now(void);
 struct listener_evidence inspect_links(const struct binding *bindings, size_t count,
                                        uint64_t deadline, uint64_t tick);
