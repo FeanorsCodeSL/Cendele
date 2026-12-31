@@ -1,6 +1,7 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 from agents import NativeAgent, issue_code, native_agent, snapshot
 from chromium import Browser
@@ -88,7 +89,7 @@ import os
 import struct
 import sys
 import time
-size, power, lag, busy, watts, temperature, waits = map(int, sys.argv[1:])
+size, power, lag, busy, watts, temperature = map(int, sys.argv[1:])
 page = os.open("gb10", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
 os.ftruncate(page, size)
 while True:
@@ -96,8 +97,6 @@ while True:
     for offset, stamp, value in ((1976, now, busy), (2296, now, temperature), (power, now - lag, watts)):
         os.pwrite(page, struct.pack("<QI", stamp, value), offset)
     print("written", flush=True)
-    while waits and not os.path.exists("advance"):
-        time.sleep(0.05)
     time.sleep(0.2)
 """
 
@@ -151,18 +150,31 @@ with open("gb10", "r+b", buffering=0) as output:
 
     @contextmanager
     def live_page(self, layout: int, busy: int, milliwatts: int, celsius: float, *,
-                  size: int = 0, power_lag: int = 0, waits: bool = False) -> Iterator[None]:
+                  size: int = 0, power_lag: int = 0) -> Iterator[None]:
         fitted, power = LAYOUTS[layout]
-        self.change("rm -f gb10 advance")
+        self.change("rm -f gb10")
         writer = docker("run", "-d", "--network", "none", "-v", f"{self.volume}:/fixture",
                         "-w", "/fixture", self.builder, "python3", "-c", LIVE_PAGE, str(size or fitted),
-                        str(power), str(power_lag * 10**9), str(busy), str(milliwatts), str(int(celsius * 256)), str(int(waits)))
+                        str(power), str(power_lag * 10**9), str(busy), str(milliwatts), str(int(celsius * 256)))
         try:
             wait_until(lambda: "written" in docker("logs", writer), "Waiting for the GPU telemetry page")
             yield
         finally:
             docker("rm", "-fv", writer)
             self.change("rm -f gb10")
+
+
+def verify_trial_limit() -> list[str]:
+    root = Path(__file__).resolve().parents[2]
+    compiler = docker("build", "--quiet", "--target", "driver-headers", "-f", "deploy/hub/Dockerfile", ".")
+    headers = " ".join(f"-I/driver{path}" for path in (
+        "", "/src/common/sdk/nvidia/inc", "/src/common/inc", "/src/nvidia/arch/nvalloc/unix/include"))
+    return docker(
+        "run", "--rm", "--network", "none", "--tmpfs", "/sys/class", "-v", f"{root / 'src/hardware/native'}:/native:ro",
+        "-v", f"{root / 'tests/native/hardware'}:/cases:ro", compiler, "sh", "-ec",
+        f"clang -Wall -Wextra -Werror -DCENDELE_GB10 -DCENDELE_TESTING -I/native {headers} "
+        "/native/gb10.c /cases/trial.c -o /tmp/trial && /tmp/trial",
+    ).splitlines()
 
 
 @contextmanager

@@ -1,7 +1,7 @@
 import unittest
 
 from agents import NativeAgent, report, snapshot
-from hardware import driver_text, monitor, observe, sensor_tree
+from hardware import driver_text, monitor, observe, sensor_tree, verify_trial_limit
 from history import HistoryCase, row
 from hub import docker, installation, native_arch, wait_until
 from overview import screen, selected, viewport
@@ -115,14 +115,12 @@ class DriverSelection(unittest.TestCase):
         with self.sensors.live_page(1, 131, 44250, 54.5):
             self.reject("Impossible activity")
 
-    def test_a_page_that_starts_to_move_at_the_end_of_the_trial_is_refused(self) -> None:
-        self.install(UNLISTED)
-        with self.sensors.live_page(2, 31, 44250, 54.5, waits=True), \
-                monitor(self.admin, "Late page", self.sensors, gpu=True) as agent:
-            wait_until(lambda: len(self.history("Late page")) >= 9, "Waiting for the last seconds of the trial", timeout=20)
-            self.sensors.change("touch advance")
-            observe(self.admin, "Late page", ready=lambda m: gpu(m) == LIBRARY, timeout=15)
-            self.assertFalse(mapped_page(agent))
+    def test_the_trial_accepts_a_page_before_its_limit_and_refuses_it_at_the_limit(self) -> None:
+        self.assertEqual(verify_trial_limit(), [
+            "a_page_that_fits_just_before_the_limit_is_used",
+            "a_page_that_fits_at_the_limit_is_refused",
+            "a_frozen_page_is_refused_at_the_limit",
+        ])
 
     def test_another_branch_uses_the_library_and_never_opens_the_page(self) -> None:
         self.install("595.84")
