@@ -1,7 +1,7 @@
 # Read each Spark’s hardware without double-counting memory
 [Hardware](../README.md) · [User stories](../../stories.md)
 
-This contract defines what the administrator can observe about each Spark's memory, pressure, GPU, NVIDIA driver, thermal, and network hardware on the overview and Spark detail pages, and names the tests that prove each criterion.
+This contract defines what the administrator can observe about each Spark's memory, pressure, GPU, NVIDIA driver, thermal, and network hardware, and about the memory Cendelë itself uses, on the overview and Spark detail pages, and names the tests that prove each criterion.
 
 ## User Stories
 
@@ -27,6 +27,13 @@ This contract defines what the administrator can observe about each Spark's memo
 - **AC3:** Given a Spark running driver 590 or later, when I view it, then the dashboard shows "unsupported driver" and readings from NVIDIA's management library.
 - **AC4:** Given a Spark whose agent reports its driver, when I view the overview or its detail page, live or at a selected second, then I see the driver version and how it is read at that moment. A Spark whose agent does not report a driver shows no driver line.
 
+#### HOST-03 — See what monitoring costs
+
+**Story.** As the administrator, I want to see how much memory Cendelë uses on each Spark, so that I can confirm that it stays small.
+
+- **AC1:** Given a Spark whose agent reports its own memory, when I view the overview or its detail page, live or at a selected second, then I see "Cendelë memory" in MiB as it was at that moment, and the detail page says that it covers the monitoring agent on that Spark, including system libraries it shares with other programs.
+- **AC2:** Given a Spark whose agent does not report its own memory, when I view it, then "Cendelë memory" reads "Unavailable", never zero.
+
 ## Test contract
 
 | Story | Criterion | Test |
@@ -41,3 +48,5 @@ This contract defines what the administrator can observe about each Spark's memo
 | HOST-02 | AC2 | `tests/cases/HOST-02.py`: `DriverSelection.test_an_unlisted_580_driver_settles_on_whichever_arrangement_fits`, `DriverSelection.test_a_frozen_page_never_passes_the_trial`, `DriverSelection.test_a_page_that_fits_neither_arrangement_hands_over_to_the_library`, `DriverDisplay.test_live_and_selected_seconds_show_the_driver_that_was_read_then`; `tests/live/HOST-02.py`: `main` |
 | HOST-02 | AC3 | `tests/cases/HOST-02.py`: `DriverSelection.test_another_branch_uses_the_library_and_never_opens_the_page`, `DriverDisplay.test_live_and_selected_seconds_show_the_driver_that_was_read_then`; `tests/live/HOST-02.py`: `main` |
 | HOST-02 | AC4 | `tests/blood/hardware/agent/hardware_tests.blood`: `test "HOST-02 reports a driver only when its version, source and support are all known"`; `tests/cases/HOST-02.py`: `DriverSelection.test_installed_module_and_product_decide_support_and_a_refused_page_falls_back`, `DriverDisplay.test_live_and_selected_seconds_show_the_driver_that_was_read_then`; `tests/live/HOST-02.py`: `main` |
+| HOST-03 | AC1 | `tests/blood/registration/agent/sampler_tests.blood`: `test "HOST-03 reads the agent's own resident memory in bytes and never reports an unusable value as zero"`; `tests/cases/HOST-03.py`: `AgentReading.test_every_report_carries_the_resident_memory_of_the_agent_process`, `AgentMemoryDisplay.test_live_and_selected_seconds_show_it_and_an_older_agent_reads_unavailable`; `tests/live/HOST-03.py`: `main` |
+| HOST-03 | AC2 | `tests/blood/registration/hub/contracts_tests.blood`: `test "HOST-03 agent memory survives re-encoding, stays absent for older agents and refuses zero"`; `tests/cases/HOST-03.py`: `AgentMemoryDisplay.test_live_and_selected_seconds_show_it_and_an_older_agent_reads_unavailable`; `tests/live/HOST-03.py`: `main` |

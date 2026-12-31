@@ -1,7 +1,7 @@
 # Observation reporting and admission
 [Registration](README.md) · [System specification](../README.md)
 
-Read this for the native agent's session handshake, monotonic one-second sampling schedule, `/proc/meminfo` parsing, Hub observation validation and admission rules, HTTP status responses, and retry backoff.
+Read this for the native agent's session handshake, monotonic one-second sampling schedule, `/proc/meminfo` and `/proc/self/status` parsing, Hub observation validation and admission rules, HTTP status responses, and retry backoff.
 
 ## Open an agent session
 
@@ -16,8 +16,8 @@ Read this for the native agent's session handshake, monotonic one-second samplin
 ## Sample on a monotonic one-second schedule
 
 1. `run_agent` captures a monotonic `start = std.sys.Clock.now()` in nanoseconds. Each loop iteration computes `tick = (now - start) / 1_000_000_000 + 1` (starting at `1`; overdue ticks are skipped automatically) and `next = start + tick * 1_000_000_000`.
-2. `collect(tick, now + 500_000_000)` records Unix wall seconds (`std.time.wall_ns() / 1_000_000_000`), invokes `begin_collection(tick, deadline_ns)` with a `500` ms deadline, reads `/proc/meminfo` once via `read_memory`, constructs a version-1 `Observation`, and invokes `collect_extra(mut sample, deadline_ns)`.
-3. `read_memory` parses `MemTotal:` and `MemAvailable:` lines expecting `<label> <u64> kB` with `kb <= 18014398509481983` (preventing `kb * 1024` overflow). When `MemTotal > 0`, it emits `memory_total` in bytes and emits `memory_available` only when `MemAvailable <= MemTotal`; missing, malformed, non-`kB`, or zero `MemTotal` yields an empty `Measurement`.
+2. `collect(tick, now + 500_000_000)` records Unix wall seconds (`std.time.wall_ns() / 1_000_000_000`), invokes `begin_collection(tick, deadline_ns)` with a `500` ms deadline, reads `/proc/meminfo` once via `read_memory` and `/proc/self/status` once via `read_agent_memory`, constructs a version-1 `Observation`, and invokes `collect_extra(mut sample, deadline_ns)`.
+3. `read_memory` parses `MemTotal:` and `MemAvailable:` lines expecting `<label> <u64> kB` with `kb <= 18014398509481983` (preventing `kb * 1024` overflow). When `MemTotal > 0`, it emits `memory_total` in bytes and emits `memory_available` only when `MemAvailable <= MemTotal`; missing, malformed, non-`kB`, or zero `MemTotal` yields an empty `Measurement`. `read_agent_memory` takes the `VmRSS:` line in the same format and emits `agent_memory` in bytes only within `1..=9007199254740991`; a missing, malformed, zero or larger value leaves it absent.
 4. When `tick >= state.retry_at`, `deliver` assigns `sample.generation`, computes `sample.sequence = state.sequence + 1` (starting at `1` and continuing monotonically across session rotations within the same process), JSON-encodes the observation, rejects payloads above `65536` bytes locally with `413` without sending, checks `budget_ms(next) > 0` (returning `0` if expired), commits `state.sequence = sample.sequence`, and sends `POST <hub>/api/v1/reports` with timeout `budget_ms(next)`.
 5. Before every `curl_easy_perform`, `agent_post` in `src/registration/native/agent_https.c` sets `CURLOPT_FRESH_CONNECT` whenever `time(NULL) >= expires` (the earlier of the peer leaf and issuer `notAfter` times), forcing a fresh TLS handshake and re-verification against the pinned issuer across certificate expiry or renewal.
 6. After delivery (or a skipped backoff tick), `run_agent` sleeps for `next - finished` when `finished < next`. Missed or overdue ticks are never queued.
@@ -29,6 +29,7 @@ Read this for the native agent's session handshake, monotonic one-second samplin
 3. `submit_report` decodes the full `Observation` (`400` on malformed JSON or mismatched field types) and checks `valid_envelope`: `is_hex(sample.generation, 64)`, `sample.sequence > 0`, and `valid_observation(sample)` in `src/registration/contracts.blood`.
 4. `valid_observation` validates:
    - `tick`, `sequence`, `timestamp`, optional `memory_total`, optional `memory_available`, and optional `services[].missing_seconds` each `<= 9007199254740991` (`2^53 - 1`).
+   - Optional `agent_memory` in `1..=9007199254740991`. Zero is refused because a running process always has resident memory.
    - Finite numeric ranges: `memory_stall_pct` and `gpu_pct` in `[0.0, 100.0]`; `gpu_watts` in `[0.0, 100000.0]`; `gpu_celsius` and `system_celsius` in `[-273.15, 1000.0]`; `network[].rx_bps` and `tx_bps` in `[0.0, 1.0e15]`.
    - When `memory_total` is present: `memory_total > 0` and, if `memory_available` is also present, `memory_available <= memory_total`; `memory_available` may also appear without `memory_total`.
    - Collection caps and label character sets: `network` `<= 32` (`port` `1..64` in `[A-Za-z0-9-_.:]`, `transport` `"ethernet"` or `"rdma"`, optional `link` `1..32` in `[A-Za-z0-9-_ ]`); `services` `<= 8` (`endpoint` `1..96` in `[A-Za-z0-9.:-\[\]]`, `generation` `1..96` in `[A-Za-z0-9-_.:]`, `names` `<= 16` each `1..160` in `[A-Za-z0-9._-/:]` not starting with `/` or `.` and with at most one `/`, `engines` `<= 16` with `scope` `1..64` in `[A-Za-z0-9-_.:]` and `buckets` `<= 128`); `peers` `<= 32` (ports `1..65535`, IPs `1..45` in `[A-Za-z0-9.:]`); `addresses` `<= 32` (`1..45` in `[A-Za-z0-9.:]`).
@@ -58,7 +59,7 @@ Read this for the native agent's session handshake, monotonic one-second samplin
 - Request body cap: 64 KiB (`65536` bytes) enforced on both agent and Hub (`413`).
 - `Authorization` header cap on Hub: 71 bytes (`"Bearer "` plus 64 lowercase hex characters).
 - Backoff sequence: 1, 2, and 4 ticks (seconds), capped at 4 ticks; at most one upload in flight and no backlog queue.
-- Replay protection: strictly increasing `sequence > 0` and `tick` within a volatile `generation`; `tick`, `sequence`, `timestamp`, `memory_total`, `memory_available`, and `services[].missing_seconds` capped at `9007199254740991` (`2^53 - 1`).
+- Replay protection: strictly increasing `sequence > 0` and `tick` within a volatile `generation`; `tick`, `sequence`, `timestamp`, `memory_total`, `memory_available`, `agent_memory`, and `services[].missing_seconds` capped at `9007199254740991` (`2^53 - 1`).
 - Volatile session state: `live` resides in SQLite `TEMP` memory and starts empty after Hub restart or credential replacement.
 
 ## Decisions

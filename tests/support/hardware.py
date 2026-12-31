@@ -212,6 +212,20 @@ def observe(admin: Client, name: str, after: int = 0,
     return found
 
 
+def agent_memory_text(browser: Browser, identity: str) -> str:
+    return browser.script("""
+        const card = document.querySelector('article[data-agent="' + arguments[0] + '"]')
+        const target = card.querySelector('[data-hardware-field="agent_memory"]')
+        return target.getClientRects().length ? target.closest("div").innerText.replace(/\\s+/g, " ").trim() : ""
+    """, identity)
+
+
+def resident_bytes(agent: NativeAgent) -> int:
+    status = docker("exec", agent.container, "cat", "/proc/1/status")
+    line, = [line for line in status.splitlines() if line.startswith("VmRSS:")]
+    return int(line.split()[1]) * 1024
+
+
 def driver_text(browser: Browser, identity: str) -> str:
     return browser.script("""
         const target = document.querySelector('article[data-agent="' + arguments[0] + '"] [data-gpu-driver]')

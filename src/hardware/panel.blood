@@ -15,9 +15,12 @@ priv fn hardware_panel(detail: bool) -> str {
     html.push(hardware_metric("gpu_watts", "GPU-reported power"))
     html.push(hardware_metric("gpu_celsius", "GPU temperature"))
     html.push(hardware_metric("system_celsius", "System temperature"))
+    html.push(r#"</dl><dl class="agent-memory">"#)
+    html.push(hardware_metric("agent_memory", "Cendelë memory"))
     html.push(r#"</dl><p class="gpu-driver" data-gpu-driver hidden></p>"#)
     if detail {
         html.push("<p>Available and total memory refer to the same pool shared by the CPU and GPU. Memory stalls show how often tasks waited for memory over the last ten seconds.</p>")
+        html.push("<p>Cendelë memory is what the monitoring agent on this Spark uses, including system libraries it shares with other programs.</p>")
     }
     html.push(r#"<h3>Network</h3>"#)
     if detail {

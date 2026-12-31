@@ -13,7 +13,7 @@ This topic owns Spark contact states, per-series freshness key tracking and warn
 ## Per-series freshness keys and thresholds
 
 1. On report admission, `measured_keys(sample)` in `src/history/freshness.blood` extracts keys for every present (`is_some()`) measurement before `record_history` strips `engine.buckets`:
-   - Scalar hardware keys: `memory_total`, `memory_available`, `gpu_pct`, `gpu_watts`, `gpu_celsius`, `system_celsius`, `memory_stall_pct`.
+   - Scalar hardware keys: `memory_total`, `memory_available`, `gpu_pct`, `gpu_watts`, `gpu_celsius`, `system_celsius`, `agent_memory`, `memory_stall_pct`.
    - Network keys per `NetworkPath`: `network/<transport>/<port>/rx_bps`, `network/<transport>/<port>/tx_bps`, `network/<transport>/<port>/link`.
    - Service keys per `Engine` of each `ServiceEvidence` with `service.available == true`: `service/<endpoint>/<generation>/<scope>/tokens`, `.../completed`, `.../running`, `.../waiting`, `.../cache`, `.../first_count`, and `.../buckets` (when `engine.buckets` is non-empty).
 2. When a row promotes from `pending`, `hub_history_advance` upserts `(id, key, slot, ms)` into `seen`. Snapshot projection reads `history_read("freshness", id, ms, 0)`, which computes `max(0, ms - seen.ms)` for up to 1,024 keys ordered by `ms DESC`.
