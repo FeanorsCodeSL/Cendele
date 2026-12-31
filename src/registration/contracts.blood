@@ -80,6 +80,7 @@ pub struct Observation {
     measurements: Measurement
     services: Vec<ServiceEvidence>
     peers: Vec<PeerEvidence>
+    @std.Json(omit_empty) stopped: Vec<str> = Vec.new()
     @std.Json(omit_empty) addresses: Vec<str> = Vec.new()
     @std.Json(omit_empty) driver: Option<GpuDriver> = .None
 }
@@ -147,8 +148,12 @@ priv fn valid_network(paths: Vec<NetworkPath>) -> bool {
     true
 }
 
+priv fn valid_endpoint(endpoint: str) -> bool {
+    safe_label(endpoint, ".:-[]", 96)
+}
+
 priv fn valid_service(service: ServiceEvidence) -> bool {
-    if !safe_label(service.endpoint, ".:-[]", 96) || !safe_label(service.generation, "-_.:", 96) { return false }
+    if !valid_endpoint(service.endpoint) || !safe_label(service.generation, "-_.:", 96) { return false }
     if service.names.len() > 16 || service.engines.len() > 16 { return false }
     if !safe_int(service.missing_seconds) || !valid_port(service.coordination) { return false }
     if !one_of(service.kind, ["vllm", "sglang", "tensorfold", "llamacpp", "ollama", "trtllm",
@@ -184,9 +189,13 @@ pub fn valid_observation(sample: Observation) -> bool {
     }
     if !safe_int(sample.measurements.agent_memory) || sample.measurements.agent_memory == .Some(0) { return false }
     if !valid_driver(sample.driver) { return false }
-    if sample.services.len() > 8 || sample.peers.len() > 32 || sample.addresses.len() > 32 { return false }
+    if sample.services.len() + sample.stopped.len() > 8 || sample.peers.len() > 32 || sample.addresses.len() > 32 { return false }
+    let stopped = Set.new<str>()
+    for endpoint in sample.stopped {
+        if !valid_endpoint(endpoint) || !stopped.insert(endpoint.clone()) { return false }
+    }
     for service in sample.services {
-        if !valid_service(service) { return false }
+        if !valid_service(service) || stopped.contains(service.endpoint) { return false }
     }
     for peer in sample.peers {
         if peer.local_port == 0 || peer.local_port > 65535 || peer.remote_port == 0 || peer.remote_port > 65535 { return false }

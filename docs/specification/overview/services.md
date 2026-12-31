@@ -5,13 +5,13 @@ Read this for how the overview adds up the cluster figures, lists one row per mo
 
 ## Page parts
 
-`cluster_overview()` emits, inside `#monitor`, the figures (`[data-cluster]`), their note (`#coverage`), the chart group `<g id="service-lines">`, the `.services` table and `<template id="service-row">`, and loads `/assets/services.js` after `/assets/timeline.js`. `services.js` returns immediately when `window.cendele.timeline` is absent, which is the case while no Spark is registered. It renders on `cendele:history` and `cendele:selection`; a selection updates rows and figures without redrawing the lines.
+`cluster_overview()` emits, inside `#monitor`, the figures (`[data-cluster]`), their note (`#coverage`), the chart group `<g id="service-lines">`, the `.services` table and `<template id="service-row">`, and loads `/assets/services.js` after `/assets/timeline.js`. `services.js` returns immediately when `window.cendele.timeline` is absent, which is the case while no Spark is registered. It renders on `cendele:history` and `cendele:selection`. Selecting a second or returning to live also redraws the lines and scale whenever the set of visible models changes.
 
 ## Lines and rows
 
 1. A run is one `(endpoint, generation)` of one Spark. `services.js` keeps, for each run, 900 speeds indexed by `slot % 900`, and re-reads a history point only when its object changed. A run leaves when no retained second and no shown service holds it.
 2. A line groups the runs of one Spark that share endpoint, engine kind (absent means `vllm`) and primary model name, the first name of the latest named report. A restart of the same model continues its line after a break; another model on the same endpoint gets its own line.
-3. Every line has one row, ordered by Spark in roster order and then by endpoint. The order never depends on readings. A service that ran earlier in the window keeps both until its last second leaves.
+3. Every line has one row, ordered by Spark in roster order and then by endpoint. The order never depends on readings. A line stays while it has a current service or a run passing the [stop check](../inference/panel.md#render-cards-and-totals). A confirmed stop hides its row and line together. Selecting an earlier second restores both. A different model on the same endpoint leaves the retired line hidden.
 4. The plotted speed is `average_tokens_per_second` when the service is `averaged` and `tokens_per_second` otherwise. Consecutive seconds join only when the generation, the plotted field and the engine scopes that supplied it are the same. Missing seconds stay empty. All lines share one axis from zero to `roundPeak` of the highest speed.
 5. An averaged run also draws `.average-band`, a wide translucent band under its line, repeated in the row's line key and explained by `#average-legend`.
 
@@ -52,6 +52,7 @@ The hues are the literals of `[data-hue]` in `overview.css`. They are chosen for
 
 ## Decisions
 
+- [Remove a service from live views after 30 seconds of confirmed absence](../../adr/0017-confirm-service-departure.md)
 - [Show every model service on the overview and the busiest port on each card](../../adr/0015-every-model-on-the-overview.md)
 - [Keep one selected second across the dashboard](../../adr/0008-shared-selection.md)
 - [Give every engine the same numbers and keep averages out of live speed](../../adr/0014-unified-engine-numbers.md)

@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -48,6 +49,7 @@ struct proxy_process {
 };
 
 struct inventory {
+    bool complete;
     struct seen_process seen[MAX_PROCESSES];
     struct engine_process engines[64];
     struct worker_process workers[32];
@@ -94,15 +96,23 @@ static bool read_owner(int directory, struct engine_process *engine) {
 }
 
 static void add_worker(struct inventory *next, uint32_t pid, enum engine_kind kind, bool confirmed) {
-    if (next->worker_count == sizeof next->workers / sizeof *next->workers) return;
+    if (next->worker_count == sizeof next->workers / sizeof *next->workers) {
+        next->complete = false;
+        return;
+    }
     next->workers[next->worker_count++] = (struct worker_process){pid, kind, confirmed};
 }
 
-static bool read_command(struct inventory *next, int directory, uint32_t pid, uint32_t inode, bool proxy) {
+static bool read_command(struct inventory *next, int directory, struct seen_process *process, bool proxy) {
     char text[MAX_COMMAND + 1];
+    uint32_t pid = process->pid, inode = process->inode;
     struct engine_process engine = {.pid = pid, .inode = inode};
     struct proxy_process published = {.pid = pid};
     ssize_t size = read_file(directory, "cmdline", text, sizeof text);
+    if (size < 0 || size > MAX_COMMAND) {
+        next->complete = false;
+        process->checks = 0;
+    }
     bool found = false;
     if (size > 0 && size <= MAX_COMMAND) {
         if (text[size - 1]) text[size++] = 0;
@@ -114,17 +124,21 @@ static bool read_command(struct inventory *next, int directory, uint32_t pid, ui
     if (proxy) {
         if (next->proxy_count < sizeof next->proxies / sizeof *next->proxies) {
             next->proxies[next->proxy_count++] = published;
-        }
+        } else next->complete = false;
         return true;
     }
-    if (!read_owner(directory, &engine)) return false;
+    if (!read_owner(directory, &engine)) {
+        next->complete = false;
+        process->checks = 0;
+        return false;
+    }
     const struct inventory *previous = &inventories[current];
     for (size_t i = 0; i < previous->engine_count; ++i) {
         if (previous->engines[i].pid == pid && previous->engines[i].inode == inode) engine.misses = previous->engines[i].misses;
     }
     if (next->engine_count < sizeof next->engines / sizeof *next->engines) {
         next->engines[next->engine_count++] = engine;
-    }
+    } else next->complete = false;
     if (engine.command.kind == ENGINE_TENSORFOLD) {
         add_worker(next, pid, ENGINE_TENSORFOLD, engine.command.coordination != 0);
     }
@@ -147,8 +161,7 @@ static bool inspect_process(struct inventory *next, struct seen_process *process
         if (known.role == PROCESS_WORKER) add_worker(next, process->pid, known.kind, true);
         else if (known.role == PROCESS_ENGINE || known.role == PROCESS_PROXY ||
                  (known.role == PROCESS_INTERPRETER && !settled)) {
-            process->recognised = read_command(next, directory, process->pid, process->inode,
-                                               known.role == PROCESS_PROXY);
+            process->recognised = read_command(next, directory, process, known.role == PROCESS_PROXY);
         }
     }
     close(directory);
@@ -178,12 +191,18 @@ static void keep_unvisited(struct inventory *next, const struct inventory *previ
 static bool walk_processes(struct inventory *next, const struct inventory *previous, uint64_t until) {
     DIR *proc = opendir("/proc");
     if (!proc) return false;
+    next->complete = true;
     next->seen_count = next->engine_count = next->worker_count = next->proxy_count = 0;
-    struct dirent *entry;
     size_t visited = 0, cursor = 0;
     uint32_t last = 0;
-    bool interrupted = false;
-    while (visited < MAX_PROCESSES && !(interrupted = discovery_now() >= until) && (entry = readdir(proc))) {
+    bool finished = false;
+    while (visited < MAX_PROCESSES && discovery_now() < until) {
+        errno = 0;
+        struct dirent *entry = readdir(proc);
+        if (!entry) {
+            finished = !errno;
+            break;
+        }
         if (!isdigit((unsigned char)entry->d_name[0])) continue;
         ++visited;
         struct seen_process process = {.pid = (uint32_t)strtoul(entry->d_name, NULL, 10),
@@ -192,10 +211,16 @@ static bool walk_processes(struct inventory *next, const struct inventory *previ
         while (cursor < previous->seen_count && previous->seen[cursor].pid < process.pid) ++cursor;
         if (cursor < previous->seen_count && previous->seen[cursor].pid == process.pid &&
             previous->seen[cursor].inode == process.inode) process = previous->seen[cursor];
-        if ((process.checks < NAME_CHECKS || process.watched) && !inspect_process(next, &process)) continue;
+        if ((process.checks < NAME_CHECKS || process.watched) && !inspect_process(next, &process)) {
+            next->complete = false;
+            continue;
+        }
         next->seen[next->seen_count++] = process;
     }
-    if (interrupted) keep_unvisited(next, previous, last);
+    if (!finished) {
+        next->complete = false;
+        keep_unvisited(next, previous, last);
+    }
     closedir(proc);
     return true;
 }
@@ -217,7 +242,7 @@ static void read_listeners(int directory, const struct engine_process *engine, b
         while (listening) {
             ssize_t bytes = discovery_now() < until ? read(fd, text + used, sizeof text - 1 - used) : -1;
             if (bytes <= 0) {
-                if (bytes < 0) out->complete = false;
+                if (bytes < 0 || heading || used) out->complete = false;
                 break;
             }
             used += (size_t)bytes;
@@ -227,7 +252,11 @@ static void read_listeners(int directory, const struct engine_process *engine, b
                 struct listener entry;
                 *stop = 0;
                 if (heading) heading = false;
-                else if (!parse_listener(line, &entry)) listening = false;
+                else if (!parse_listener(line, &entry)) {
+                    unsigned state;
+                    if (sscanf(line, " %*u: %*s %*s %2x", &state) != 1 || state == 10) out->complete = false;
+                    listening = false;
+                }
                 else if (container || (entry.uid == engine->uid && uses_port(&engine->command, entry.port))) {
                     if (out->count < sizeof out->entries / sizeof *out->entries) out->entries[out->count++] = entry;
                     else out->complete = false;
@@ -249,29 +278,26 @@ static bool same_network(const struct in6_addr *a, const struct in6_addr *b, con
     return !((left.s_addr ^ right.s_addr) & bits.s_addr);
 }
 
-static uint64_t process_start(uint32_t pid) {
+static uint64_t process_start(int directory, char *state) {
     char text[1024];
     unsigned long long started;
-    int directory = open_process(pid);
-    if (directory < 0) return 0;
     ssize_t size = read_file(directory, "stat", text, sizeof text - 1);
-    close(directory);
     if (size <= 0) return 0;
     text[size] = 0;
     const char *fields = strrchr(text, ')');
-    return fields && sscanf(fields, ") %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %llu",
-                            &started) == 1 ? started : 0;
+    return fields && sscanf(fields, ") %c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %llu",
+                            state, &started) == 2 ? started : 0;
 }
 
-bool process_alive(struct candidate *process) {
-    char path[24];
-    struct stat status;
-    snprintf(path, sizeof path, "/proc/%u", process->pid);
-    if (stat(path, &status)) return false;
-    if ((uint32_t)status.st_ino == process->inode) return true;
-    if (process_start(process->pid) != process->started) return false;
-    process->inode = (uint32_t)status.st_ino;
-    return true;
+enum process_state process_state(const struct candidate *process) {
+    int directory = open_process(process->pid);
+    if (directory < 0) return errno == ENOENT ? PROCESS_EXITED : PROCESS_UNKNOWN;
+    char state;
+    uint64_t started = process_start(directory, &state);
+    close(directory);
+    if (!started || !process->started) return PROCESS_UNKNOWN;
+    if (started != process->started || state == 'Z' || state == 'X' || state == 'x') return PROCESS_EXITED;
+    return PROCESS_RUNNING;
 }
 
 void locate_again(uint32_t pid) {
@@ -309,7 +335,7 @@ static bool wildcard_host(const struct in6_addr *address) {
            (IN6_IS_ADDR_V4MAPPED(address) && !memcmp(address->s6_addr + 12, &zero, sizeof zero));
 }
 
-static bool container_address(int directory, const struct inventory *inventory, const struct listener *listener,
+static bool container_address(int directory, struct inventory *inventory, const struct listener *listener,
                               uint16_t metrics_port, struct candidate *out) {
     char text[8192];
     struct in6_addr own[8];
@@ -317,6 +343,7 @@ static bool container_address(int directory, const struct inventory *inventory, 
     for (size_t i = 0; i < inventory->proxy_count; ++i) ports[i] = inventory->proxies[i].port;
     ssize_t size = read_file(directory, "net/fib_trie", text, sizeof text);
     size_t count = size > 0 ? parse_local_addresses(text, (size_t)size, own, sizeof own / sizeof *own) : 0;
+    if (size == sizeof text || count == sizeof own / sizeof *own) inventory->complete = false;
     char ip[INET6_ADDRSTRLEN];
     connect_address(&listener->address, ip);
     bool specific = strcmp(ip, "127.0.0.1") && strcmp(ip, "::1");
@@ -331,9 +358,13 @@ static bool container_address(int directory, const struct inventory *inventory, 
         out->port = published->host_port;
         out->wildcard = wildcard_host(&published->host);
         out->metrics_port = metrics && IN6_ARE_ADDR_EQUAL(&metrics->host, &published->host) ? metrics->host_port : 0;
-        for (size_t j = 0; j < inventory->proxy_count && out->other_count < MAX_PUBLICATIONS; ++j) {
+        for (size_t j = 0; j < inventory->proxy_count; ++j) {
             if (ports[j].host_port == published->host_port || ports[j].container_port != listener->port ||
                 !IN6_ARE_ADDR_EQUAL(&ports[j].container, &own[i])) continue;
+            if (out->other_count == MAX_PUBLICATIONS) {
+                inventory->complete = false;
+                break;
+            }
             struct publication *other = &out->others[out->other_count++];
             connect_address(&ports[j].host, other->ip);
             other->port = ports[j].host_port;
@@ -370,28 +401,34 @@ static uint32_t runner_parent(const struct inventory *inventory, const struct en
     return 0;
 }
 
-static bool locate_engine(const struct inventory *inventory, const struct engine_process *engine,
+static bool locate_engine(struct inventory *inventory, const struct engine_process *engine,
                           uint64_t until, struct candidate *out) {
     struct listener_list listeners;
     struct stat process, own, other;
     uint16_t ignored[sizeof inventory->engines / sizeof *inventory->engines];
     int directory = open_process(engine->pid);
-    if (directory < 0) return false;
+    if (directory < 0) {
+        inventory->complete = false;
+        return false;
+    }
     bool found = false;
     if (fstat(directory, &process) == 0 && (uint32_t)process.st_ino == engine->inode &&
         stat("/proc/self/net/tcp", &own) == 0 && fstatat(directory, "net/tcp", &other, 0) == 0) {
+        char state;
         *out = (struct candidate){.coordination = engine->command.coordination, .flags = engine->command.flags,
                                   .container = own.st_ino != other.st_ino, .pid = engine->pid,
                                   .inode = engine->inode,
                                   .parent = runner_parent(inventory, engine),
-                                  .started = process_start(engine->pid)};
+                                  .started = process_start(directory, &state)};
         strcpy(out->kind, engine_kind_name(engine->command.kind));
         read_listeners(directory, engine, out->container, until, &listeners);
+        if (!out->started || !listeners.complete) inventory->complete = false;
         const struct listener *listener = select_listener(&engine->command, engine->uid, &listeners, out->container,
                                                           ignored, runner_ports(inventory, engine, ignored));
         uint16_t metrics_port = reachable_metrics_port(&engine->command, engine->uid, &listeners, out->container);
         if (listener && out->container) {
             found = container_address(directory, inventory, listener, metrics_port, out);
+            if (!found) inventory->complete = false;
         } else if (listener) {
             connect_address(&listener->address, out->ip);
             out->port = listener->port;
@@ -399,7 +436,7 @@ static bool locate_engine(const struct inventory *inventory, const struct engine
             out->wildcard = wildcard_host(&listener->address);
             found = true;
         }
-    }
+    } else inventory->complete = false;
     close(directory);
     return found;
 }
@@ -410,7 +447,8 @@ static bool located_before(const struct engine_process *engine, bool expired, st
         if (candidates[i].pid != engine->pid) continue;
         const bool same = !strcmp(candidates[i].kind, engine_kind_name(command->kind)) &&
             candidates[i].flags == command->flags && candidates[i].coordination == command->coordination;
-        if (!expired && (!same || candidates[i].checks >= LOCATED_SCANS || !process_alive(&candidates[i]))) return false;
+        if (!expired && (!same || candidates[i].checks >= LOCATED_SCANS ||
+                         process_state(&candidates[i]) != PROCESS_RUNNING)) return false;
         *out = candidates[i];
         ++out->checks;
         return true;
@@ -429,19 +467,23 @@ static void locate_engines(struct inventory *inventory, uint64_t until) {
         bool found = located_before(engine, false, &next[count]);
         if (found) next[count].parent = runner_parent(inventory, engine);
         const bool eager = engine->misses < EAGER_SCANS || engine->misses % 4 == 0;
+        if (!found && !eager) inventory->complete = false;
         if (!found && eager && discovery_now() < until) found = locate_engine(inventory, engine, until, &next[count]);
         if (!found && discovery_now() >= until) found = located_before(engine, true, &next[count]);
         engine->misses = found ? 0 : engine->misses + 1;
         count += found;
     }
-    candidate_count = settle_candidates(next, port_given, count);
+    bool ambiguous;
+    candidate_count = settle_candidates(next, port_given, count, &ambiguous);
+    if (ambiguous) inventory->complete = false;
     memcpy(candidates, next, candidate_count * sizeof *candidates);
 }
 
-void scan_processes(uint64_t until) {
-    if (!walk_processes(&inventories[!current], &inventories[current], until)) return;
+bool scan_processes(uint64_t until) {
+    if (!walk_processes(&inventories[!current], &inventories[current], until)) return false;
     current = !current;
     locate_engines(&inventories[current], until);
+    return inventories[current].complete && discovery_now() < until;
 }
 
 size_t group_claims(struct group_claim *out, size_t capacity) {

@@ -25,6 +25,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## Discovery
 
 - [Find engines from their processes and identify them before reading](0013-engine-discovery.md)
+- [Remove a service from live views after 30 seconds of confirmed absence](0017-confirm-service-departure.md)
 - [Link the agent with an HTTP-only libcurl build](0010-agent-http-dependencies.md)
 - [Subordinate model aliases with safe-name redaction and shed histogram buckets first](0600-model-name-redaction-and-bucket-shedding.md)
 

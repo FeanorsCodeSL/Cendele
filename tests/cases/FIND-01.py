@@ -1105,8 +1105,8 @@ def verify_native_decisions() -> None:
         "run", "--rm", "--network", "none", *sources, compiler, "sh", "-ec",
         f"{build} /native/listeners.c /cases/listeners.c -o /tmp/listeners && /tmp/listeners",
     )
-    if not result:
-        raise AssertionError("No listener transitions ran")
+    if "a_known_proxy_alone_does_not_keep_a_service_alive" not in result.splitlines():
+        raise AssertionError("The listener transitions did not finish")
     print(result, flush=True)
     compile_candidates = (f"{build} /native/candidates.c /native/processes.c /native/peers.c "
                           "/cases/candidates.c -o /build/candidates")
@@ -1115,7 +1115,8 @@ def verify_native_decisions() -> None:
         "--tmpfs", "/build:exec,mode=1777", *sources, compiler, "sh", "-ec",
         f"{compile_candidates}; ln /build/candidates /build/llama-server; /build/candidates /build/llama-server",
     )
-    if "an_expired_deadline_keeps_the_last_candidates" not in result:
+    if "a_real_listener_and_a_closed_port_are_distinct_from_a_skipped_lookup" not in result.splitlines() or \
+            "an_expired_deadline_keeps_the_last_candidates" not in result.splitlines():
         raise AssertionError("The engine candidate cases did not finish")
     print(result, flush=True)
     engine = docker(

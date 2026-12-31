@@ -2,13 +2,19 @@
 #include "discovery.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <linux/inet_diag.h>
+#include <linux/netlink.h>
+#include <linux/sock_diag.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -22,7 +28,10 @@
 
 uint64_t agent_peer_data(char *out, size_t capacity);
 
+static uint64_t inspection_time;
+
 uint64_t discovery_now(void) {
+    if (inspection_time) return inspection_time;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
@@ -257,12 +266,20 @@ static struct candidate offered(enum engine_kind kind, uint16_t port, uint32_t p
 }
 
 static void one_address_names_at_most_one_engine(void) {
+    bool ambiguous;
     struct candidate forks[] = {offered(ENGINE_VLLM, 8000, 1), offered(ENGINE_VLLM, 8000, 2), offered(ENGINE_OLLAMA, 11434, 3)};
-    assert(settle_candidates(forks, (bool[]){true, true, false}, 3) == 2 && forks[0].pid == 1 && forks[1].pid == 3);
+    assert(settle_candidates(forks, (bool[]){true, true, false}, 3, &ambiguous) == 2);
+    assert(!ambiguous && forks[0].pid == 1 && forks[1].pid == 3);
     struct candidate claimed[] = {offered(ENGINE_LLAMACPP, 8080, 1), offered(ENGINE_TENSORFOLD, 8080, 2)};
-    assert(settle_candidates(claimed, (bool[]){false, true}, 2) == 1 && claimed[0].pid == 2);
+    assert(settle_candidates(claimed, (bool[]){false, true}, 2, &ambiguous) == 1);
+    assert(!ambiguous && claimed[0].pid == 2);
+    struct candidate preferred[] = {
+        offered(ENGINE_VLLM, 8000, 1), offered(ENGINE_TRTLLM, 8000, 2), offered(ENGINE_SGLANG, 8000, 3)
+    };
+    assert(settle_candidates(preferred, (bool[]){false, false, true}, 3, &ambiguous) == 1);
+    assert(!ambiguous && preferred[0].pid == 3);
     struct candidate unclear[] = {offered(ENGINE_VLLM, 8000, 1), offered(ENGINE_TRTLLM, 8000, 2)};
-    assert(settle_candidates(unclear, (bool[]){false, false}, 2) == 0);
+    assert(settle_candidates(unclear, (bool[]){false, false}, 2, &ambiguous) == 0 && ambiguous);
     puts(__func__);
 }
 
@@ -339,8 +356,69 @@ static void a_live_engine_is_found_without_its_secret_and_leaves_with_its_proces
     assert(!strcmp(found[0].kind, "llamacpp") && !strcmp(found[0].ip, "127.0.0.1") && found[0].port == 18081);
     assert(found[0].pid == (uint32_t)child && !found[0].parent && !found[0].container && found[0].flags == CANDIDATE_NO_SLOTS);
     assert(!memmem(found, sizeof *found, "private", 7));
+    assert(process_state(&found[0]) == PROCESS_RUNNING);
+    struct candidate reused = found[0];
+    ++reused.started;
+    assert(process_state(&reused) == PROCESS_EXITED);
+    assert(kill(child, SIGKILL) == 0);
+    siginfo_t status;
+    assert(waitid(P_PID, child, &status, WEXITED | WNOWAIT) == 0);
+    assert(process_state(&found[0]) == PROCESS_EXITED);
     stop(child, ready);
+    assert(process_state(&found[0]) == PROCESS_EXITED);
     assert(scanned(found) == 0);
+    assert(scan_processes(discovery_now() + 5000000000));
+    puts(__func__);
+}
+
+static void shared_engine_workers_keep_the_scan_complete_but_conflicting_engines_do_not(const char *engine) {
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in local = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t size = sizeof local;
+    assert(!bind(listener, (struct sockaddr *)&local, size) && !listen(listener, 1));
+    assert(!getsockname(listener, (struct sockaddr *)&local, &size));
+    char port[6];
+    snprintf(port, sizeof port, "%u", ntohs(local.sin_port));
+    int first, second, third;
+    char *args[] = {"/build/vllm", "serve", "model", "--port", port, NULL};
+    pid_t worker = start(engine, args, &first);
+    pid_t sibling = start(engine, args, &second);
+    await(first);
+    await(second);
+    struct candidate found[8];
+    assert(scan_processes(discovery_now() + 5000000000));
+    assert(engine_candidates(found, 8) == 1 && !strcmp(found[0].kind, "vllm"));
+    assert(found[0].port == ntohs(local.sin_port));
+    args[0] = "/build/tensorfold-native";
+    pid_t other = start(engine, args, &third);
+    await(third);
+    assert(!scan_processes(discovery_now() + 5000000000));
+    assert(!engine_candidates(found, 8));
+    stop(other, third);
+    assert(scan_processes(discovery_now() + 5000000000));
+    assert(engine_candidates(found, 8) == 1);
+    stop(sibling, second);
+    stop(worker, first);
+    close(listener);
+    puts(__func__);
+}
+
+static void a_failed_process_read_cannot_prove_departure_or_a_complete_inventory(const char *engine) {
+    int ready;
+    struct candidate found[8];
+    pid_t child = start(engine, (char *[]){(char *)engine, "--port", "18085", NULL}, &ready);
+    await(ready);
+    assert(scanned(found) == 1);
+    struct rlimit original;
+    assert(getrlimit(RLIMIT_NOFILE, &original) == 0);
+    struct rlimit blocked = original;
+    blocked.rlim_cur = 0;
+    assert(setrlimit(RLIMIT_NOFILE, &blocked) == 0);
+    assert(process_state(&found[0]) == PROCESS_UNKNOWN);
+    assert(!scan_processes(discovery_now() + 5000000000));
+    assert(setrlimit(RLIMIT_NOFILE, &original) == 0);
+    assert(process_state(&found[0]) == PROCESS_RUNNING);
+    stop(child, ready);
     puts(__func__);
 }
 
@@ -369,6 +447,7 @@ static void a_command_above_the_limit_is_ignored(const char *engine) {
     memset(padding, 'x', sizeof padding - 1);
     pid_t child = start(engine, (char *[]){(char *)engine, "--port", "18083", padding, NULL}, &ready);
     await(ready);
+    assert(!scan_processes(discovery_now() + 5000000000));
     assert(scanned(found) == 0);
     stop(child, ready);
     puts(__func__);
@@ -409,11 +488,84 @@ static void an_expired_deadline_keeps_the_last_candidates(const char *engine) {
     pid_t child = start(engine, (char *[]){(char *)engine, "--port", "18084", NULL}, &ready);
     await(ready);
     assert(scanned(found) == 1);
-    scan_processes(discovery_now());
+    assert(!scan_processes(discovery_now()));
     assert(engine_candidates(found, 8) == 1 && found[0].port == 18084);
     assert(engine_candidates(found, 0) == 0);
     stop(child, ready);
     assert(scanned(found) == 0);
+    puts(__func__);
+}
+
+static void only_an_exact_negative_reply_proves_an_empty_port(void) {
+    struct {
+        struct nlmsghdr header;
+        struct inet_diag_req_v2 filter;
+    } request = {
+        .header = {.nlmsg_len = sizeof request, .nlmsg_seq = 7, .nlmsg_type = SOCK_DIAG_BY_FAMILY},
+        .filter = {.sdiag_family = AF_INET, .sdiag_protocol = IPPROTO_TCP, .idiag_states = 1U << TCP_LISTEN,
+                   .id = {.idiag_sport = htons(8000)}}
+    };
+    struct {
+        struct nlmsghdr header;
+        int error;
+        struct nlmsghdr original;
+        struct inet_diag_req_v2 filter;
+    } failed = {
+        .header = {.nlmsg_len = sizeof failed, .nlmsg_seq = 7, .nlmsg_type = NLMSG_ERROR},
+        .error = -ENOENT, .original = request.header, .filter = request.filter
+    };
+    uint64_t identity = 0;
+    assert(listener_reply(&request.header, &failed.header, sizeof failed, &identity) == SOCKET_EMPTY);
+    failed.error = -EACCES;
+    assert(listener_reply(&request.header, &failed.header, sizeof failed, &identity) == SOCKET_UNKNOWN);
+    failed.error = -ENOENT;
+    assert(listener_reply(&request.header, &failed.header, sizeof failed - 1, &identity) == SOCKET_UNKNOWN);
+    failed.header.nlmsg_len = NLMSG_LENGTH(sizeof(int));
+    assert(listener_reply(&request.header, &failed.header, failed.header.nlmsg_len, &identity) == SOCKET_UNKNOWN);
+    failed.header.nlmsg_len = sizeof failed;
+    failed.header.nlmsg_flags = NLM_F_DUMP_INTR;
+    assert(listener_reply(&request.header, &failed.header, sizeof failed, &identity) == SOCKET_UNKNOWN);
+    failed.header.nlmsg_flags = 0;
+    failed.filter.id.idiag_sport = htons(8001);
+    assert(listener_reply(&request.header, &failed.header, sizeof failed, &identity) == SOCKET_UNKNOWN);
+    struct {
+        struct nlmsghdr header;
+        struct inet_diag_msg message;
+    } answered = {
+        .header = {.nlmsg_len = sizeof answered, .nlmsg_seq = 7, .nlmsg_type = SOCK_DIAG_BY_FAMILY},
+        .message = {.idiag_family = AF_INET, .idiag_state = TCP_ESTABLISHED, .id = {.idiag_sport = htons(8000)}}
+    };
+    assert(listener_reply(&request.header, &answered.header, sizeof answered, &identity) == SOCKET_UNKNOWN);
+    answered.message.idiag_state = TCP_LISTEN;
+    assert(listener_reply(&request.header, &answered.header, sizeof answered, &identity) == SOCKET_LISTENING);
+    assert(!identity);
+    puts(__func__);
+}
+
+static void a_real_listener_and_a_closed_port_are_distinct_from_a_skipped_lookup(void) {
+    struct binding binding = {.family = AF_INET, .ip = "127.0.0.1"};
+    struct sockaddr_in local = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t size = sizeof local;
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    assert(bind(listener, (struct sockaddr *)&local, size) == 0);
+    assert(!getsockname(listener, (struct sockaddr *)&local, &size));
+    binding.port = ntohs(local.sin_port);
+    inspection_time = discovery_now();
+    struct listener_evidence evidence = inspect_links(&binding, 1, discovery_now(), 1);
+    assert(evidence.local[0] && evidence.listeners[0] == SOCKET_UNKNOWN && evidence.inventory == INVENTORY_UNKNOWN);
+    assert(listen(listener, 1) == 0);
+    evidence = inspect_links(&binding, 1, discovery_now() + 5000000000, 2);
+    assert(evidence.listeners[0] == SOCKET_LISTENING && evidence.sockets[0]);
+    assert(evidence.inventory == INVENTORY_FRESH);
+    close(listener);
+    for (uint64_t tick = 3; tick <= 5; ++tick) {
+        evidence = inspect_links(&binding, 1, discovery_now() + 5000000000, tick);
+        assert(evidence.listeners[0] == SOCKET_EMPTY && !evidence.sockets[0]);
+        assert(evidence.inventory == INVENTORY_CACHED);
+    }
+    evidence = inspect_links(&binding, 1, discovery_now(), 6);
+    assert(evidence.inventory == INVENTORY_UNKNOWN);
+    inspection_time = 0;
     puts(__func__);
 }
 
@@ -427,6 +579,10 @@ static int serve(const char *ip, uint16_t port) {
 }
 
 static int play_role(const char *name, int count, char **arguments) {
+    if (!strcmp(name, "vllm") || !strcmp(name, "tensorfold-native")) {
+        if (write(STDOUT_FILENO, "r", 1) != 1) return 1;
+        return pause();
+    }
     if (!strcmp(name, "llama-server")) {
         for (int i = 1; i + 1 < count; ++i) {
             if (!strcmp(arguments[i], "--port")) return serve("127.0.0.1", (uint16_t)atoi(arguments[i + 1]));
@@ -483,6 +639,10 @@ int main(int count, char **arguments) {
     a_shell_that_becomes_an_engine_late_is_found(arguments[1]);
     a_command_above_the_limit_is_ignored(arguments[1]);
     a_renamed_worker_is_seen_until_it_leaves();
+    shared_engine_workers_keep_the_scan_complete_but_conflicting_engines_do_not(arguments[1]);
+    a_failed_process_read_cannot_prove_departure_or_a_complete_inventory(arguments[1]);
+    only_an_exact_negative_reply_proves_an_empty_port();
+    a_real_listener_and_a_closed_port_are_distinct_from_a_skipped_lookup();
     an_expired_deadline_keeps_the_last_candidates(arguments[1]);
     return 0;
 }

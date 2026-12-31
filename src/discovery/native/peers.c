@@ -30,6 +30,7 @@ static size_t peer_count;
 static struct group_claim claims[16];
 static size_t claim_count;
 static uint64_t next_inventory, next_scan, next_addresses, scans;
+static bool inventory_complete;
 static bool group_listener;
 static uint64_t group_interval = 60, next_listeners;
 static char local_addresses[128][INET6_ADDRSTRLEN];
@@ -75,9 +76,11 @@ static bool refresh_ports(void) {
     return previous != coordination_count || memcmp(before, coordination, coordination_count * sizeof *before);
 }
 
-static void inspect_workers(uint64_t deadline, uint64_t tick) {
+static enum inventory_state inspect_workers(uint64_t deadline, uint64_t tick) {
+    enum inventory_state result = INVENTORY_UNKNOWN;
     if (tick >= next_scan && discovery_now() < deadline) {
-        scan_processes(deadline);
+        inventory_complete = scan_processes(deadline);
+        if (inventory_complete) result = INVENTORY_FRESH;
         ++scans;
         next_scan = tick + 4;
         uint8_t confirmed, possible;
@@ -86,13 +89,16 @@ static void inspect_workers(uint64_t deadline, uint64_t tick) {
         const uint64_t interval = claim_count || confirmed & 1U << ENGINE_VLLM ? 4 : confirmed | possible ? 15 : 60;
         if (changed || interval < group_interval) next_inventory = tick + 1;
         group_interval = interval;
+    } else if (tick < next_scan && inventory_complete && discovery_now() < deadline) {
+        result = INVENTORY_CACHED;
     }
-    if (!peer_count) return;
+    if (!peer_count) return result;
     uint8_t confirmed, possible;
     present_workers(&confirmed, &possible);
     for (size_t i = 0; i < peer_count; ++i) {
         peer_workers[i] = port_workers(peer_ports[i], claims, claim_count, confirmed, possible);
     }
+    return result;
 }
 
 static bool registered_address(const char *text) {
@@ -335,7 +341,30 @@ static bool sockets(struct inspection *scan, int family, uint32_t states,
     }
 }
 
-static bool answering_socket(const char *ip, int family, uint16_t port, uint64_t until, uint64_t *identity) {
+enum socket_state listener_reply(const struct nlmsghdr *request, const struct nlmsghdr *reply,
+                                 size_t bytes, uint64_t *identity) {
+    if (!NLMSG_OK(reply, bytes) || reply->nlmsg_len != bytes || reply->nlmsg_seq != request->nlmsg_seq ||
+        reply->nlmsg_flags & (NLM_F_DUMP_INTR | NLM_F_MULTI)) return SOCKET_UNKNOWN;
+    if (reply->nlmsg_type == NLMSG_ERROR) {
+        const struct nlmsgerr *error = NLMSG_DATA(reply);
+        if (bytes != NLMSG_LENGTH(sizeof error->error + request->nlmsg_len) || error->error != -ENOENT ||
+            memcmp(&error->msg, request, request->nlmsg_len)) return SOCKET_UNKNOWN;
+        return SOCKET_EMPTY;
+    }
+    const struct inet_diag_req_v2 *filter = NLMSG_DATA(request);
+    const struct inet_diag_msg *row = NLMSG_DATA(reply);
+    if (reply->nlmsg_type != SOCK_DIAG_BY_FAMILY || bytes < NLMSG_LENGTH(sizeof *row) ||
+        row->idiag_state != TCP_LISTEN || row->id.idiag_sport != filter->id.idiag_sport ||
+        (row->idiag_family != filter->sdiag_family &&
+         !(row->idiag_family == AF_INET6 && filter->sdiag_family == AF_INET))) return SOCKET_UNKNOWN;
+    if (row->id.idiag_cookie[0] != INET_DIAG_NOCOOKIE || row->id.idiag_cookie[1] != INET_DIAG_NOCOOKIE) {
+        *identity = socket_identity(row);
+    }
+    return SOCKET_LISTENING;
+}
+
+static enum socket_state answering_socket(const char *ip, int family, uint16_t port, uint64_t until,
+                                          uint64_t *identity) {
     struct { struct nlmsghdr header; struct inet_diag_req_v2 filter; } request = {
         .header = {.nlmsg_len = sizeof request, .nlmsg_type = SOCK_DIAG_BY_FAMILY,
                    .nlmsg_flags = NLM_F_REQUEST, .nlmsg_seq = ++sequence},
@@ -345,18 +374,18 @@ static bool answering_socket(const char *ip, int family, uint16_t port, uint64_t
     };
     _Alignas(struct nlmsghdr) unsigned char page[1024];
     const struct nlmsghdr *reply = (const struct nlmsghdr *)page;
-    if (inet_pton(family, ip, request.filter.id.idiag_src) != 1 ||
-        send(diagnostics, &request, sizeof request, MSG_DONTWAIT) != sizeof request) return false;
+    if (discovery_now() >= until || inet_pton(family, ip, request.filter.id.idiag_src) != 1 ||
+        send(diagnostics, &request, sizeof request, MSG_DONTWAIT) != sizeof request) return SOCKET_UNKNOWN;
     struct pollfd read_fd = {.fd = diagnostics, .events = POLLIN};
     uint64_t now = discovery_now();
-    if (now >= until || poll(&read_fd, 1, (int)((until - now) / 1000000)) <= 0) return false;
-    int bytes = recv(diagnostics, page, sizeof page, MSG_DONTWAIT);
-    if (bytes < 0 || !NLMSG_OK(reply, (unsigned)bytes) || reply->nlmsg_seq != sequence) return false;
-    if (reply->nlmsg_type == NLMSG_ERROR) return true;
-    const struct inet_diag_msg *row = NLMSG_DATA(reply);
-    if (reply->nlmsg_type != SOCK_DIAG_BY_FAMILY || reply->nlmsg_len < NLMSG_LENGTH(sizeof *row)) return false;
-    if (row->idiag_state == TCP_LISTEN) *identity = socket_identity(row);
-    return true;
+    if (now >= until || poll(&read_fd, 1, (int)((until - now) / 1000000)) <= 0) return SOCKET_UNKNOWN;
+    struct sockaddr_nl sender;
+    socklen_t address_size = sizeof sender;
+    ssize_t bytes = recvfrom(diagnostics, page, sizeof page, MSG_DONTWAIT | MSG_TRUNC,
+                             (struct sockaddr *)&sender, &address_size);
+    if (bytes < 0 || (size_t)bytes > sizeof page || address_size != sizeof sender || sender.nl_pid ||
+        sender.nl_family != AF_NETLINK || discovery_now() >= until) return SOCKET_UNKNOWN;
+    return listener_reply(&request.header, reply, (size_t)bytes, identity);
 }
 
 static void identify_listeners(struct inspection *scan) {
@@ -364,9 +393,11 @@ static void identify_listeners(struct inspection *scan) {
         const struct binding *binding = &scan->bindings[i];
         if (!scan->evidence.local[i] || binding->on_link) continue;
         const int family = strchr(binding->metrics_ip, ':') ? AF_INET6 : AF_INET;
-        if (answering_socket(binding->ip, binding->family, binding->port, scan->deadline, &scan->evidence.sockets[i]) &&
+        scan->evidence.listeners[i] = answering_socket(binding->ip, binding->family, binding->port,
+                                                       scan->deadline, &scan->evidence.sockets[i]);
+        if (scan->evidence.listeners[i] != SOCKET_UNKNOWN &&
             (!binding->metrics_port || answering_socket(binding->metrics_ip, family, binding->metrics_port,
-                                                        scan->deadline, &scan->evidence.metrics_sockets[i]))) continue;
+                scan->deadline, &scan->evidence.metrics_sockets[i]) != SOCKET_UNKNOWN)) continue;
         reopen_diagnostics();
         return;
     }
@@ -448,7 +479,8 @@ struct listener_evidence inspect_links(const struct binding *bindings, size_t co
     refresh_addresses(tick);
     match_addresses(bindings, count, scan.evidence.local);
     inspect_sockets(&scan, tick);
-    inspect_workers(until, tick);
+    scan.evidence.inventory = inspect_workers(until, tick);
+    for (size_t i = 0; i < count; ++i) scan.evidence.group[i] = heads_group(bindings[i].port);
     return scan.evidence;
 }
 

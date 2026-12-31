@@ -35,7 +35,7 @@ Pass the `averaged` value of the service or engine: Ollama gives a queue and fir
 1. If `window.cendele.snapshot.inference` or `window.cendele.history` is absent, `render()` returns without updating the DOM.
 2. `render()` sets `live = history.selected == null` and reads `spark = panel.dataset.inference`. On the overview (`spark === ""`), it iterates every agent in `snapshot.agents`; on a Spark detail page (`spark !== ""`), it includes only the agent where `agent.id === spark`.
 3. In live mode, each agent reads `snapshot.inference.services` filtered by `row.id === agent.id`, resolves display names from `agent.latest`, and passes `agent.freshness` to `engineCard`. In selected mode, it reads `point = history.point(agent.id, history.selected)`, reads `point.inference` and `point.observation`, and passes `{}` for freshness so live stale warnings stay hidden on historical slots.
-4. When an agent has no current `services` but `history.points(agent.id)` contains at least one point with non-empty `inference`, `render()` appends a fallback `<p>` element: `<Agent> · Gap` when `missing` is true (`agent.age_ms >= 1000` in live mode, or `!point` in selected mode), or `<Agent> · No service readings` when the report is present without service readings.
+4. When an agent has no current `services`, `render()` shows a fallback only for a retained service that passes `window.cendele.retainedRuns`. A missing report (`agent.age_ms >= 1000` live or `!point` when selected) gives `<Agent> · Gap`. A report without service readings gives `<Agent> · No service readings`.
 5. For each `InferenceService`, `serviceCard` clones `#inference-service`, sets `data-inference-service` to `service.endpoint`, joins matching `observation.services` `names` with ` · ` (defaulting to `Model name unavailable`), and sets `[data-inference-source]` to `<Agent> · <engine name> · <endpoint> · Last 15 min`, omitting the engine name when no observed service matches.
 6. `[data-inference-summary]` renders `Total · <speed> · <in progress> · <waiting>` or `Partial total · …` (toggling `data-partial` on `service.partial`) when `service.engines.length > 1`. The speed of an averaged service reads `<rate> averaged over 1 min`, or `Averaged speed needs one full minute`. When `service.engines` is empty it renders `No readings` for an available service and `Service unavailable` otherwise, and hides itself when `service.engines.length === 1`.
 7. For each `InferenceEngine`, `engineCard` clones `#inference-engine`, sets `data-engine` to `engine.scope`, and titles `<h4>` as `Service` when `scope === "service"` or `Engine <scope>` otherwise.
@@ -47,8 +47,10 @@ Pass the `averaged` value of the service or engine: Ollama gives a queue and fir
    - `cache` (`cache`): `window.cendele.seriesValue("cache_pct", engine.cache_pct).replace(" %", "%")`, or `<missing>` when null.
    - `p95` (`buckets`): `Not reported` when the kind never gives it; `Insufficient data` when `first_count == null || first_count < 20`; otherwise `window.cendele.seriesValue("first_token_ms", engine.p95_ms)`, which displays `Unavailable` when `first_count >= 20` and `p95_ms == null`.
    - `[data-first-count]`: empty when the kind never gives `p95_ms`, `Count unavailable` when `first_count == null`, `1 first token` when `first_count === 1`, or `<count> first tokens` otherwise.
-9. `render()` sets `totals.hidden = !live || !!spark || snapshot.inference.totals == null`. When visible (live overview with non-null `totals`), `clusterSummary()` renders the same `Total` or `Partial total` text from `totals`, toggles `data-partial` on `totals.partial`, and appends `<N> averaged service(s) left out of speed` when `totals.averaged` is above zero. A null speed or queue reads `unavailable` in a partial total and `not reported` in a whole one; a null `running` reads `In progress unavailable`, and an absent one is omitted.
+9. The live overview shows totals only with current services and non-null `snapshot.inference.totals`. `clusterSummary()` renders `Total` or `Partial total` from `totals`, toggles `data-partial` on `totals.partial`, and appends `<N> averaged service(s) left out of speed` when `totals.averaged` is above zero. A null speed or queue reads `unavailable` in a partial total and `not reported` in a whole one. A null `running` reads `In progress unavailable`, and an absent one is omitted.
 10. `render()` replaces `[data-inference-rows]` with the built nodes and hides `[data-inference]` when no cards or fallback notices exist.
+
+`window.cendele.retainedRuns(agent, points)` supplies the same check to fallback notices and [overview lines](../overview/services.md#lines-and-rows). For each endpoint with a [stop marker](../registration/contracts.md#shared-wire-structs) in this Spark's window, it keeps the latest reported generation and generations with available readings after the most recent stop through the selected second. This removes a temporary startup warning once the first successful reading starts its own generation. Live mode includes `agent.latest` while history pages arrive. A gap or a later omission leaves the stop in force. Endpoints without a marker keep the full window. No operation removes stored points.
 
 ## Draw 15-minute sparklines
 
@@ -63,10 +65,11 @@ Pass the `averaged` value of the service or engine: Ollama gives a queue and fir
 - `900` horizontal SVG slots (`x = 899 + slot - snapshot.now` in `viewBox="0 0 900 60"`), aligned to the 900-second Hub window.
 - `>= 3000 ms` per-metric freshness age displays `Stale · N s` with `data-warning` in live mode only; selected historical slots pass an empty freshness map.
 - `first_count == null || first_count < 20` renders `Insufficient data` for `p95`, while `first_count >= 20` with `p95_ms == null` renders `Unavailable`; the wire schema and panel do not differentiate specific unavailability causes.
-- `[data-inference-totals]` stays hidden on Spark detail pages, during historical selection, and whenever `snapshot.inference.totals` is `null`.
-- `[data-inference]` stays hidden when no filtered agent has current services or retained inference points.
+- `[data-inference-totals]` stays hidden on Spark detail pages, during historical selection, without current services, and whenever `snapshot.inference.totals` is `null`.
+- `[data-inference]` stays hidden when no filtered agent has current services or visible retained runs.
 
 ## Decisions
 
+- [Remove a service from live views after 30 seconds of confirmed absence](../../adr/0017-confirm-service-departure.md)
 - [Derive rates within a continuous service run](../../adr/0007-service-counter-identity.md)
 - [Give every engine the same numbers and keep averages out of live speed](../../adr/0014-unified-engine-numbers.md)

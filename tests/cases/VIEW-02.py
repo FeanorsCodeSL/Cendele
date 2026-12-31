@@ -52,13 +52,16 @@ class SeveralModels(HistoryCase):
         self.sent: dict[int, list[Reporter]] = {}
         self.addCleanup(viewport, self.browser, 1376)
 
-    def send(self, tick: int, *sparks: list[dict] | None, peers: tuple[dict, ...] = ()) -> None:
+    def send(self, tick: int, *sparks: list[dict] | None, peers: tuple[dict, ...] = (),
+             stopped: dict[int, list[str]] | None = None) -> None:
         for index, (node, services) in enumerate(zip(self.nodes, sparks), 1):
             if services is None:
                 continue
             links = [peer for peer in peers if peer["local_ip"] == f"10.1.1.{index}"]
             sample = report(node.generation, self.start + tick, services=services, peers=links)
             sample["addresses"] = [f"10.1.1.{index}"]
+            if stopped and index in stopped:
+                sample["stopped"] = stopped[index]
             self.sender.send((self.start + tick) * 1000, node.credential, sample)
             self.sent.setdefault(self.start + tick, []).append(node)
 
@@ -250,6 +253,114 @@ class SeveralModels(HistoryCase):
         self.assertEqual(len({tuple(row["stroke"]) for row in view["rows"]}), 3)
         past = self.select(5)
         self.assertEqual([row["speed"] for row in past["rows"]], ["42 tokens/s", "20 tokens/s", "—"])
+
+    def test_a_stop_on_one_spark_rescales_the_chart_until_an_earlier_selection(self) -> None:
+        def neighbor(tick: int) -> list[dict]:
+            return [served("sglang", 8000, live(10 * tick))]
+
+        def check_live(view: dict) -> None:
+            self.assertEqual((len(view["rows"]), view["lines"]), (1, 1))
+            self.assertEqual(view["rows"][0]["name"], "Acorn-sglang")
+            self.assertEqual(view["rows"][0]["speed"], "10 tokens/s")
+            self.assertEqual(view["figures"], {"tokens_per_second": "10 tokens/s", "running": "2 requests",
+                                               "waiting": "3 requests"})
+            self.assertEqual(view["note"], "1 of 1 service included.")
+            peak = self.browser.script("return document.querySelector('#monitor .scale').firstElementChild.textContent")
+            self.assertEqual(peak, "10")
+            self.assertFalse(self.browser.visible("Spark 1 · Gap"))
+            self.assertFalse(self.browser.visible("Spark 1 · No service readings"))
+
+        for tick in (1, 2):
+            self.send(tick, [served("vllm", 8000, live(200 * tick))], neighbor(tick))
+        self.send(3, [{**served("vllm", 8000), "available": False, "missing_seconds": 60}], neighbor(3))
+        warning = self.show(3)
+        self.assertIn("The service is not answering", warning["rows"][0]["note"])
+        self.assertIn("Partial totals", warning["note"])
+        self.send(4, [], neighbor(4), stopped={1: ["127.0.0.1:8000"]})
+        check_live(self.show(4, visit=False))
+        self.send(5, [], neighbor(5))
+        self.send(6, None, neighbor(6))
+        check_live(self.show(6))
+        self.send(16, None, neighbor(16))
+        self.send(17, None, neighbor(17))
+        check_live(self.show(17))
+        self.assertTrue(self.browser.visible("Offline"))
+        past = self.select(2)
+        self.assertEqual([row["speed"] for row in past["rows"]], ["200 tokens/s", "10 tokens/s"])
+        self.assertEqual((past["lines"], past["figures"]["tokens_per_second"]), (2, "210 tokens/s"))
+        self.assertTrue(past["rows"][0]["path"])
+        self.assertEqual(self.select(6)["lines"], 1)
+        self.select(2)
+        self.browser.click("#back-live")
+        check_live(models(self.browser))
+
+    def test_a_return_rejoins_only_the_same_model_after_a_stop(self) -> None:
+        stop = {1: ["127.0.0.1:8000"]}
+        for tick in (1, 2):
+            self.send(tick, [served("vllm", 8000, live(200 * tick))])
+        self.send(3, [], stopped=stop)
+        for tick in (4, 5):
+            self.send(tick, [served("vllm", 8000, live(20 * tick), generation="second")])
+        again = self.show(5)
+        self.assertEqual(again["lines"], 1)
+        self.assertEqual((again["rows"][0]["speed"], breaks(again["rows"][0]["path"])), ("20 tokens/s", 1))
+        self.assertEqual(self.select(3)["rows"], [])
+        self.assertEqual(self.select(None)["lines"], 1)
+        self.send(6, [], stopped=stop)
+        for tick in (7, 8):
+            self.send(tick, [{**served("vllm", 8000, live(8 * tick), generation="third"), "names": ["Birch"]}])
+        for view in (self.show(8, visit=False), self.show(8)):
+            self.assertEqual((len(view["rows"]), view["lines"]), (1, 1))
+            row, = view["rows"]
+            self.assertEqual((row["name"], row["speed"], breaks(row["path"])), ("Birch", "8 tokens/s", 0))
+        self.assertEqual(self.select(6)["lines"], 0)
+        previous, = self.select(5)["rows"]
+        self.assertEqual((previous["name"], previous["speed"]), ("Acorn-vllm", "20 tokens/s"))
+        self.assertEqual(self.select(None)["lines"], 1)
+
+    def test_a_returning_engine_loses_its_startup_warning_when_the_model_appears(self) -> None:
+        self.send(1, [served("tensorfold", 9003, live(10))])
+        self.send(2, [], stopped={1: ["127.0.0.1:9003"]})
+        pending = {"endpoint": "127.0.0.1:9003", "generation": "starting", "names": [],
+                   "engines": [], "available": False, "missing_seconds": 1}
+        self.send(3, [pending])
+        self.assertEqual(self.show(3)["lines"], 1)
+        for tick in (4, 5):
+            self.send(tick, [{**served("tensorfold", 9003, live(8 * tick), generation="ready"), "names": ["Hazel"]}])
+        for view in (self.show(5, visit=False), self.show(5)):
+            self.assertEqual([row["name"] for row in view["rows"]], ["Hazel"])
+            self.assertEqual(view["lines"], 1)
+        self.assertEqual(self.select(3)["rows"][0]["name"], "Model name unavailable")
+        self.assertEqual(self.select(None)["lines"], 1)
+
+    def test_latest_stop_hides_only_its_endpoint_while_history_loads(self) -> None:
+        for tick in (1, 2):
+            self.send(tick, [served("vllm", 8000, live(200 * tick)), served("sglang", 8100, live(10 * tick))])
+        self.send(3, [served("sglang", 8100, live(30))], stopped={1: ["127.0.0.1:8000"]})
+        script = self.browser.command("/goog/cdp/execute", {
+            "cmd": "Page.addScriptToEvaluateOnNewDocument",
+            "params": {"source": """
+                const request = window.fetch
+                window.fetch = async (...args) => {
+                    const response = await request(...args)
+                    if (!String(args[0]).startsWith("/api/v1/snapshot")) return response
+                    const page = await response.json()
+                    for (const agent of page.agents) agent.points = agent.points.filter(point => point.slot < page.now)
+                    return Response.json({...page, more: true})
+                }
+            """},
+        })
+        self.addCleanup(self.browser.command, "/goog/cdp/execute", {
+            "cmd": "Page.removeScriptToEvaluateOnNewDocument", "params": script})
+        self.browser.visit()
+        loaded = {slot: nodes for slot, nodes in self.sent.items() if slot < self.start + 3}
+        wait_until(lambda: reports_ready(self.browser, self.start + 3, loaded), "Waiting for the first history page")
+        self.assertFalse(reports_ready(self.browser, self.start + 3, self.sent))
+        view = models(self.browser)
+        row, = view["rows"]
+        self.assertEqual((row["name"], row["speed"], view["lines"]), ("Acorn-sglang", "10 tokens/s", 1))
+        self.assertEqual(self.select(2)["lines"], 2)
+        self.assertEqual(self.select(None)["lines"], 1)
 
     def test_thirty_services_stay_readable_and_a_row_emphasises_its_line(self) -> None:
         counts = (8, 8, 8, 6)

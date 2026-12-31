@@ -1,5 +1,6 @@
 import unittest
 
+from agents import report
 from history import HistoryCase
 from hub import native_arch, wait_until
 from performance import engine_cards, served
@@ -126,6 +127,44 @@ class UnifiedNumbers(HistoryCase):
         empty = self.send(5, served("sglang", 30000))
         self.assertTrue(empty["totals"]["partial"])
         self.assertIsNone(empty["totals"]["tokens_per_second"])
+
+    def test_last_stop_clears_cards_and_keeps_earlier_readings(self) -> None:
+        for tick in (1, 2):
+            self.send(tick, served("vllm", 8000, live(42 * tick)))
+        self.browser.visit()
+        self.assertIn("42 tokens/s", self.cards(2)["totals"])
+        self.send(3)
+        self.cards(3)
+        self.assertTrue(self.browser.visible("No service readings"))
+        stopped = {**report(self.generation, 4), "stopped": [VLLM]}
+        self.sender.send(self.start + 3000, self.agent, stopped)
+        self.assertEqual(self.cards(4), {"services": {}, "totals": ""})
+        self.assertFalse(self.browser.visible("Model performance"))
+        self.assertTrue(self.browser.visible("No model is running"))
+
+        def check_stopped() -> None:
+            self.assertEqual(engine_cards(self.browser), {"services": {}, "totals": ""})
+            self.assertFalse(self.browser.visible("Model performance"))
+            self.assertFalse(self.browser.visible(VLLM))
+
+        for path in ("/", f"/sparks/{self.agent.id}"):
+            self.browser.visit(path)
+            self.cards(4)
+            check_stopped()
+            self.assertTrue(self.browser.script("return window.cendele.history.select(arguments[0])",
+                                                self.start // 1000 + 1))
+            earlier = engine_cards(self.browser)
+            self.assertEqual(earlier["services"][VLLM]["engines"]["0"]["rate"], "42 tokens/s")
+            self.assertEqual(earlier["totals"], "")
+            if path != "/":
+                self.assertTrue(self.browser.visible("Acorn-vllm"))
+                self.assertEqual(self.browser.script("return document.querySelector('[data-discovery] li strong').innerText"),
+                                 "Acorn-vllm")
+            self.browser.click("#back-live")
+            check_stopped()
+        self.viewer.snapshot(self.start + 15000)
+        self.cards(16)
+        check_stopped()
 
     def test_resets_and_withheld_counts_leave_a_gap_and_recover(self) -> None:
         accumulated = [100, 118, None, 160, 175, 3, 9]

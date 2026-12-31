@@ -490,16 +490,21 @@ void connect_address(const struct in6_addr *listening, char *out) {
     else inet_ntop(AF_INET6, listening, out, INET6_ADDRSTRLEN);
 }
 
-size_t settle_candidates(struct candidate *candidates, const bool *port_given, size_t count) {
+size_t settle_candidates(struct candidate *candidates, const bool *port_given, size_t count, bool *ambiguous) {
+    *ambiguous = false;
     uint64_t dropped = 0;
     size_t kept = 0;
     for (size_t i = 0; i < count; ++i) {
+        bool overridden = false, conflict = false, duplicate = false;
         for (size_t j = 0; j < count; ++j) {
             const struct candidate *a = &candidates[i], *b = &candidates[j];
             if (i == j || a->port != b->port || strcmp(a->ip, b->ip)) continue;
-            bool same = !strcmp(a->kind, b->kind);
-            if (port_given[i] == port_given[j] ? !same || j < i : port_given[j]) dropped |= 1ULL << i;
+            if (port_given[i] != port_given[j]) overridden = port_given[j];
+            else if (strcmp(a->kind, b->kind)) conflict = true;
+            else if (j < i) duplicate = true;
         }
+        if (conflict && !overridden) *ambiguous = true;
+        if (overridden || conflict || duplicate) dropped |= 1ULL << i;
     }
     for (size_t i = 0; i < count; ++i) {
         if (!(dropped & 1ULL << i)) candidates[kept++] = candidates[i];
