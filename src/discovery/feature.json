@@ -19,6 +19,7 @@
             "local.blood",
             "inventory.blood",
             "metrics.blood",
+            "engines.blood",
             "native/discovery.c",
             "native/discovery.h",
             "native/listeners.c",
