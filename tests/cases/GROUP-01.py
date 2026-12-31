@@ -1,5 +1,4 @@
 import json
-import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -255,7 +254,7 @@ class Membership(HistoryCase):
                 pending = pool.submit(
                     self.admin.request, path, {"csrf": csrf, "revision": proposal["revision"]}
                 )
-                time.sleep(0.3)
+                lock.wait_for_contention()
                 self.assertFalse(pending.done())
                 lock.release()
                 reply = pending.result().expect(200)

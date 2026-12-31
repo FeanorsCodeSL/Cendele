@@ -104,12 +104,7 @@ class HubTrust(unittest.TestCase):
             with hold_database_lock(hub, "EXCLUSIVE") as lock:
                 renew_cid = docker("run", "-d", *hub.common, hub.image, "hub", "renew")
                 try:
-                    wait_until(
-                        lambda: docker("inspect", "-f", "{{.State.Status}}", renew_cid) == "running",
-                        "Waiting for hub renew to start",
-                    )
-                    time.sleep(0.3)
-                    self.assertEqual(docker("inspect", "-f", "{{.State.Status}}", renew_cid), "running")
+                    lock.wait_for_contention()
                     lock.release()
                     wait_until(
                         lambda: docker("inspect", "-f", "{{.State.Status}}", renew_cid) == "exited",
@@ -121,8 +116,10 @@ class HubTrust(unittest.TestCase):
             wait_until(lambda: hub.leaf_digest() != before, "Serving the renewed certificate")
             with ThreadPoolExecutor(max_workers=2) as pool:
                 with hold_database_lock(hub, "EXCLUSIVE") as lock:
+                    with self.assertRaises(TimeoutError):
+                        lock.wait_for_contention(timeout=0)
                     pending_read = pool.submit(signed_in.request, "/api/v1/snapshot")
-                    time.sleep(0.3)
+                    lock.wait_for_contention()
                     self.assertFalse(pending_read.done())
                     lock.release()
                     pending_read.result().expect(200)
@@ -132,7 +129,7 @@ class HubTrust(unittest.TestCase):
                     pending_login = pool.submit(
                         visitor.request, "/login", {"csrf": csrf, "password": hub.password}
                     )
-                    time.sleep(0.3)
+                    lock.wait_for_contention()
                     self.assertFalse(pending_login.done())
                     lock.release()
                     pending_login.result().expect(303, "/")
@@ -147,12 +144,7 @@ class HubTrust(unittest.TestCase):
                 cid = docker("run", "-d", *hub.common, "-p", "127.0.0.1::8443", hub.image, "hub", "serve")
                 hub.server = cid
                 hub.network = cid
-                wait_until(
-                    lambda: docker("inspect", "-f", "{{.State.Status}}", cid) == "running",
-                    "Waiting for hub serve startup container",
-                )
-                time.sleep(0.3)
-                self.assertEqual(docker("inspect", "-f", "{{.State.Status}}", cid), "running")
+                lock.wait_for_contention()
                 lock.release()
                 hub.wait_ready()
             Client(hub).sign_in()
@@ -189,7 +181,7 @@ class HubTrust(unittest.TestCase):
                     with hold_database_lock(hub, "EXCLUSIVE") as lock:
                         stop_traffic.set()
                         pending = pool.submit(signed_in.request, "/api/v1/snapshot")
-                        time.sleep(0.3)
+                        lock.wait_for_contention()
                         self.assertFalse(pending.done())
                         lock.release()
                         pending.result().expect(200)

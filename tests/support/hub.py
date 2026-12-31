@@ -153,6 +153,14 @@ class DatabaseLock:
         self._out = out
         self._released = False
 
+    def wait_for_contention(self, timeout: float = 10) -> None:
+        try:
+            line = self._out.get(timeout=timeout)
+        except queue.Empty as exc:
+            raise TimeoutError("The Hub did not enter the SQLite busy handler") from exc
+        if line != "waiting":
+            raise RuntimeError(f"Unexpected SQLite waiter output: {line!r}")
+
     def release(self) -> None:
         if self._released:
             return
@@ -166,6 +174,8 @@ class DatabaseLock:
                 pass
         try:
             line = self._out.get(timeout=15)
+            if line == "waiting":
+                line = self._out.get(timeout=15)
         except queue.Empty as exc:
             raise TimeoutError("Timed out waiting for SQLite lock release") from exc
         if line != "released":
@@ -173,28 +183,53 @@ class DatabaseLock:
 
 
 @contextmanager
-def hold_database_lock(hub: Hub, mode: str) -> Iterator[DatabaseLock]:
+def hold_database_lock(hub: Hub, mode: str, *, minimum_wait: float = 0) -> Iterator[DatabaseLock]:
     from chromium import IMAGE
 
     if mode not in ("IMMEDIATE", "EXCLUSIVE"):
         raise ValueError(f"Unsupported SQLite lock mode: {mode}")
     name = f"cendele-lock-{secrets.token_hex(6)}"
-    script = (
-        "import sqlite3, sys; "
-        "conn = sqlite3.connect('/data/hub.db', isolation_level=None); "
-        f"conn.execute('BEGIN {mode}'); "
-        "print('locked', flush=True); "
-        "sys.stdin.readline(); "
-        "conn.execute('ROLLBACK'); "
-        "conn.close(); "
-        "print('released', flush=True)"
-    )
+    script = """
+import select
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+conn = sqlite3.connect('/data/hub.db', isolation_level=None)
+marker = Path('/data/hub.db.waiting')
+tick = Path('/data/hub.db.tick')
+marker.touch(exist_ok=False)
+try:
+    if sys.argv[3] == 'synchronize':
+        tick.touch(exist_ok=False)
+        deadline = time.monotonic() + 5
+        while tick.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError('Hub did not pause scheduled maintenance')
+            time.sleep(0.01)
+    conn.execute('BEGIN ' + sys.argv[1])
+    print('locked', flush=True)
+    while marker.exists():
+        if select.select([sys.stdin], [], [], 0.005)[0]:
+            break
+    else:
+        print('waiting', flush=True)
+        time.sleep(float(sys.argv[2]))
+    sys.stdin.readline()
+finally:
+    conn.close()
+    marker.unlink(missing_ok=True)
+    tick.unlink(missing_ok=True)
+print('released', flush=True)
+"""
     with subprocess.Popen(
         [
             "docker", "run", "--rm", "-i", "--name", name, "--network", "none",
             "-v", f"{hub.volume}:/data",
             "--user", hub.shell("id -u"),
-            "--entrypoint", "python3", IMAGE, "-u", "-c", script,
+            "--entrypoint", "python3", IMAGE, "-u", "-c", script, mode, str(minimum_wait),
+            "synchronize" if mode == "EXCLUSIVE" and hub.server else "direct",
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
