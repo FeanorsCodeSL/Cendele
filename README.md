@@ -100,7 +100,7 @@ Choose **one** action. Use the verified installer for your platform.
 
 ## Open the dashboard
 
-![Cluster overview showing three DGX Sparks and a selected slowdown on the 15-minute timeline](docs/images/overview.png)
+![Cluster overview showing three models on three DGX Sparks and a selected slowdown on the 15-minute timeline](docs/images/overview.png)
 
 1. Transfer only the public file `cendele.crt` to each viewing device. Compare its SHA-256 fingerprint with the one printed during setup. Ignore letter case and separators.
 2. Install the matching certificate as a trusted website issuer in the browser or device trust settings. On a shared computer, prefer a dedicated browser profile with its own certificate store. A trusted issuer can authenticate websites, so keep its private key on the Hub and protect the Docker volume.
@@ -171,7 +171,7 @@ The top of the overview adds up live speed, requests in progress and queue acros
 
 Start with the model’s speed and request queue. If tokens slow down as the queue grows, tap that moment on the 15-minute chart or focus the chart and use the arrow keys to move one second at a time. Open a Spark by name to compare its GPU activity, available memory, memory stalls, power, temperatures and network traffic. The overview keeps your place when you return. Choose **Back to live** to see the newest readings.
 
-![Spark detail view showing GPU activity, memory stalls, unified memory history, and Ethernet versus RDMA traffic at the selected second](docs/images/spark-detail.png)
+![Spark detail view showing GPU activity, memory stalls, unified memory history, the driver, Ethernet versus RDMA traffic and the served model at the selected second](docs/images/spark-detail.png)
 
 - **First token** estimates how long 95% of requests waited for the first output token. It needs a full minute of uninterrupted readings with at least 20 first tokens. A slow start can happen even when generation speed looks normal.
 - **KV cache** shows how full an inference engine’s cache is. Read it alongside available memory. The CPU and GPU share one memory pool on each Spark.
