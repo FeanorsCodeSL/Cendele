@@ -15,4 +15,4 @@ The product contracts of Cendelë, one per feature. Each contract says what a pe
 | [Overview](overview/stories/timeline.md) | VIEW-01 |
 | [Overview](overview/stories/models.md) | VIEW-02 · See every model at once |
 | [Measurement](measurement/stories/comparison.md) | COST-01 |
-| [Engineering](engineering/stories/install.md) | INST-01 · Install, upgrade, remove or retry a purge |
+| [Engineering](engineering/stories/install.md) | INST-01 · Install, upgrade, remove, retry a purge and verify release checks |
