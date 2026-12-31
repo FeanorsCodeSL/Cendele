@@ -7,7 +7,6 @@
             "panel.blood"
         ],
         "hooks": {
-            "overview_panels": "panels.push(discovery_panel(\"\"))",
             "detail_panels": "panels.push(discovery_panel(id))"
         }
     },
@@ -20,6 +19,7 @@
             "inventory.blood",
             "metrics.blood",
             "engines.blood",
+            "requests.blood",
             "native/discovery.c",
             "native/discovery.h",
             "native/listeners.c",

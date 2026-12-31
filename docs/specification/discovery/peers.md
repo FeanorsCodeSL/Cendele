@@ -1,26 +1,27 @@
 # Coordination peer and worker checks
 [Discovery](README.md) · [System specification](../README.md)
 
-Read this for how the Spark agent enumerates active local interface addresses, inspects Linux netlink TCP sockets for coordination peers and shared wildcard listeners, finds inference engine processes and their addresses through `/proc`, and labels coordination peers with the engine of the local worker. Local binding configuration and HTTP scraping live in [Local models and metrics](models.md); wire structs (`PeerEvidence`, `Observation.addresses`) are owned by [Shared wire, hook, and browser contracts](../registration/contracts.md).
+Read this for how the Spark agent enumerates active local interface addresses, inspects Linux netlink TCP sockets for coordination peers, listener identity and shared wildcard listeners, finds inference engine processes and their addresses through `/proc`, and labels coordination peers with the engine of the local worker. Allowed addresses, identity and HTTP requests live in [Local models and metrics](models.md); wire structs (`PeerEvidence`, `Observation.addresses`) are owned by [Shared wire, hook, and browser contracts](../registration/contracts.md).
 
 ## Inspection flow
 
-Socket and process diagnostics run inside `inspect_links(bindings, count, deadline, tick)` (`src/discovery/native/peers.c`, declared in `src/discovery/native/discovery.h`), called at the start of the background `read_metrics` thread (`src/discovery/native/discovery.c`) before `/metrics` scraping.
+Socket and process diagnostics run inside `inspect_links(bindings, count, deadline, tick)` (`src/discovery/native/peers.c`, declared in `src/discovery/native/discovery.h`), called on every tick by the collector thread (`src/discovery/native/discovery.c`). Both netlink sockets stay open between ticks; a failed exchange reopens the diagnostics socket.
 
-1. `inspect_links()` sets its deadline to `until = min(discovery_now() + 40 ms, deadline)`, where `deadline` is capped at `240 ms` by `agent_discover()` ([Local models and metrics](models.md)).
-2. `interface_addresses(bindings, count, scan.evidence.local)` resets `address_count = 0` and starts with an empty `listener_evidence.local` array, then walks `getifaddrs()` over interfaces with `IFF_UP` and `AF_INET` or `AF_INET6` addresses. For each canonical IP address, it marks `local[i] = true` whenever `bindings[i].port` is not one of the [coordination ports](#coordination-ports-and-worker-kinds) and `bindings[i].ip` matches; loopback addresses can satisfy `local` for HTTP bindings. Unique non-loopback (`!(ifa_flags & IFF_LOOPBACK)`) addresses are appended to `addresses[]` up to `32` entries.
-3. `inspect_sockets()` computes `refresh = tick >= next_inventory` (`next_inventory` starts at `0`, so the first tick performs a full dump). When `!refresh && peer_count == 0 && count <= 1`, `inspect_sockets()` returns without opening a netlink socket.
-4. Otherwise `inspect_sockets()` records `previous = peer_count`, resets `peer_count = 0`, opens a `NETLINK_SOCK_DIAG` raw socket (`SOCK_CLOEXEC`), and invokes `check_links()`:
-   - When `count > 1`, requests separate `AF_INET` and `AF_INET6` dumps for `1U << TCP_LISTEN`. `INET_DIAG_REQ_BYTECODE` filters to the configured ports before the row limit applies. A failed dump reopens the netlink socket. The scan records completion separately for each family and returns both results for [listener selection](#listener-selection).
-   - When `refresh` is true, sends separate `AF_INET` and `AF_INET6` `SOCK_DIAG_BY_FAMILY` dumps for `1U << TCP_ESTABLISHED` filtered via `INET_DIAG_REQ_BYTECODE` (`INET_DIAG_BC_S_EQ` or `INET_DIAG_BC_D_EQ`) to the coordination ports, reopening the socket if `AF_INET` fails.
-   - When `!refresh`, sends one targeted `SOCK_DIAG_BY_FAMILY` lookup (`NLM_F_REQUEST`, `1U << TCP_ESTABLISHED`) for each prior `links[i]` entry using its cached `family` and exact `struct inet_diag_sockid` (socket tuple, `idiag_if`, and 64-bit `idiag_cookie`).
-5. `sockets()` polls and reads non-blocking `recv(..., MSG_TRUNC)` replies into a `32,768`-byte buffer until `until`. Any timeout, poll/receive error, truncated frame (`bytes > 32768`), mismatched `nlmsg_seq`, `NLM_F_DUMP_INTR`, non-zero `NLMSG_DONE` status, malformed or trailing bytes, row count exceeding `8,192`, or targeted lookup mismatch returns `false`.
-6. For each `struct inet_diag_msg` row, `observe_socket()` inspects `AF_INET` and `AF_INET6` entries:
-   - `TCP_LISTEN` records wildcard flags and address-specific bindings for [listener selection](#listener-selection).
-   - `TCP_ESTABLISHED`: accepts sockets whose local or remote port is a coordination port (up to `32` entries), unwraps IPv4-mapped IPv6 addresses to IPv4 via `ip_address()`, and requires `local` IP to match `addresses[]`, `remote` IP not to match `addresses[]`, and `remote` IP not to be loopback (`127.*` or `::1`). Accepted sockets store `{family, row->id}` in `links[]` and `"<local_ip> <local_port> <remote_ip> <remote_port>"` in `peers[]`, and the matched coordination port in `peer_ports[]`, preferring the local port.
-7. After closing the netlink socket, if `check_links()` returned `false`, `inspect_sockets()` clears `peer_count = 0` immediately and sets `next_inventory = tick + 1` to schedule a full dump on the next tick. On a complete `refresh`, it sets `next_inventory = tick + 15` when `peer_count > 0` or `next_inventory = tick + 4` when `peer_count == 0`.
-8. `inspect_workers()` runs last, with the time left before `until`. When `tick >= next_scan` it calls [`scan_processes()`](#process-scan), sets `next_scan = tick + 4`, and rebuilds the coordination ports; a changed set schedules a full netlink dump on the next tick. When `peer_count > 0` it calls `present_workers()`, which re-reads `/proc/<pid>/comm` of known workers only, one live process per engine kind, and stores the result of `port_workers()` for each peer.
-9. `agent_peer_data()` writes one line per address and one line per peer into an `8,192`-byte buffer read by `collect_peers()` (`src/discovery/local.blood`) into `Observation.addresses` and `Observation.peers`. A peer line is `"<local_ip> <local_port> <remote_ip> <remote_port> <0|1>"`, followed by the engine kind when exactly one kind fits. `collect_peers()` accepts five or six fields and sets `PeerEvidence.kind` from the sixth.
+1. The deadline is `until = min(discovery_now() + 40 ms, deadline)`, where `agent_discover()` caps `deadline` at `240 ms` ([Local models and metrics](models.md#collection-flow-backoff-and-payload-cap)).
+2. `refresh_addresses()` walks `getifaddrs()` on the first tick, when a `NETLINK_ROUTE` socket subscribed to link, IPv4 and IPv6 address changes has a message, every `60` ticks otherwise, and on every tick when that socket cannot be opened. It keeps up to `128` addresses of interfaces with `IFF_UP`, without IPv6 link-local ones, to decide which services are local, and up to `32` unique non-loopback addresses in `addresses[]` for the report.
+3. `match_addresses()` sets `listener_evidence.local[i]` when the address of a service is an interface address, or a container address on a local bridge (`on_link`), and its port is not one of the [coordination ports](#coordination-ports-and-worker-kinds).
+4. `identify_listeners()` asks the kernel which socket answers at each local service address, one exact lookup per service, and stores a value derived from its cookie in `listener_evidence.sockets[i]`. It is `0` when nothing listens. [Identity](models.md#identity) depends on it. A container address has none.
+5. `check_listeners()` dumps `TCP_LISTEN` for `AF_INET` and `AF_INET6` separately. `INET_DIAG_REQ_BYTECODE` filters to the ports in question before the row limit applies. It runs on every tick when two services share a port, because only then can they share a listener, and includes the ports of the services. Otherwise it runs every `4` ticks without peers and looks for a listener on a coordination port.
+6. `check_peers()` looks for coordination connections:
+   - Known ones on every tick, with one exact `SOCK_DIAG_BY_FAMILY` lookup per entry of `links[]`, using its cached family and `struct inet_diag_sockid` (tuple, interface and 64-bit cookie).
+   - New ones with a `TCP_ESTABLISHED` dump of both families, filtered to the coordination ports on either end. The kernel walks its whole connection table for it, so the [cadence](#limits) depends on how likely a group is.
+7. `sockets()` reads replies into a `32,768`-byte buffer until `until`. A timeout, receive error, truncated frame, mismatched `nlmsg_seq`, `NLM_F_DUMP_INTR`, non-zero `NLMSG_DONE` status, trailing bytes, more than `8,192` rows or a lookup that returns another socket makes the result incomplete.
+8. `observe_socket()` handles each row:
+   - `TCP_LISTEN` records a listener on a coordination port, wildcard flags and address-specific bindings for [listener selection](#listener-selection).
+   - `TCP_ESTABLISHED` requires a coordination port on either end, a local address in `addresses[]`, and a remote address that is neither in `addresses[]` nor loopback. IPv4-mapped addresses become IPv4. Accepted rows fill `links[]`, `peers[]` and `peer_ports[]`, preferring the local port.
+9. An incomplete result withdraws every peer at once and schedules a search on the next tick.
+10. `inspect_workers()` runs last, with the time left before `until`. When a scan is due it calls [`scan_processes()`](#process-scan) and rebuilds the coordination ports. A changed set of ports, or a process that makes a group more likely than before, schedules a search for peers on the next tick. With peers present, `present_workers()` re-reads `/proc/<pid>/comm` of known workers only, one live process per engine kind, and `port_workers()` labels each peer.
+11. `agent_peer_data()` writes one line per address and one line per peer into an `8,192`-byte buffer read by `collect_peers()` (`src/discovery/local.blood`) into `Observation.addresses` and `Observation.peers`. A peer line is `"<local_ip> <local_port> <remote_ip> <remote_port> <0|1>"`, followed by the engine kind when exactly one kind fits. `collect_peers()` accepts five or six fields and sets `PeerEvidence.kind` from the sixth.
 
 ## Process scan
 
@@ -29,7 +30,8 @@ Socket and process diagnostics run inside `inspect_links(bindings, count, deadli
 1. The walk visits numeric `/proc` entries in PID order. A process is identified by its PID and the inode number of its `/proc/<pid>` directory, so a reused PID counts as a new process. All reads of one process go through one `O_PATH` directory handle.
 2. `comm` is read during the first four scans that see a process. After that it is read only when the last name was an engine, a worker, `docker-proxy`, an interpreter (`python*`, `pt_main_thread`) or a shell, because such a process can still become an engine through `exec` or a new title.
 3. `cmdline` is read on every scan for engine names and `docker-proxy`, and for an interpreter during its first four scans, after its name changes, or while its command names an engine. The buffer is cleared after parsing. A command above 16 KiB is ignored, because an option that forbids a request could lie beyond the limit.
-4. A deadline that ends the walk keeps the entries of the processes not visited. A deadline that ends address selection keeps the last candidate of each engine still present.
+4. The address of an engine is worked out when it first appears and then kept for up to `15` scans while the process lives and its command keeps the same engine, options and coordination port. `locate_again()` ends that early when the listening socket at the address changes. An engine without a usable listener is tried on each of its first `75` scans and then on every fourth.
+5. A deadline that ends the walk keeps the entries of the processes not visited. A deadline that ends address selection keeps the last candidate of each engine still present.
 
 ### Start commands
 
@@ -70,7 +72,7 @@ A container listener on loopback is unreachable and is not offered. The metrics 
 
 `settle_candidates()` keeps one engine per address: a port given in a command wins over a default port, repeated processes of one engine count once, and two different kinds with equal claims are both dropped.
 
-`engine_candidates(out, capacity)` copies the result of the last scan. Call it on the thread that runs `inspect_links()`, or after that thread has finished. `parent` is the PID of the `ollama` process that started a `llama-server`, and `0` otherwise. PIDs stay inside the agent.
+`engine_candidates(out, capacity)` copies the result of the last scan. Call it on the thread that runs `inspect_links()`, or after that thread has finished. `parent` is the PID of the `ollama` or `llama-server` process that started a `llama-server`, and `0` otherwise. `inode` and `started` tell a process from a later one with the same PID. PIDs stay inside the agent.
 
 ## Coordination ports and worker kinds
 
@@ -86,11 +88,11 @@ The agent watches up to four ports: the configured one (default `29501`, set thr
 
 ## Listener selection
 
-`inspect_links()` returns `struct listener_evidence` for the configured bindings in registration order. Each `local[i]` records an active interface address on a port other than the coordination ports. For each binding on a matching port, `observe_socket()` records wildcard flags from the listener dump. IPv4 `0.0.0.0` sets `WILDCARD_IPV4`. IPv6 `[::]` sets `WILDCARD_DUAL` when `INET_DIAG_SKV6ONLY` is present and zero, or `WILDCARD_IPV6` otherwise. IPv4-mapped specific addresses in the IPv6 dump match IPv4 bindings.
+`inspect_links()` returns `struct listener_evidence` for the services in registration order. Each `local[i]` records an active interface address on a port other than the coordination ports. For each binding on a matching port, `observe_socket()` records wildcard flags from the listener dump. IPv4 `0.0.0.0` sets `WILDCARD_IPV4`. IPv6 `[::]` sets `WILDCARD_DUAL` when `INET_DIAG_SKV6ONLY` is present and zero, or `WILDCARD_IPV6` otherwise. IPv4-mapped specific addresses in the IPv6 dump match IPv4 bindings.
 
 `select_listeners()` in `src/discovery/native/listeners.c` consumes this evidence, the immutable bindings, the tick and the prior `listener_state`. It updates the bounded state in place and returns a `listener_plan` before any HTTP request.
 
-- When no listener dump starts (one binding or the initial netlink socket fails to open), each local binding is eligible with unknown listener kind. The cache stays intact.
+- When no listener dump starts (every service has a port of its own, or the diagnostics socket cannot be opened), each local binding is eligible with unknown listener kind. The cache stays intact.
 - When a dump starts, only complete per-family results update the cache. An incomplete family contributes its last complete result if one exists. Partial rows are discarded. Any failed inspection still withdraws coordination peers and schedules a full retry on the next tick.
 - A specific listener stays independent. For each wildcard scope on a port, the first local binding without a specific listener represents that scope. Unknown bindings remain independent.
 
@@ -109,14 +111,14 @@ The order of cache changes matters when a specific listener moves between two bi
 
 ## Limits
 
-- Execution deadline: `40 ms` (`40,000,000` ns) shared across netlink and `/proc` checks, capped by the `240 ms` background discovery thread deadline.
+- Execution deadline: `40 ms` (`40,000,000` ns) shared across netlink and `/proc` checks, capped by the `240 ms` deadline of the collector thread.
 - Coordination ports: `4`, the configured one (`/etc/cendele/agent.json`, `1..=65535`, default `29501`) and those of start commands.
-- Netlink refresh cadence: startup (`tick 1`), every `4` ticks with `peer_count == 0`, every `15` ticks with `peer_count > 0`, and `tick + 1` after any incomplete dump or failed targeted socket check.
-- Wildcard `TCP_LISTEN` check: runs on every tick whenever `count > 1`.
-- Socket and address caps: `32` unique non-loopback interface addresses (`addresses[32]`), `32` established coordination peers (`peers[32]`, `links[32]`), `8,192` netlink rows per `sockets()` call, `32,768`-byte netlink receive buffer, `8,192`-byte `agent_peer_data()` output buffer.
+- Search for new coordination peers: on the first tick, on the tick after an incomplete result, and when a listener on a coordination port appears. Then every `15` ticks with peers. Without peers, every `4` ticks when a coordination port has a listener, a start command names one or a vLLM worker runs; every `15` ticks when only processes that might be workers run; every `60` ticks otherwise.
+- Listener dump: every tick when two services share a port, otherwise every `4` ticks without peers.
+- Socket and address caps: `128` local addresses, `32` unique non-loopback addresses in a report (`addresses[32]`), `32` established coordination peers (`peers[32]`, `links[32]`), `8,192` netlink rows per `sockets()` call, `32,768`-byte netlink receive buffer, `8,192`-byte `agent_peer_data()` output buffer.
 - Process scan bounds: one scan every `4` ticks, `4,096` processes, `16 KiB` per command line, `64` engines, `64` published ports, `32` workers, `64` listeners per engine, all within `until`.
 - Privacy boundary: command lines, process names, process IDs, interface indices and kernel socket cookies are never logged or sent to the Hub. Of a command only the fields of `struct start_command` survive parsing.
 
 ## Decision
 
-[Discover serving endpoints from bounded local evidence](../../adr/0005-bounded-local-discovery.md)
+[Find engines from their processes and identify them before reading](../../adr/0013-engine-discovery.md)

@@ -188,6 +188,129 @@ static void lost_specific_address_retains_its_independent_outage(void) {
     puts(__func__);
 }
 
+static struct candidate engine(const char *kind, const char *ip, uint16_t port, uint32_t pid) {
+    struct candidate found = {.port = port, .pid = pid, .started = pid};
+    snprintf(found.kind, sizeof found.kind, "%s", kind);
+    snprintf(found.ip, sizeof found.ip, "%s", ip);
+    return found;
+}
+
+static size_t slot(const struct service_registry *registry, const char *endpoint) {
+    for (size_t i = 0; i < registry->count; ++i) {
+        if (!strcmp(registry->bindings[i].endpoint, endpoint)) return i;
+    }
+    return MAX_SERVICES;
+}
+
+static struct service_registry configured(size_t count) {
+    static struct service_registry registry;
+    memset(&registry, 0, sizeof registry);
+    for (size_t i = 0; i < count; ++i) {
+        registry.origins[register_binding(&registry, "127.0.0.1", AF_INET, (uint16_t)(8000 + i))].configured = true;
+    }
+    return registry;
+}
+
+static void engines_come_and_go_without_moving_another_history(void) {
+    static struct service_registry registry;
+    registry = configured(1);
+    const struct candidate first[] = {engine("vllm", "127.0.0.1", 9001, 1), engine("sglang", "127.0.0.1", 9002, 2)};
+    const struct candidate second[] = {engine("ollama", "127.0.0.1", 9003, 3), engine("sglang", "127.0.0.1", 9002, 2)};
+    attach_engines(&registry, first, 2, 1);
+    for (size_t i = 1; i < 3; ++i) registry.listeners.services[i] = known_service(LISTENER_SPECIFIC, i == 1 ? "first" : "second");
+    attach_engines(&registry, second, 2, 5);
+    assert(registry.count == 4);
+    assert(!registry.origins[slot(&registry, "127.0.0.1:9001")].engine.pid);
+    expect_history(&registry.listeners.services[slot(&registry, "127.0.0.1:9001")], "first");
+    expect_history(&registry.listeners.services[slot(&registry, "127.0.0.1:9002")], "second");
+    assert(registry.origins[slot(&registry, "127.0.0.1:9002")].engine.pid == 2);
+    attach_engines(&registry, first, 2, 9);
+    assert(registry.count == 4 && registry.origins[slot(&registry, "127.0.0.1:9001")].engine.pid == 1);
+    expect_history(&registry.listeners.services[slot(&registry, "127.0.0.1:9001")], "first");
+    puts(__func__);
+}
+
+static void a_full_registry_replaces_only_the_engine_missing_longest(void) {
+    static struct service_registry registry;
+    registry = configured(5);
+    struct candidate found[] = {engine("vllm", "127.0.0.1", 9001, 1), engine("vllm", "127.0.0.1", 9002, 2),
+                                engine("vllm", "127.0.0.1", 9003, 3), engine("vllm", "127.0.0.1", 9004, 4)};
+    attach_engines(&registry, found, 3, 1);
+    for (size_t i = 0; i < MAX_SERVICES; ++i) registry.listeners.services[i] = known_service(LISTENER_SPECIFIC, "kept");
+    registry.listeners.v4.wildcard[6] = WILDCARD_IPV4;
+    attach_engines(&registry, found, 4, 5);
+    assert(slot(&registry, "127.0.0.1:9004") == MAX_SERVICES);
+    const struct candidate one[] = {found[0], found[2]};
+    attach_engines(&registry, one, 2, 9);
+    attach_engines(&registry, one, 1, 13);
+    const struct candidate next[] = {found[0], found[3]};
+    attach_engines(&registry, next, 2, 17);
+    assert(slot(&registry, "127.0.0.1:9002") == MAX_SERVICES && slot(&registry, "127.0.0.1:9004") == 6);
+    assert(!registry.listeners.services[6].saved && registry.listeners.services[6].rotated);
+    assert(!registry.listeners.v4.wildcard[6]);
+    for (size_t i = 0; i < MAX_SERVICES; ++i) {
+        if (i != 6) expect_history(&registry.listeners.services[i], "kept");
+    }
+    assert(slot(&registry, "127.0.0.1:9003") == 7);
+    puts(__func__);
+}
+
+static void configured_addresses_always_keep_their_slots(void) {
+    static struct service_registry registry;
+    registry = configured(MAX_SERVICES);
+    const struct candidate found[] = {engine("vllm", "127.0.0.1", 9001, 1), engine("trtllm", "127.0.0.1", 8003, 2)};
+    attach_engines(&registry, found, 2, 1);
+    assert(slot(&registry, "127.0.0.1:9001") == MAX_SERVICES);
+    assert(registry.origins[3].engine.pid == 2 && registry.origins[3].configured);
+    puts(__func__);
+}
+
+static void an_engine_behind_a_shared_listener_joins_its_configured_address(void) {
+    static struct service_registry registry;
+    memset(&registry, 0, sizeof registry);
+    registry.origins[register_binding(&registry, "10.0.0.5", AF_INET, 9000)].configured = true;
+    registry.listeners.v4 = registry.listeners.v6 = (struct listener_scan){.complete = true};
+    registry.listeners.v4.wildcard[0] = WILDCARD_IPV4;
+    struct candidate found = engine("vllm", "127.0.0.1", 9000, 1);
+    attach_engines(&registry, &found, 1, 1);
+    assert(registry.count == 2 && !registry.origins[0].engine.pid);
+    registry.count = 1;
+    found.wildcard = true;
+    attach_engines(&registry, &found, 1, 1);
+    assert(registry.count == 1 && registry.origins[0].engine.pid == 1);
+    registry.listeners.v4.wildcard[0] = 0;
+    registry.listeners.v6.wildcard[0] = WILDCARD_DUAL;
+    found = engine("sglang", "::1", 9000, 2);
+    found.wildcard = true;
+    attach_engines(&registry, &found, 1, 1);
+    assert(registry.count == 1 && registry.origins[0].engine.pid == 2);
+    puts(__func__);
+}
+
+static void runners_belong_to_the_process_that_started_them(void) {
+    static struct service_registry registry;
+    registry = configured(1);
+    struct candidate found[MAX_RUNNERS + 5];
+    size_t count = 0;
+    found[count++] = engine("ollama", "127.0.0.1", 11434, 10);
+    found[count++] = engine("ollama", "127.0.0.1", 11435, 20);
+    found[count++] = engine("llamacpp", "127.0.0.1", 9931, 30);
+    for (uint32_t i = 0; i < MAX_RUNNERS + 1; ++i) {
+        found[count] = engine("llamacpp", "127.0.0.1", (uint16_t)(20000 + i), 40 + i);
+        found[count++].parent = i ? 10 : 20;
+    }
+    found[count] = engine("llamacpp", "127.0.0.1", 21000, 60);
+    found[count++].parent = 99;
+    attach_engines(&registry, found, count, 1);
+    const struct service_origin *full = &registry.origins[slot(&registry, "127.0.0.1:11434")];
+    const struct service_origin *other = &registry.origins[slot(&registry, "127.0.0.1:11435")];
+    assert(full->runner_count == MAX_RUNNERS && !full->crowded && full->runners[0].pid == 41);
+    assert(other->runner_count == 1 && other->runners[0].pid == 40);
+    assert(slot(&registry, "127.0.0.1:21000") < MAX_SERVICES);
+    assert(slot(&registry, "127.0.0.1:20000") == MAX_SERVICES);
+    puts(__func__);
+}
+
 int main(void) {
     distinct_ports_specific_and_v6_only_stay_independent();
     incomplete_scans_reuse_only_the_last_complete_family();
@@ -198,5 +321,10 @@ int main(void) {
     address_return_wakes_a_binding_without_listener_evidence();
     alias_cannot_overwrite_an_observed_representative();
     lost_specific_address_retains_its_independent_outage();
+    engines_come_and_go_without_moving_another_history();
+    a_full_registry_replaces_only_the_engine_missing_longest();
+    configured_addresses_always_keep_their_slots();
+    an_engine_behind_a_shared_listener_joins_its_configured_address();
+    runners_belong_to_the_process_that_started_them();
     return 0;
 }

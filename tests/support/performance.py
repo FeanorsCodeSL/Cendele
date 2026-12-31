@@ -23,6 +23,7 @@ class Stream(BaseHTTPRequestHandler):
         print(cls.samples, tokens, arrivals, fast)
         return (
             f'vllm:generation_tokens_total{{model_name="Acorn",engine="0"}} {tokens}\n'
+            'vllm:num_requests_running{engine="0"} 1\n'
             'vllm:num_requests_waiting{engine="0"} 3\n'
             'vllm:kv_cache_usage_perc{engine="0"} 0.375\n'
             f'vllm:time_to_first_token_seconds_count{{engine="0"}} {arrivals}\n'
@@ -35,7 +36,7 @@ class Stream(BaseHTTPRequestHandler):
         if self.path == "/metrics":
             body = self.scrape()
         elif self.path == "/v1/models":
-            body = '{"data":[{"id":"Acorn"},{"id":"Acorn-chat"}]}'
+            body = '{"data":[{"id":"Acorn","owned_by":"vllm"},{"id":"Acorn-chat","owned_by":"vllm"}]}'
         else:
             self.send_error(404)
             return

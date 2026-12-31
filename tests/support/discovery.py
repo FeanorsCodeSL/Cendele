@@ -177,6 +177,7 @@ class Handler(BaseHTTPRequestHandler):
             body = (
                 "process_start_time_seconds 1.8e+09\n"
                 f'vllm:generation_tokens_total{{model_name="{model}",engine="0"}} 42.0\n'
+                'vllm:num_requests_running{engine="0"} 1\n'
                 'vllm:num_requests_waiting{engine="0"} 0\n'
                 'vllm:kv_cache_usage_perc{engine="0"} 0.125\n'
                 'vllm:time_to_first_token_seconds_count{engine="0"} 24\n'
@@ -187,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             outcome = options.get("inventory", "ok")
             names = [model, *options.get("aliases", []), "/private/path", "sk-private", "hf_private"]
-            body = json.dumps({"data": [{"id": name, "root": "private-root"} for name in names]})
+            body = json.dumps({"data": [{"id": name, "root": "private-root", "owned_by": "vllm"} for name in names]})
         if outcome == "slow":
             time.sleep(1)
         if outcome == "large":

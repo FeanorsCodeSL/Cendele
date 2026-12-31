@@ -52,9 +52,10 @@ def make_handler(model_name):
                     "process_start_time_seconds 1.8e+09\\n"
                     f'vllm:generation_tokens_total{{model_name="{model_name}",engine="0"}} 42\\n'
                     'vllm:num_requests_waiting{engine="0"} 0\\n'
+                    'vllm:num_requests_running{engine="0"} 0\\n'
                 )
             else:
-                body = json.dumps({"data": [{"id": model_name}]})
+                body = json.dumps({"data": [{"id": model_name, "owned_by": "vllm"}]})
             payload = body.encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(payload)))
@@ -91,6 +92,11 @@ for _ in range(8193):
 print("ready", flush=True)
 threading.Event().wait()
 """
+
+
+def details(admin: Client, name: str) -> str:
+    row = next(row for row in snapshot(admin)["agents"] if row["name"] == name)
+    return admin.request("/sparks/" + row["id"]).expect(200).text
 
 
 def verify_dual_stack_dedup(hub: Hub, admin: Client) -> None:
@@ -221,9 +227,10 @@ def make_handler(model_name, check_fault=False):
                     "process_start_time_seconds 1.8e+09\\n"
                     f'vllm:generation_tokens_total{{model_name="{model_name}",engine="0"}} 42\\n'
                     'vllm:num_requests_waiting{engine="0"} 0\\n'
+                    'vllm:num_requests_running{engine="0"} 0\\n'
                 )
             else:
-                body = json.dumps({"data": [{"id": model_name}]})
+                body = json.dumps({"data": [{"id": model_name, "owned_by": "vllm"}]})
             payload = body.encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(payload)))
@@ -355,7 +362,7 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
             if final != expected_final:
                 raise AssertionError(f"Deduplicated binding left stale evidence: got {final}, expected {expected_final}")
             assert_uninterrupted_switch(row, switch_tick, after["tick"])
-            if "Service unavailable" in admin.request("/").expect(200).text:
+            if "Service unavailable" in details(admin, "Switch host"):
                 raise AssertionError("Deduplicated binding produced a Service unavailable warning")
 
             docker("network", "disconnect", network, hub.network)
@@ -376,7 +383,7 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
             if reverted_services != expected_initial:
                 raise AssertionError(f"Removed preferred interface left stale evidence: got {reverted_services}, expected {expected_initial}")
             assert_uninterrupted_switch(reverted_row, revert_tick, reverted_latest["tick"])
-            if "Service unavailable" in admin.request("/").expect(200).text:
+            if "Service unavailable" in details(admin, "Switch host"):
                 raise AssertionError("Removed preferred interface produced a stale Service unavailable warning")
 
             docker("exec", fixture, "python3", "-c",
@@ -393,7 +400,7 @@ def verify_reuseport_and_interface_switch(hub: Hub, admin: Client) -> None:
                 return bool(rows and rows[0]["available"] is False and (rows[0].get("missing_seconds") or 0) >= 3)
 
             wait_until(outage_preserved, "Preserving real service outage across representative failover", timeout=22)
-            if "Service unavailable" not in admin.request("/").expect(200).text:
+            if "Service unavailable" not in details(admin, "Switch host"):
                 raise AssertionError("Real outage during failover disappeared from the dashboard")
     finally:
         if fixture:
@@ -436,9 +443,10 @@ class Handler(BaseHTTPRequestHandler):
                 "process_start_time_seconds 1.8e+09\\n"
                 'vllm:generation_tokens_total{model_name="IPv4Wildcard",engine="0"} 42\\n'
                 'vllm:num_requests_waiting{engine="0"} 0\\n'
+                'vllm:num_requests_running{engine="0"} 0\\n'
             )
         else:
-            body = json.dumps({"data": [{"id": "IPv4Wildcard"}]})
+            body = json.dumps({"data": [{"id": "IPv4Wildcard", "owned_by": "vllm"}]})
         payload = body.encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(payload)))
@@ -575,9 +583,10 @@ def make_handler(model_name, mode="normal"):
                     f"process_start_time_seconds {start_time}\\n"
                     f'vllm:generation_tokens_total{{model_name="{model_name}",engine="0"}} 42\\n'
                     'vllm:num_requests_waiting{engine="0"} 0\\n'
+                    'vllm:num_requests_running{engine="0"} 0\\n'
                 )
             else:
-                body = json.dumps({"data": [{"id": model_name}]})
+                body = json.dumps({"data": [{"id": model_name, "owned_by": "vllm"}]})
             payload = body.encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(payload)))
@@ -803,18 +812,20 @@ def make_handler(kind):
                         "process_start_time_seconds 1.8e+09\\n"
                         f'vllm:generation_tokens_total{{model_name="RateDual",engine="0"}} {val}\\n'
                         'vllm:num_requests_waiting{engine="0"} 0\\n'
+                        'vllm:num_requests_running{engine="0"} 0\\n'
                     )
                 else:
-                    body = json.dumps({"data": [{"id": "RateDual"}]})
+                    body = json.dumps({"data": [{"id": "RateDual", "owned_by": "vllm"}]})
             elif kind == "spec8112":
                 if self.path == "/metrics":
                     body = (
                         "process_start_time_seconds 1.8e+09\\n"
                         'vllm:generation_tokens_total{model_name="SpecificOld",engine="0"} 100\\n'
                         'vllm:num_requests_waiting{engine="0"} 0\\n'
+                        'vllm:num_requests_running{engine="0"} 0\\n'
                     )
                 else:
-                    body = json.dumps({"data": [{"id": "SpecificOld"}]})
+                    body = json.dumps({"data": [{"id": "SpecificOld", "owned_by": "vllm"}]})
             elif kind == "wild8112":
                 if self.path == "/metrics":
                     with journal:
@@ -825,9 +836,10 @@ def make_handler(kind):
                         "process_start_time_seconds 1.8e+09\\n"
                         f'vllm:generation_tokens_total{{model_name="WildcardNew",engine="0"}} {val}\\n'
                         'vllm:num_requests_waiting{engine="0"} 0\\n'
+                        'vllm:num_requests_running{engine="0"} 0\\n'
                     )
                 else:
-                    body = json.dumps({"data": [{"id": "WildcardNew"}]})
+                    body = json.dumps({"data": [{"id": "WildcardNew", "owned_by": "vllm"}]})
             elif kind == "wild8113":
                 model = "OutageWild"
                 if self.path == "/metrics":
@@ -835,9 +847,10 @@ def make_handler(kind):
                         "process_start_time_seconds 1.8e+09\\n"
                         f'vllm:generation_tokens_total{{model_name="{model}",engine="0"}} 42\\n'
                         'vllm:num_requests_waiting{engine="0"} 0\\n'
+                        'vllm:num_requests_running{engine="0"} 0\\n'
                     )
                 else:
-                    body = json.dumps({"data": [{"id": model}]})
+                    body = json.dumps({"data": [{"id": model, "owned_by": "vllm"}]})
             else:
                 model = "SpecificAdded"
                 if self.path == "/metrics":
@@ -845,9 +858,10 @@ def make_handler(kind):
                         "process_start_time_seconds 1.9e+09\\n"
                         f'vllm:generation_tokens_total{{model_name="{model}",engine="0"}} 42\\n'
                         'vllm:num_requests_waiting{engine="0"} 0\\n'
+                        'vllm:num_requests_running{engine="0"} 0\\n'
                     )
                 else:
-                    body = json.dumps({"data": [{"id": model}]})
+                    body = json.dumps({"data": [{"id": model, "owned_by": "vllm"}]})
             payload = body.encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(payload)))
@@ -1089,7 +1103,7 @@ def main() -> None:
                 raise AssertionError("The configured binding or canonical endpoint identity is incorrect")
             initial = primary(original)
             if initial["engines"] != [{
-                "scope": "0", "tokens": 42, "cache": 0.125, "waiting": 0, "first_count": 24,
+                "scope": "0", "tokens": 42, "running": 1, "cache": 0.125, "waiting": 0, "first_count": 24,
                 "buckets": [{"upper_seconds": 0.5, "count": 21}, {"upper_seconds": None, "count": 24}],
             }]:
                 raise AssertionError("Unexpected typed metrics from the shared scrape")
@@ -1100,7 +1114,7 @@ def main() -> None:
                 raise AssertionError("An alias addition changed the run identity")
             calls = [r["path"] for r in source.requests() if r["port"] == 8000]
             boundaries = [i for i, path in enumerate(calls) if path == "/v1/models"]
-            if boundaries != [1, 17] or alias["tick"] - original["tick"] != 15:
+            if boundaries != [0, 17] or alias["tick"] - original["tick"] != 15:
                 raise AssertionError("Expected 15 metrics reads per inventory interval with no second scrape")
 
             source.change("Replacement", "Replica")
@@ -1108,7 +1122,7 @@ def main() -> None:
                                "Detecting a model change before the scheduled refresh")
             if primary(replaced)["generation"] == initial["generation"] or replaced["tick"] >= alias["tick"] + 15:
                 raise AssertionError("The model change did not refresh the service promptly")
-            if "Replica" not in admin.request("/").expect(200).text:
+            if "Replica" not in details(admin, HOST):
                 raise AssertionError("Initial dashboard omitted the replacement inventory")
 
             for fault in ("deny", "redirect", "broken", "large"):
@@ -1134,7 +1148,7 @@ def main() -> None:
                     raise AssertionError("The reader followed a redirect, left the allowlist or sent credentials")
             source.stop()
             stopped = reading(admin, lambda s: s.get("missing_seconds", 0) >= 3, "Flagging a withdrawn service")
-            if stopped["tick"] <= missing["tick"] or "Service unavailable" not in admin.request("/").expect(200).text:
+            if stopped["tick"] <= missing["tick"] or "Service unavailable" not in details(admin, HOST):
                 raise AssertionError("Withdrawal did not leave a warning alongside fresh hardware")
             with worker_connection(hub, agent) as connection:
                 def linked(worker: bool = True, after: int = 0) -> bool:

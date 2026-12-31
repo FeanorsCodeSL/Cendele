@@ -372,6 +372,16 @@ test "names come from each engine's own list and stay safe" {
     assert names.len() == 2
     assert names[0] == "gemma3:4b"
     assert names[1] == "qwen3:8b"
+    let hosted = r#"{"models":[{"name":"hf.co/org/model:Q4_K_M"},{"name":"registry.local:5000/team/tiny:1b"},{"name":"home/user/model"},{"name":"../a/b"},{"name":"hf.co/a/b/c"},{"name":"hf.co//b"}]}"#
+    let stripped = engine_names("ollama", hosted)
+    assert stripped.len() == 2
+    assert stripped[0] == "org/model:Q4_K_M"
+    assert stripped[1] == "team/tiny:1b"
+    let routed = r#"{"data":[{"id":"A","status":{"value":"loaded"}},{"id":"B","status":{"value":"unloaded","args":[]}},{"id":"C","status":{"value":"sleeping"}},{"id":"D","status":{"value":"loading"}}]}"#
+    let active = engine_names("llamacpp", routed)
+    assert active.len() == 2
+    assert active[0] == "A"
+    assert active[1] == "C"
     assert engine_names("ollama", catalog).is_empty()
     assert engine_names("other", catalog).is_empty()
 }

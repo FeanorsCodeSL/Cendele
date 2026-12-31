@@ -14,6 +14,9 @@ test "missing metrics suppress names immediately and warn only from three second
     assert service_label(service) == "Waiting for metrics"
     service.missing_seconds = .Some(3)
     assert service_label(service) == "Service unavailable"
+    service.limited = .Some("denied")
+    assert service_label(service) == "Engine not identified"
+    service.limited = .None
     assert !service_card("<demo>", service).contains("<demo>")
     service.available = true
     service.names.clear()

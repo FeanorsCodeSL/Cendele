@@ -44,6 +44,15 @@ priv struct OwnedCard { owned_by: str = "" }
 priv struct OwnedInventory { data: Vec<OwnedCard> }
 
 @derive(std.Json)
+priv struct CardStatus { value: str = "loaded" }
+
+@derive(std.Json)
+priv struct RoutedCard { id: str, status: CardStatus = CardStatus {} }
+
+@derive(std.Json)
+priv struct RoutedInventory { data: Vec<RoutedCard> }
+
+@derive(std.Json)
 priv struct LoadedModel { name: str }
 
 @derive(std.Json)
@@ -544,10 +553,22 @@ priv fn identify_engine(inventory: str, server: str) -> str {
 
 priv fn engine_names(kind: str, body: str) -> Vec<str> {
     if body.len() > 65536 || exposition(kind).is_none() && kind != "llamacpp" { return [] }
-    if kind != "ollama" { return model_names("", body) }
     let names = Vec.new<str>()
+    if kind == "llamacpp" {
+        let served = std.json.decode<RoutedInventory>(body) catch { _ => return names }
+        for card in served.data {
+            if card.status.value == "loaded" || card.status.value == "sleeping" { keep_name(mut names, card.id) }
+        }
+        return names
+    }
+    if kind != "ollama" { return model_names("", body) }
     let loaded = std.json.decode<LoadedModels>(body) catch { _ => return names }
-    for model in loaded.models { keep_name(mut names, model.name) }
+    for model in loaded.models {
+        let parts = model.name.split("/")
+        if parts.len() == 3 && !parts[0].starts_with(".") && (parts[0].contains(".") || parts[0].contains(":")) {
+            keep_name(mut names, "${parts[1]}/${parts[2]}")
+        } else { keep_name(mut names, model.name) }
+    }
     names.sort()
     names
 }

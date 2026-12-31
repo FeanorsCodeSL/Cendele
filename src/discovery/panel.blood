@@ -2,6 +2,7 @@ namespace access
 
 priv fn service_label(service: ServiceEvidence) -> str {
     if !service.available {
+        if service.limited == .Some("denied") { return "Engine not identified" }
         if (service.missing_seconds ?? 3) < 3 { return "Waiting for metrics" }
         return "Service unavailable"
     }
@@ -32,6 +33,6 @@ priv fn discovery_panel(id: str) -> str needs { Hub } {
     }
     let spark = escape_text(id)
     html.push("<section data-discovery=\"$spark\"$hidden><h2>Served models</h2>")
-    html.push("<ul aria-live=\"polite\">$rows</ul><p>No local vLLM service detected.</p></section>")
+    html.push("<ul aria-live=\"polite\">$rows</ul><p>No inference engine detected.</p></section>")
     html
 }

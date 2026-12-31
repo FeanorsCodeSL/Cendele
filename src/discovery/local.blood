@@ -1,7 +1,7 @@
 namespace registration
 
 @derive(std.Json)
-priv struct LocalBinding { ip: str, port: u64 }
+priv struct LocalBinding { ip: str, port: u64, kind: str = "" }
 
 @derive(std.Json)
 priv struct DiscoveryConfig {
@@ -9,22 +9,16 @@ priv struct DiscoveryConfig {
     coordination_port: u64 = 29501
 }
 
-priv struct ServiceRead {
-    endpoint: str
-    state: ServiceState
-    metrics: ServiceMetrics
-    refresh: bool
-    rotated: bool
-}
+priv struct OpenRequest { ticket: u64, service: u64, ask: Ask }
 
 priv fn configure_discovery() needs { Agent } {
-    Agent.bind_service("127.0.0.1", 8000)
+    Agent.bind_service("127.0.0.1", 8000, "")
     let buffer = Vec.filled<u8>(4096, 0)
     let size = Agent.discovery_config(mut buffer)
     let config = std.json.decode_bytes<DiscoveryConfig>(buffer[0..size]) catch { _ => return }
     Agent.coordination(config.coordination_port)
     if config.bindings.len() > 7 { return }
-    for binding in config.bindings { Agent.bind_service(binding.ip, binding.port) }
+    for binding in config.bindings { Agent.bind_service(binding.ip, binding.port, configured_kind(binding.kind)) }
 }
 
 priv fn discovery_budget(deadline: u64) -> u64 needs { std.sys.Clock } {
@@ -58,39 +52,76 @@ priv fn collect_peers(mut sample: Observation) needs { Agent } {
     }
 }
 
-priv fn read_services(tick: u64, deadline: u64) -> Vec<ServiceRead> needs { Agent, std.sys.Clock } {
-    let reads = Vec.new<ServiceRead>()
-    let buffer = Vec.filled<u8>(8192, 0)
-    let refresh_any = false
-    for i in 0..8 {
-        if discovery_budget(deadline) == 0 { break }
-        let length = Agent.endpoint(i, mut buffer)
-        if length == 0 { break }
-        let endpoint = std.text.from_utf8_slice(buffer[0..length]) ?? ""
-        let size = Agent.service_cache(i, mut buffer)
-        let state = std.json.decode_bytes<ServiceState>(buffer[0..size]) ?? ServiceState {}
-        let n = Agent.local_read(i, mut buffer)
-        if n > buffer.len() {
-            buffer = Vec.filled<u8>(n, 0)
-            n = Agent.local_read(i, mut buffer)
-        }
-        let metrics = parse_metrics(std.text.from_utf8_slice(buffer[0..n]) ?? "")
-        let rotated = Agent.service_rotated(i)
-        let refresh = !metrics.engines.is_empty() && (rotated || due_inventory(state, metrics, tick))
-        if refresh {
-            Agent.request_models(i)
-            refresh_any = true
-        }
-        reads.push(ServiceRead { endpoint, state, metrics, refresh, rotated })
-    }
-    if refresh_any { Agent.refresh_models(discovery_budget(deadline)) }
-    reads
+priv fn read_text(size: u64, buffer: Vec<u8>) -> str {
+    if size > buffer.len() { return "" }
+    std.text.from_utf8_slice(buffer[0..size]) ?? ""
 }
 
-priv fn service_inventory(index: u64) -> str needs { Agent } {
-    let buffer = Vec.filled<u8>(65536, 0)
-    let size = Agent.local_read(index, mut buffer)
-    std.text.from_utf8_slice(buffer[0..size]) ?? ""
+priv fn read_source(index: u64, mut buffer: Vec<u8>) -> Option<ServiceRead> needs { Agent } {
+    let size = Agent.service_source(index, mut buffer)
+    let source = std.json.decode_bytes<ServiceSource>(buffer[0..size]) catch { _ => return .None }
+    let saved = Agent.service_cache(index, mut buffer)
+    if saved > buffer.len() {
+        buffer = Vec.filled<u8>(saved, 0)
+        saved = Agent.service_cache(index, mut buffer)
+    }
+    let state = std.json.decode_bytes<ServiceState>(buffer[0..saved]) ?? ServiceState {}
+    .Some(ServiceRead { source, state })
+}
+
+priv fn read_answer(ticket: u64, mut buffer: Vec<u8>) -> Answer needs { Agent } {
+    let answer = Answer { status: Agent.answer_status(ticket) }
+    if answer.status != 200 { return answer }
+    let named = Agent.answer_server(ticket, mut buffer)
+    answer.server = read_text(named, buffer)
+    let size = Agent.answer_body(ticket, mut buffer)
+    if size > buffer.len() {
+        buffer = Vec.filled<u8>(size, 0)
+        size = Agent.answer_body(ticket, mut buffer)
+    }
+    answer.body = read_text(size, buffer)
+    answer
+}
+
+priv fn send_requests(mut read: ServiceRead, service: u64, asks: Vec<Ask>, tick: u64,
+                      mut open: Vec<OpenRequest>) needs { Agent } {
+    let waiting = asks.clone()
+    while waiting.len() > 0 {
+        let next = Vec.new<Ask>()
+        for ask in waiting {
+            let ticket = Agent.request(service, ask.target, ask.path)
+            if ticket > 0 { open.push(OpenRequest { ticket, service, ask: ask.clone() }) }
+            else { for more in accept_answer(mut read, ask, Answer {}, tick) { next.push(more.clone()) } }
+        }
+        waiting = next
+    }
+}
+
+priv fn read_services(tick: u64, deadline: u64) -> Vec<ServiceRead> needs { Agent, std.sys.Clock } {
+    let reads = Vec.new<ServiceRead>()
+    let open = Vec.new<OpenRequest>()
+    let buffer = Vec.filled<u8>(8192, 0)
+    for i in 0..8 {
+        let .Some(read) = read_source(i, mut buffer) else { break }
+        let asks = begin_read(mut read, tick)
+        send_requests(mut read, i, asks, tick, mut open)
+        reads.push(read)
+    }
+    while open.len() > 0 {
+        let ticket = Agent.next_answer(discovery_budget(deadline))
+        if ticket == 0 { break }
+        let answer = read_answer(ticket, mut buffer)
+        for i in 0..open.len() {
+            if open[i].ticket != ticket { continue }
+            let request = open.remove(i) catch { _ => break }
+            let asks = accept_answer(mut reads[request.service], request.ask, answer, tick)
+            send_requests(mut reads[request.service], request.service, asks, tick, mut open)
+            break
+        }
+    }
+    Agent.finish_requests()
+    for i in 0..reads.len() { close_read(mut reads[i], tick) }
+    reads
 }
 
 priv fn next_run() -> str needs { Agent } {
@@ -99,42 +130,56 @@ priv fn next_run() -> str needs { Agent } {
     std.text.from_utf8_slice(buffer[0..size]) ?? ""
 }
 
+priv fn begin_generation(mut read: ServiceRead, tick: u64) needs { Agent } {
+    let reported = !read.source.process.is_empty() || (read.refused && !read.source.standard)
+    if !read.state.generation.is_empty() || !read.source.selected || !reported { return }
+    read.state.generation = next_run()
+    read.state.last_seen = tick - 1
+    read.state.kind = read.kind.clone()
+}
+
+priv fn stated(text: str) -> Option<str> {
+    if text.is_empty() { .None } else { .Some(text.clone()) }
+}
+
 priv fn evidence(index: u64, tick: u64, mut read: ServiceRead) -> Option<ServiceEvidence> needs { Agent } {
-    let available = !read.metrics.engines.is_empty()
     let due = tick + 1
-    if available {
-        let inventory: Option<str> = .None
+    if read.available {
         let run_id = ""
-        if read.refresh {
-            inventory = .Some(service_inventory(index))
-            run_id = next_run()
-        }
-        update_inventory(mut read.state, read.metrics, tick, inventory, run_id, read.rotated)
+        if read.inventory.is_some() || read.rotated || changed_run(read.state, read.metrics, tick) { run_id = next_run() }
+        update_inventory(mut read.state, read.metrics, tick, read.inventory.clone(), run_id, read.rotated)
     } else {
         read.state.names.clear()
-        if read.state.last_seen == 0 {
+        begin_generation(mut read, tick)
+        if read.state.generation.is_empty() {
             due = tick + read.state.backoff
             if read.state.backoff < 4 { read.state.backoff *= 2 }
         }
     }
-    Agent.save_service(index, std.json.encode(read.state), due, !read.state.generation.is_empty(), available)
-    if read.state.generation.is_empty() { return .None }
+    let observed = !read.state.generation.is_empty()
+    Agent.save_service(index, std.json.encode(read.state), due, observed, read.available)
+    if !observed { return .None }
     let missing: Option<u64> = .None
-    if !available { missing = .Some(tick - read.state.last_seen) }
+    let coordination: Option<u64> = .None
+    if !read.available { missing = .Some(tick - read.state.last_seen) }
+    if read.state.coordination > 0 { coordination = .Some(read.state.coordination) }
     .Some(ServiceEvidence {
-        endpoint: read.endpoint.clone()
+        endpoint: read.source.endpoint.clone()
         generation: read.state.generation.clone()
         names: read.state.names.clone()
-        engines: read.metrics.engines.clone()
-        available
+        engines: if read.available { read.metrics.engines.clone() } else { [] }
+        available: read.available
         missing_seconds: missing
+        kind: stated(read.state.kind)
+        limited: stated(if read.refused { "denied" } else if read.available { read.limited } else { "" })
+        coordination
     })
 }
 
 priv fn collect_discovery(mut sample: Observation, deadline: u64) needs { Agent, std.sys.Clock } {
     if !Agent.discovery_ready(sample.tick, discovery_budget(deadline)) { return }
     collect_peers(mut sample)
-    let reads = read_services(sample.tick, deadline)
+    let reads = read_services(sample.tick, deadline - 80000000)
     let remaining: u64 = 40960
     for index in 0..reads.len() {
         let .Some(service) = evidence(index, sample.tick, mut reads[index]) else { continue }
