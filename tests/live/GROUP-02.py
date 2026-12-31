@@ -81,16 +81,17 @@ def capture(browser: Browser, admin: Client, label: str, *models: str) -> dict:
     return observation
 
 
-def panel(browser: Browser) -> list[str]:
-    return browser.script("""
+def panel(browser: Browser) -> list[tuple[str, list[str]]]:
+    cards = browser.script("""
         return [...document.querySelectorAll("#membership [data-match]")].filter(card => card.getClientRects().length)
             .map(card => [card.dataset.match, ...[...card.querySelectorAll("p")].map(line => line.innerText)].join(" | "))
-            .sort()
     """)
+    parts = [card.partition(" | Workers · ") for card in cards]
+    return sorted((source, sorted(workers.split(", "))) for source, _, workers in parts)
 
 
-def expected_panel() -> list[str]:
-    return sorted(f"inferred | {head} · {source['endpoint']} | Workers · {', '.join(workers)}"
+def expected_panel() -> list[tuple[str, list[str]]]:
+    return sorted((f"inferred | {head} · {source['endpoint']}", sorted(workers))
                   for source, (head, workers) in ((ATLAS, GROUPS["Atlas"]), (BIRCH, GROUPS["Birch"])))
 
 
