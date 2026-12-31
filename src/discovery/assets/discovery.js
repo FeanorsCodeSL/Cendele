@@ -45,11 +45,6 @@
         return (service.missing_seconds ?? 3) < 3 ? "Waiting for metrics" : "Service unavailable"
     }
 
-    function engineName(service) {
-        if (!service.kind && service.limited === "denied") return "Unknown engine"
-        return state.engineLabel?.(service.kind)
-    }
-
     function render() {
         if (!state.snapshot) return
         const rows = []
@@ -62,7 +57,7 @@
             observed = true
             for (const service of reading.services) {
                 rows.push({
-                    source: [agent.name, engineName(service), service.endpoint].filter(Boolean).join(" · "),
+                    source: [agent.name, state.engineLabel?.(state.engineKind(service)), service.endpoint].filter(Boolean).join(" · "),
                     label: display(service),
                     hint: limits[service.limited]?.(service.kind),
                     available: service.available

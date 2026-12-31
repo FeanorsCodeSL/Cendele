@@ -30,6 +30,10 @@
         return Object.hasOwn(engines, key) ? engines[key] : "Unknown engine"
     }
 
+    function engineKind(source) {
+        return source?.kind ?? (source?.limited === "denied" ? "unidentified" : null)
+    }
+
     function reported(kind, field, averaged = false) {
         const key = kind ?? "vllm"
         if (field === "average_tokens_per_second") return averaging.includes(key)
@@ -38,6 +42,7 @@
         return !(Object.hasOwn(unreported, key) && unreported[key].includes(field))
     }
 
+    state.engineKind = engineKind
     state.engineLabel = engineLabel
     state.reported = reported
 
@@ -145,11 +150,14 @@
         const source = observation?.services.find(row => matching(service, row))
         card.querySelector("h3").textContent = source?.names.join(" · ") || "Model name unavailable"
         card.querySelector("[data-inference-source]").textContent = [
-            agent.name, ...source ? [engineLabel(source.kind)] : [], service.endpoint, "Last 15 min"
+            agent.name, ...source ? [engineLabel(engineKind(source))] : [], service.endpoint, "Last 15 min"
         ].join(" · ")
         const text = card.querySelector("[data-inference-summary]")
         if (service.engines.length > 1) summary(text, service, averageSpeed(service))
-        else if (!service.engines.length) text.textContent = source?.available ? "No readings" : "Service unavailable"
+        else if (!service.engines.length) {
+            text.textContent = source?.available ? "No readings"
+                : engineKind(source) === "unidentified" ? "Engine not identified" : "Service unavailable"
+        }
         else text.hidden = true
         for (const engine of service.engines) {
             card.append(engineCard(service, source, engine, points, live ? agent.freshness : {}))

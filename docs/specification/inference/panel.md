@@ -15,7 +15,7 @@ Read this for how the Hub renders the inference panel shell and how the browser 
 
 `src/inference/assets/inference.js` is the only browser home of engine names and of the readings an engine kind never gives. It assigns two functions to `window.cendele` on `/` and `/sparks/{agentId}`; other scripts call them while rendering, after `inference.js` has run.
 
-- `window.cendele.engineLabel(kind)` returns `vLLM`, `SGLang`, `TensorFold`, `llama.cpp`, `Ollama`, `TensorRT-LLM`, `NIM (vLLM)` or `NIM (SGLang)`. `null` or `undefined` gives `vLLM`; any other value gives `Unknown engine`.
+- `window.cendele.engineLabel(kind)` returns `vLLM`, `SGLang`, `TensorFold`, `llama.cpp`, `Ollama`, `TensorRT-LLM`, `NIM (vLLM)` or `NIM (SGLang)`. `null` or `undefined` gives `vLLM`; any other value gives `Unknown engine`. `window.cendele.engineKind(source)` returns the `kind` of a `ServiceEvidence`, `unidentified` for one with `limited: "denied"` and no `kind`, and `null` otherwise, so callers pass its result to `engineLabel` and never name a refused address `vLLM`.
 - `window.cendele.reported(kind, field, averaged = false)` returns `false` when the engine kind never gives `field`, a name of `InferenceEngine` ([Snapshot schema](performance.md#snapshot-schema)). A `null` value is shown as `Not reported` when it returns `false` and as `Unavailable` when it returns `true`.
 
 | Kind | Fields for which `reported` is `false` |

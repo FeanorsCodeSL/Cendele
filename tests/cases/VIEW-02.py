@@ -165,6 +165,20 @@ class SeveralModels(HistoryCase):
         self.assertEqual(silent["figures"]["tokens_per_second"], "Unavailable")
         self.assertIn("No figure can be added up", silent["note"])
 
+    def test_an_address_without_a_known_engine_is_never_called_vllm(self) -> None:
+        refused = {**served("vllm", 8300), "available": False, "names": [], "engines": [], "limited": "denied"}
+        del refused["kind"]
+        sleeping = {**served("llamacpp", 9931), "engines": [], "limited": "sleep-enabled"}
+        self.send(1, [refused, sleeping], [])
+        view = self.show(1)
+        rows = self.rows(view)
+        self.assertEqual(rows["8300"]["engine"], "Unknown engine · 127.0.0.1:8300")
+        self.assertIn("This address answers without saying which engine it runs", rows["8300"]["note"])
+        self.assertNotIn("not answering", rows["8300"]["note"])
+        self.assertEqual(rows["9931"]["engine"], "llama.cpp · 127.0.0.1:9931")
+        self.assertIn("Open its Spark to see why", rows["9931"]["note"])
+        self.assertNotIn("vLLM", self.browser.script("return document.querySelector('main').innerText"))
+
     def test_a_model_that_stops_or_changes_keeps_its_own_line(self) -> None:
         def second(tick: int) -> list[dict]:
             if tick <= 6:

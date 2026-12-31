@@ -55,7 +55,7 @@
             run.names = source.names
             run.named = slot
         }
-        run.kind = source?.kind ?? run.kind
+        run.kind = state.engineKind(source) ?? run.kind
         run.averaged ||= Boolean(service.averaged)
         return run
     }
@@ -108,7 +108,7 @@
                 const source = sourceOf(service, observation)
                 const match = matches.find(row => row.endpoint === service.endpoint && row.generation === service.generation)
                 const run = runOf(recorded.get(agent.id), service, observation, slot ?? state.snapshot.now)
-                return {service, source, match, run, kind: source?.kind ?? run.kind}
+                return {service, source, match, run, kind: state.engineKind(source) ?? run.kind}
             })}
         })
     }
@@ -317,14 +317,16 @@
     function exclusion({match, source}) {
         if (match?.eligible) return ""
         if (match) return reasons[match.basis] ?? "The worker evidence is incomplete."
-        return source?.available ? "Its group has not been checked yet." : "The service is not answering."
+        if (source?.available) return "Its group has not been checked yet."
+        return state.engineKind(source) === "unidentified" ? "This address answers without saying which engine it runs."
+            : "The service is not answering."
     }
 
     function showNote(node, item, gone) {
         const reason = item ? exclusion(item) : ""
         const empty = item && !reason && !item.service.engines.length
         const review = Boolean(item?.match?.reviewable) && history.selected === null
-        const text = gone ? gone.note : reason ? "Excluded from totals. " + reason : empty ? "Running, but it gives no readings." : ""
+        const text = gone ? gone.note : reason ? "Excluded from totals. " + reason : empty ? "Running, but it gives no readings. Open its Spark to see why." : ""
         node.hidden = !text
         node.classList.toggle("warning", Boolean(reason))
         const key = text + review

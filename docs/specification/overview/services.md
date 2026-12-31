@@ -25,7 +25,7 @@ The hues are the literals of `[data-hue]` in `overview.css`. They are chosen for
 
 | Column | Value |
 |---|---|
-| Model and engine | Every name of the service joined with ` · `, the engine name, the endpoint, and a note when it is excluded, absent or gives no readings |
+| Model and engine | Every name of the service joined with ` · `, the engine name, the endpoint, and a note when it is excluded, absent or gives no readings, which points to the Spark page for the reason |
 | Sparks | The serving Spark, then the workers of its match, each linked to Spark detail with the selected second. Workers of an `unresolved` match read `Possible worker`; those of a `dismissed` match are omitted |
 | Speed | Sum over engine scopes, or the average with `One-minute average, not live` |
 | In progress, Queue | Sum over engine scopes |
@@ -35,7 +35,7 @@ The hues are the literals of `[data-hue]` in `overview.css`. They are chosen for
 - With several engine scopes, first token and KV cache read `Highest of N`, or `Highest of N of M` when some scopes have no value. A sum that lacks a scope reads `N of M engines`.
 - `Not reported`: the engine kind never gives the reading. `Unavailable`: it should be there and is missing. `Insufficient data`: fewer than 20 first tokens, or less than one full minute of averaging. `0` is a measured zero.
 - When the service is absent at the shown second, every reading is `—` if its Spark reported, `Offline` if the Spark is offline live, and `Gap` otherwise.
-- A service without an `eligible` membership row is excluded. Its note is `Excluded from totals.` plus the reason: the match `basis`, or `The service is not answering.` for an unavailable service. A live `reviewable` match adds a link to `/matches`.
+- A service without an `eligible` membership row is excluded. Its note is `Excluded from totals.` plus the reason: the match `basis`, `This address answers without saying which engine it runs.` for a refused identification, or `The service is not answering.` for another unavailable service. A live `reviewable` match adds a link to `/matches`.
 
 ## Cluster figures
 
