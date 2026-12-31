@@ -23,6 +23,45 @@ class Reporter:
         return cls(credential, credential.session(admin.hub))
 
 
+@dataclass(frozen=True)
+class RetentionWindow:
+    boot: str
+    first_slot: int
+
+    def remaining(self, now: int, *, expired: bool) -> int:
+        if now < self.first_slot:
+            raise AssertionError("The Hub clock moved behind the initial report")
+        target = self.first_slot + (900 if expired else 885)
+        return max(0, target - now)
+
+    def check(self, view: dict, *, expired: bool) -> None:
+        now = view["now"]
+        oldest = max(0, now - 899)
+        readings = view["readings"]
+        if view["boot"] != self.boot or view["oldest"] != oldest or not view["chart"] or not readings:
+            raise AssertionError(f"Lost the shared chart or its 900-slot time axis at slot {now}")
+        if len(readings) > 900 or any(not oldest <= point[0] <= now for point in readings):
+            raise AssertionError(f"Readings outside the retained window at slot {now}")
+        if self.remaining(now, expired=expired) or (oldest > self.first_slot) != expired:
+            raise AssertionError(f"Wrong side of expiry for initial slot {self.first_slot} at {now}")
+        if not expired and readings[0][0] != self.first_slot:
+            raise AssertionError("The initial reading expired before the retention boundary")
+
+
+def reports_ready(browser: Browser, now: int, sent: dict[int, list[Reporter]]) -> bool:
+    observed = browser.script("""
+        const [now, slots] = arguments
+        const state = window.cendele
+        if (!state?.connected || state.snapshot?.now !== now || !state.history) return null
+        return slots.map(slot => Object.fromEntries(state.snapshot.agents.flatMap(({id}) => {
+            const report = state.history.point(id, slot)?.observation
+            return report ? [[id, [report.generation, report.sequence]]] : []
+        })))
+    """, now, list(sent))
+    return observed == [{node.credential.id: [node.generation, slot] for node in reporters}
+                        for slot, reporters in sent.items()]
+
+
 def service(tokens: int, waiting: int, *, generation: str = "run-1", cache: float = 0.375,
             **counters: object) -> dict:
     return {

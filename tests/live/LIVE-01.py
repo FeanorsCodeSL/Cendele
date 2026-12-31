@@ -4,6 +4,7 @@ from pathlib import Path
 from agents import issue_code, native_agent
 from chromium import Browser, dashboard
 from hub import installation, native_arch, wait_until
+from overview import RetentionWindow
 from web import Client
 
 STORY = "STORY:LIVE-01"
@@ -20,6 +21,7 @@ def read_tab(browser: Browser, tab: str) -> dict:
         return {
             name: spark.name,
             status: spark.status,
+            boot: state.snapshot.boot,
             now: state.snapshot.now,
             oldest: state.snapshot.oldest,
             chart: !!document.querySelector(".memory-history .history-line")?.getAttribute("d"),
@@ -53,6 +55,21 @@ def compare_minute(first: dict, second: dict, start: int) -> list[list[int]]:
     return left
 
 
+def retention_views(browser: Browser, tabs: list[str], window: RetentionWindow, *, expired: bool) -> list[dict]:
+    current = read_tab(browser, tabs[-1])
+    time.sleep(window.remaining(current["now"], expired=expired))
+    views = []
+
+    def ready() -> bool:
+        views[:] = [read_tab(browser, tab) for tab in tabs]
+        return all(view and window.remaining(view["now"], expired=expired) == 0 for view in views)
+
+    wait_until(ready, "Waiting for both tabs to reach the retention checkpoint")
+    for view in views:
+        window.check(view, expired=expired)
+    return views
+
+
 def main() -> None:
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with installation(native_arch()) as hub:
@@ -61,13 +78,13 @@ def main() -> None:
             admin = Client(hub)
             admin.sign_in()
             agent.pair(issue_code(admin, NAME), hub.issuer_digest())
+            started = time.monotonic()
             agent.start()
             browser.sign_in(hub)
             tabs = paired_tabs(browser)
             opening = read_tab(browser, tabs[0])
-            first_slot = opening["readings"][0][0]
+            window = RetentionWindow(opening["boot"], opening["readings"][0][0])
             start = opening["now"]
-            started = time.monotonic()
             time.sleep(60)
             for tab in tabs:
                 wait_until(lambda: read_tab(browser, tab).get("now", 0) >= start + 61,
@@ -75,19 +92,10 @@ def main() -> None:
             first, second = [read_tab(browser, tab) for tab in tabs]
             shared = compare_minute(first, second, start)
             browser.screenshot(OUTPUT / "minute.png")
-            time.sleep(max(0, 885 - (time.monotonic() - started)))
-            near_end = read_tab(browser, tabs[1])
-            if not near_end["chart"] or near_end["readings"][0][0] != first_slot:
-                raise AssertionError("The initial reading expired before the retention boundary")
+            before = retention_views(browser, tabs, window, expired=False)
             browser.screenshot(OUTPUT / "before-expiry.png")
-            time.sleep(max(0, 900 - (time.monotonic() - started)))
-            wait_until(lambda: read_tab(browser, tabs[1]).get("oldest", 0) > first_slot,
-                       "Waiting for the initial report to expire")
+            after = retention_views(browser, tabs, window, expired=True)
             elapsed = time.monotonic() - started
-            after = read_tab(browser, tabs[1])
-            if (not after["chart"] or after["oldest"] != after["now"] - 899
-                    or after["readings"][0][0] < after["oldest"] or len(after["readings"]) > 900):
-                raise AssertionError("The browser kept an expired report or lost its shared time axis")
             browser.screenshot(OUTPUT / "after-expiry.png")
             agent.stop()
             hub.restart()
@@ -100,8 +108,10 @@ def main() -> None:
             browser.screenshot(OUTPUT / "restarted.png")
             browser.record(hub, OUTPUT, story=STORY, tabs=2, reports_in_minute=len(shared),
                            shared_slot_receipt_timestamp_sequence=shared, elapsed_seconds=elapsed,
-                           initial_slot=first_slot, last_pre_expiry_slot=near_end["now"],
-                           oldest_after_expiry=after["oldest"], retained_points=len(after["readings"]),
+                           initial_slot=window.first_slot, last_pre_expiry_slot=before[-1]["now"],
+                           oldest_after_expiry=after[-1]["oldest"], retained_points=len(after[-1]["readings"]),
+                           pre_expiry_slots=[view["now"] for view in before],
+                           post_expiry_slots=[view["now"] for view in after],
                            restart=restarted, inputs="One native agent reading Linux VM memory, real time, "
                                                     "two Chromium tabs and a disposable Hub")
 
