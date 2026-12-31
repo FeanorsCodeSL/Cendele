@@ -3,14 +3,37 @@ import unittest
 
 from agents import issue_code, pair, report
 from chromium import dashboard
-from hardware import monitor, observe, panel, paths, sensor_tree
-from hub import installation, native_arch
+from hardware import hardware_reports, monitor, observe, ordered_reports, panel, paths, sensor_tree
+from hub import docker, installation, native_arch
 from web import Client
 
 STORY = "STORY:HOST-01"
 ETHERNET = ("ethernet", "en1")
 FIRST = ("rdma", "mlx5_0:1")
 SECOND = ("rdma", "mlx5_0:2")
+
+
+class SamplingHistory(unittest.TestCase):
+    def test_a_late_poll_keeps_the_first_sample_and_transient_readings(self) -> None:
+        samples = [report("driver", i, measurements=values) for i, values in enumerate(
+            [{}, {"gpu_watts": 12.345}, {}, {"gpu_watts": 32.125}], 1)]
+        agent = {"name": "Sensor", "latest": samples[-1], "points": [{"observation": item} for item in samples]}
+        self.assertEqual([item["measurements"].get("gpu_watts") for item in ordered_reports(agent)],
+                         [None, 12.345, None, 32.125])
+
+    def test_a_late_poll_rejects_lost_repeated_or_reordered_ticks_and_sequences(self) -> None:
+        for field in ("sequence", "tick"):
+            for numbers in ([2, 3], [1, 3], [1, 1, 2], [1, 3, 2]):
+                with self.subTest(field=field, numbers=numbers):
+                    samples = [report("driver", i) | {field: value} for i, value in enumerate(numbers, 1)]
+                    agent = {"name": "Sensor", "latest": samples[-1], "points": [{"observation": s} for s in samples]}
+                    with self.assertRaisesRegex(AssertionError, "expected report"):
+                        ordered_reports(agent)
+
+    def test_latest_cannot_fill_in_a_missing_tail_of_history(self) -> None:
+        agent = {"name": "Sensor", "latest": report("driver", 2), "points": [{"observation": report("driver", 1)}]}
+        with self.assertRaisesRegex(AssertionError, "expected report 2"):
+            ordered_reports(agent)
 
 
 class Hardware(unittest.TestCase):
@@ -26,34 +49,41 @@ class Hardware(unittest.TestCase):
 
     def test_shared_gpu_counters_require_fresh_valid_data_and_recover(self) -> None:
         self.addCleanup(self.sensors.change, "rm -f gb10")
-        self.sensors.gpu_sample(10, 90, 90000, 50)
+        self.sensors.gpu_sample(1, 90, 90000, 50)
         name = "Shared GPU readings"
-        with monitor(self.admin, name, self.sensors, gpu=True):
-            first = observe(self.admin, name)["latest"]
+        updates = {2: (0, 12345, 54.5), 4: (101, 19300, 62), 8: (84, 44250, 66)}
+        markers = {"thermal/thermal_zone7/temp": [tick * 1000 for tick in range(1, 9)]}
+        with self.sensors.sampled_counters(markers, pages=updates), \
+                monitor(self.admin, name, self.sensors, gpu=True):
+            reports = hardware_reports(self.admin, name, 9)
+            for item in reports[:8]:
+                self.assertEqual(item["measurements"]["system_celsius"], item["tick"])
+            first, _, current, _, partial, _, stale, _, restored = reports[:9]
             self.assertNotIn("gpu_pct", first["measurements"])
             self.assertNotIn("gpu_watts", first["measurements"])
-            self.sensors.gpu_sample(20, 0, 12345, 54.5)
-            current = observe(self.admin, name, first["sequence"],
-                              lambda m: m.get("gpu_pct") == 0)["latest"]
+            self.assertEqual(first["measurements"]["gpu_celsius"], 59.25)
+            self.assertEqual(current["measurements"]["gpu_pct"], 0)
             self.assertEqual(current["measurements"]["gpu_watts"], 12.345)
             self.assertEqual(current["measurements"]["gpu_celsius"], 54.5)
-            self.sensors.gpu_sample(30, 101, 19300, 62)
-            partial = observe(self.admin, name, current["sequence"],
-                              lambda m: m.get("gpu_watts") == 19.3)["latest"]
             self.assertNotIn("gpu_pct", partial["measurements"])
-            stale = observe(self.admin, name, partial["sequence"],
-                            lambda m: "gpu_watts" not in m)["latest"]
+            self.assertEqual(partial["measurements"]["gpu_watts"], 19.3)
+            self.assertEqual(partial["measurements"]["gpu_celsius"], 62)
+            self.assertNotIn("gpu_pct", stale["measurements"])
+            self.assertNotIn("gpu_watts", stale["measurements"])
             self.assertEqual(stale["measurements"]["gpu_celsius"], 59.25)
             self.assertIn("memory_available", stale["measurements"])
-            self.sensors.gpu_sample(40, 84, 44250, 66)
-            restored = observe(self.admin, name, stale["sequence"],
-                               lambda m: m.get("gpu_pct") == 84)["latest"]
+            self.assertEqual(restored["measurements"]["gpu_pct"], 84)
             self.assertEqual(restored["measurements"]["gpu_watts"], 44.25)
+            self.assertEqual(restored["measurements"]["gpu_celsius"], 66)
 
     def test_native_driver_first_sample_transfer_and_independent_reset(self) -> None:
         name = "Compute"
-        with monitor(self.admin, name, self.sensors, gpu=True):
-            first = observe(self.admin, name)["latest"]
+        counters = {
+            "infiniband/mlx5_0/ports/1/counters/port_rcv_data": [2097152, 2097152, 3145728, 2],
+            "net/en1/statistics/rx_bytes": [8388608, 8388608, 12582912, 12582912],
+        }
+        with self.sensors.sampled_counters(counters), monitor(self.admin, name, self.sensors, gpu=True):
+            first, second, transfer, reset = hardware_reports(self.admin, name, 4)[:4]
             self.assertEqual(first["sequence"], 1)
             values = first["measurements"]
             self.assertEqual(values["system_celsius"], 61.5)
@@ -67,23 +97,14 @@ class Hardware(unittest.TestCase):
             for item in network.values():
                 self.assertNotIn("rx_bps", item)
                 self.assertNotIn("tx_bps", item)
-            second = observe(self.admin, name, 1)["latest"]
             self.assertEqual(paths(second["measurements"])[FIRST]["rx_bps"], 0)
-            self.sensors.change("""
-                echo 3145728 > infiniband/mlx5_0/ports/1/counters/port_rcv_data
-                echo 12582912 > net/en1/statistics/rx_bytes
-            """)
-            transfer = observe(self.admin, name, second["sequence"],
-                               lambda sample: paths(sample)[FIRST].get("rx_bps", 0) > 0)["latest"]
             results = paths(transfer["measurements"])
             for key in (ETHERNET, FIRST):
                 self.assertAlmostEqual(results[key]["rx_bps"], 4 << 20, delta=0.25 * (4 << 20))
                 self.assertEqual(results[key]["tx_bps"], 0)
             self.assertEqual(results[SECOND]["rx_bps"], 0)
-            self.sensors.change("echo 2 > infiniband/mlx5_0/ports/1/counters/port_rcv_data")
-            reset = observe(self.admin, name, transfer["sequence"],
-                            lambda sample: "rx_bps" not in paths(sample)[FIRST])["latest"]
             results = paths(reset["measurements"])
+            self.assertNotIn("rx_bps", results[FIRST])
             self.assertEqual(results[FIRST]["tx_bps"], 0)
             self.assertEqual(results[ETHERNET]["rx_bps"], 0)
 
@@ -150,15 +171,18 @@ class Hardware(unittest.TestCase):
 
     def test_a_blocked_power_query_is_not_duplicated_and_late_results_are_discarded(self) -> None:
         name = "Slow power"
-        with monitor(self.admin, name, self.sensors, gpu=True, slow=True):
-            for sequence in (1, 2, 3):
-                latest = observe(self.admin, name, sequence - 1)["latest"]
-                self.assertEqual(latest["tick"], sequence)
-                self.assertNotIn("gpu_watts", latest["measurements"])
-                self.assertEqual(latest["measurements"]["gpu_pct"], 75)
-                self.assertEqual(latest["measurements"]["system_celsius"], 61.5)
-            fresh = observe(self.admin, name, 3)["latest"]["measurements"]
-            self.assertEqual(fresh["gpu_watts"], 32.125)
+        with monitor(self.admin, name, self.sensors, gpu=True, slow=True) as agent:
+            for item in hardware_reports(self.admin, name, 5):
+                values = item["measurements"]
+                if item["tick"] <= 4:
+                    self.assertNotIn("gpu_watts", values)
+                else:
+                    self.assertEqual(values["gpu_watts"], 32.125)
+                self.assertEqual(values["gpu_pct"], 75)
+                self.assertEqual(values["system_celsius"], 61.5)
+            events = docker("exec", agent.container, "ls", "/tmp").splitlines()
+            self.assertIn("power-finished", events)
+            self.assertNotIn("power-overlap", events)
 
     def restart_hub(self, now: int | None = None) -> None:
         self.hub.stop()
