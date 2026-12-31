@@ -18,38 +18,51 @@ Automatic addresses come from the engines the [process scan](peers.md#process-sc
 
 1. Gives an engine to the service with the same endpoint, or to a configured service that reaches the same wildcard listener.
 2. Registers a new endpoint for any other engine. When all eight places are taken it replaces the automatic service whose engine has been gone longest; a configured service or one whose engine is running is never replaced, and without a replaceable one the engine is not shown. A reused place starts empty with a new generation.
-3. Attaches each `llama-server` whose parent is an `ollama` or another `llama-server` to that parent as one of up to `8` runners. A runner is never a service of its own.
+3. Gives a container published on several ports to the first configured address among them, and withholds the other configured ones (`service_origin.duplicate`), so one engine never counts twice.
+4. Attaches each `llama-server` whose parent is an `ollama` or another `llama-server` to that parent as one of up to `8` runners. A runner is never a service of its own.
 
 A stopped automatic engine stays listed as unavailable until its place is needed.
 
 ## Identity
 
-An address receives no request other than `GET /v1/models` until its engine is known. `known_kind()` and `begin_read()` (`src/discovery/requests.blood`) decide in this order:
+An address receives no request other than `GET /v1/models`, or `GET /api/ps` for an Ollama process, until its engine is known and its answer fits. `known_kind()` and `begin_read()` (`src/discovery/requests.blood`) take the expected engine from the first of these that exists:
 
 | Evidence | Holds while |
 |---|---|
-| The process that owns the listener, from the process scan | The PID keeps its start time and the listening socket keeps its kernel cookie |
-| `owned_by` in the answer to `GET /v1/models`, through `identify_engine()` | The listening socket keeps its cookie and every answer belongs to that engine |
-| `kind` in `agent.json` | Always, unless the two above name another engine |
+| `owned_by` in the answer to `GET /v1/models`, through `identify_engine()` | The process and the listening socket stay the same and every answer belongs to that engine |
+| The process expected at the listener, from the process scan | The PID keeps its start time and the listening socket keeps its kernel cookie |
+| `kind` in `agent.json` | Always |
 
+`accept_confirmation()` then compares the first answer with the expected engine and sets `ServiceState.confirmed`:
+
+| First answer | Result |
+|---|---|
+| HTTP `200` with a list that names the expected engine or no known one, `401` or `403` | Confirmed |
+| HTTP `200` with a list that names another engine | Confirmed as that engine. The options and metrics port of the expected process do not apply to it |
+| Any other status below `500`, or a body that is not a list | Not the expected engine. Asked again after `15` ticks or when the socket changes. With `kind` in `agent.json` it counts as confirmed |
+| No answer, or `500` and above | An outage. Asked again on the next tick |
+
+- The agent cannot see which process owns a socket, because that needs access to other users' processes. The scan matches user, address and port, so the first question can reach another program of the same user that already holds the port. That program receives one `GET /v1/models` and nothing else.
 - An automatic address without its engine gets no request.
-- `/v1/models` is asked only at a configured address without a process and without `kind`. HTTP `200` without a known owner, or any other status below `500`, refuses the address: the next question comes after `15` ticks, or at once when its listening socket changes. No answer or a status of `500` and above is an outage and follows the backoff.
+- Without a process and without `kind`, `/v1/models` identifies a configured address. HTTP `200` without a known owner, or any other status below `500`, refuses the address: the next question comes after `15` ticks, or at once when its listening socket changes. No answer or a status of `500` and above is an outage and follows the backoff.
 - `check_engines()` (`src/discovery/native/discovery.c`) compares PIDs and cookies on every tick before any request. A difference withdraws the process at once and requests a new scan.
-- A reading that does not hold the engine's format clears an identity that came from an answer.
+- A failed reading, or one without the engine's format, ends the confirmation, the identity that came from an answer and any permission to read SGLang metrics.
+- A refused address starts a new generation without `kind`, so it never keeps the engine or model of the program before it.
+- `observe_engine()` (`src/discovery/native/listeners.c`) remembers the sockets of an engine across scans until the engine is located again. A separate metrics port is used only while its own socket is the first one seen for that process.
 - A changed process or socket clears every remembered fact of the service and rotates its generation.
 - The agent cannot see a process that takes over an address less than one tick after the check while the first process stays alive.
 
 ## Requests by engine
 
-`src/discovery/requests.blood` plans the requests of one service as pure functions: `begin_read()` gives the first ones and `accept_answer()` turns each answer into the next. `agent_request()` (`src/discovery/native/discovery.c`) accepts only the seven paths of its `resources` table and only the addresses of the service, its metrics port and its runners.
+`src/discovery/requests.blood` plans the requests of one service as pure functions: `begin_read()` gives the first ones and `accept_answer()` turns each answer into the next. `agent_request()` (`src/discovery/native/discovery.c`) accepts only the seven paths of its `resources` table, each only for the kinds listed there, and only the addresses of the service, its metrics port (`/metrics` alone) and its runners (`/slots` alone). It refuses `/slots` when the process is not visible or was started with `--no-slots` or `--sleep-idle-seconds`.
 
 | Kind | Each tick | Names, every 15 ticks or on change | Never requested |
 |---|---|---|---|
 | `vllm` | `/metrics`; `/v1/metrics` once after HTTP `404` or `501`, which makes the kind `nim-vllm` | `/v1/models` | |
-| `sglang` | `/v1/loads` until it names a version from `1.0.1`, then `/metrics` as for `vllm`, with `/v1/loads` every 15 ticks | `/v1/models` | `/metrics` before `1.0.1` or with an unknown version, `/health`, `/health_generate`, `/server_info` |
+| `sglang` | `/v1/loads` until it names a version from `1.0.1`, then `/metrics` as for `vllm`, with `/v1/loads` every 15 ticks, or before every `/metrics` when the process is not visible | `/v1/models` | `/metrics` before `1.0.1` or with an unknown version, `/health`, `/health_generate`, `/server_info` |
 | `tensorfold` | `/metrics` | `/v1/models` | |
 | `llamacpp` | `/slots` of the server, or of each runner of a router | `/v1/models` | `/metrics`, `/props` |
-| `ollama` | `/slots` of each runner, or `/metrics` without a visible runner | `/api/ps` | |
+| `ollama` | `/slots` of each runner, or `/metrics` without a visible runner or when every runner refuses with `401` or `403` | `/api/ps` | |
 | `trtllm` | `/prometheus/metrics` | `/v1/models` | `/metrics`, `/health_generate` |
 
 A known `nim-vllm` or `nim-sglang` starts with `/v1/metrics`. `/metrics` goes to the engine's own metrics port when its start command names a reachable one.
@@ -58,7 +71,7 @@ A service that is identified but not fully read is `available` with the readings
 
 | `limited` | Cause | Asked again |
 |---|---|---|
-| `metrics-off` | HTTP `404` or `501` from the metrics path; for SGLang also `401` or `403`, and it keeps the readings of `/v1/loads` | After 15 ticks |
+| `metrics-off` | HTTP `404` or `501` from the metrics path; for SGLang also `401`, `403` or a metrics port that another socket took over, and it keeps the readings of `/v1/loads` | After 15 ticks |
 | `slots-off` | `--no-slots`, or HTTP `404` or `501` from `/slots` | With the option, never; otherwise after 15 ticks |
 | `sleep-enabled` | `--sleep-idle-seconds`, or no runner that may be read | Never |
 | `upgrade` | SGLang older than `1.0.1`, with the readings of `/v1/loads`; or HTTP `404` or `501` from `/v1/loads` | `/v1/loads` each tick; without it, after 15 ticks |
@@ -68,7 +81,7 @@ A service that is identified but not fully read is `available` with the readings
 
 A refused address from `bindings` is sent as `available: false` with `limited: "denied"` and without `kind`. `127.0.0.1:8000` is then not reported, because an unrelated program may use it.
 
-An Ollama or a router with no model loaded, no runner and no other source of readings shows zero requests and zero tokens.
+An Ollama or a router with no model loaded, no runner and no other source of readings shows zero requests and zero tokens, for as long as its list can be read.
 
 ## Transport
 

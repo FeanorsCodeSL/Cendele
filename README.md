@@ -22,7 +22,7 @@ On a DGX Spark, the CPU and GPU share one unified memory pool, so every megabyte
 
 ## Supported drivers
 
-These DGX Spark drivers from NVIDIA’s 580 branch are read directly, without loading NVML:
+These DGX Spark drivers from NVIDIA’s 580 branch are read directly, without loading NVML. If the driver refuses that access, the agent falls back to NVML, and the card says so.
 
 `580.95.05`, `580.126.09`, `580.142`, `580.159.03`, `580.173.02`, `580.178.04`, `580.196.07` and `580.196.11`
 
@@ -153,11 +153,11 @@ Purge removes the `cendele` account only if Cendelë created it and it still ser
 
 ## Find a model
 
-Start your engines as usual. Each agent finds the [supported engines](#supported-engines) running on its own Spark, on any port and in or out of a container, and their models appear on the overview within a few seconds. Each row names the model, its engine and the Sparks it runs on. An agent follows up to eight model services at a time.
+Start your engines as usual. Each agent finds the [supported engines](#supported-engines) running on its own Spark, on any port their start command names and in or out of a container, and their models appear on the overview within a few seconds. Each row names the model, its engine and the Sparks it runs on. An agent follows up to eight model services at a time.
 
-The agent recognizes an engine by its start command and sends only requests that are safe for that engine. It never wakes a sleeping model and leaves unrelated programs alone.
+The agent recognizes an engine by its start command and sends only requests that are safe for that engine. It never wakes a sleeping model. An unrelated program that already holds an engine’s port receives at most a harmless question about which models it serves.
 
-If an engine isn’t found, for example because it starts through a custom script, add its address to `/etc/cendele/agent.json` on that Spark and restart the agent. `kind` is optional and tells the agent which engine to expect: `vllm`, `sglang`, `tensorfold`, `llamacpp`, `ollama`, `trtllm`, `nim-vllm` or `nim-sglang`.
+If an engine isn’t found, for example because it starts through a custom script or is an Ollama on a port other than 11434, add its address to `/etc/cendele/agent.json` on that Spark and restart the agent. `kind` is optional and tells the agent which engine to expect: `vllm`, `sglang`, `tensorfold`, `llamacpp`, `ollama`, `trtllm`, `nim-vllm` or `nim-sglang`.
 
 ```json
 {"bindings":[{"ip":"127.0.0.1","port":8100,"kind":"vllm"}],"coordination_port":29501}

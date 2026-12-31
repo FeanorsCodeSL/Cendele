@@ -35,7 +35,7 @@ Read this for NVIDIA driver identification, the two DGX Spark shared-page layout
 1. While the page is `PAGE_ON_TRIAL`, the `"gpu_pct"` probe advances `hardware_try_page` once per tick. All three GPU probes return empty, so `TGPU` supplies the GPU temperature.
 2. Each step reads the three counters at the positions of both layouts. `fits` accepts a layout when every stamp has advanced at least twice since it was first seen or last moved backward, utilization is in `[0, 100]`, power in `[0, 1e8]` mW, temperature in `[-273.15, 1000]` °C, and the power stamp is within 5 s of the utilization stamp.
 3. NVIDIA's open source does not state the unit of the driver clock. `fits` therefore scales the 5 s by the advance of the utilization stamp divided by the elapsed `CLOCK_MONOTONIC` time.
-4. Exactly one fitting layout makes the page `PAGE_READY`. Two fitting layouts, or none within 10 s, make it `PAGE_REFUSED`. `unmap_page` then releases the mapping and the driver handles. Only the trial step reads the page before `PAGE_READY`, under the `selection` lock, so no probe can be reading it.
+4. Exactly one fitting layout makes the page `PAGE_READY`. Two fitting layouts, or none within 10 s, make it `PAGE_REFUSED`. A step after 10 s refuses without reading the page. `unmap_page` then releases the mapping and the driver handles. Only the trial step reads the page before `PAGE_READY`, under the `selection` lock, so no probe can be reading it.
 
 ## Shared-page seqlock and freshness
 

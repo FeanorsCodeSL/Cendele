@@ -30,7 +30,7 @@ A deployment is one service, the connections it can own and the workers behind t
 
 - `takes_workers` admits `vllm`, `sglang` and `tensorfold`. Services of any other kind are always `independent`.
 - `worker_socket` accepts a socket of the worker Spark when `worker == true`, `worker_engine(socket.kind)` equals the engine of the service and `owns_connection` holds. A worker socket without `kind` counts as vLLM.
-- `head_socket` accepts a socket of the Serving Spark when `owns_connection` holds and its engine does not differ. The matching worker socket decides the engine. Without one, the `kind` of the head-side socket decides, and a socket without `kind` is accepted.
+- `head_socket` accepts a socket of the Serving Spark when `owns_connection` holds and its engine does not differ. The matching worker sockets decide the engine: one of them must name it. A connection reported for several engines counts once per engine. Without one, the `kind` of the head-side socket decides, and a socket without `kind` is accepted.
 - `owns_connection(service, near, far, near_port, far_port)` takes the ports from the side of the service. A service with `coordination` owns only connections where `near_port` equals it. A service without `coordination` owns a connection unless its own Spark declares `near_port`, the other Spark declares `far_port`, or `near_port >= 32768` while `far_port < 32768`, which shows that the other Spark listens.
 
 | Reports | Result |

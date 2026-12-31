@@ -9,7 +9,7 @@ Socket and process diagnostics run inside `inspect_links(bindings, count, deadli
 
 1. The deadline is `until = min(discovery_now() + 40 ms, deadline)`, where `agent_discover()` caps `deadline` at `240 ms` ([Local models and metrics](models.md#collection-flow-backoff-and-payload-cap)).
 2. `refresh_addresses()` walks `getifaddrs()` on the first tick, when a `NETLINK_ROUTE` socket subscribed to link, IPv4 and IPv6 address changes has a message, every `60` ticks otherwise, and on every tick when that socket cannot be opened. It keeps up to `128` addresses of interfaces with `IFF_UP`, without IPv6 link-local ones, to decide which services are local, and up to `32` unique non-loopback addresses in `addresses[]` for the report.
-3. `match_addresses()` sets `listener_evidence.local[i]` when the address of a service is an interface address, or a container address on a local bridge (`on_link`), and its port is not one of the [coordination ports](#coordination-ports-and-worker-kinds).
+3. `match_addresses()` sets `listener_evidence.local[i]` when the address of a service is an interface address, or a container address on a local bridge (`on_link`), and its port is neither the configured coordination port nor one that a serving process on this Spark names. A port that only a headless worker names belongs to another Spark, so a local service on it stays eligible.
 4. `identify_listeners()` asks the kernel which socket answers at each local service address, one exact lookup per service, and stores a value derived from its cookie in `listener_evidence.sockets[i]`. It is `0` when nothing listens. [Identity](models.md#identity) depends on it. A container address has none.
 5. `check_listeners()` dumps `TCP_LISTEN` for `AF_INET` and `AF_INET6` separately. `INET_DIAG_REQ_BYTECODE` filters to the ports in question before the row limit applies. It runs on every tick when two services share a port, because only then can they share a listener, and includes the ports of the services. Otherwise it runs every `4` ticks without peers and looks for a listener on a coordination port.
 6. `check_peers()` looks for coordination connections:
@@ -21,7 +21,7 @@ Socket and process diagnostics run inside `inspect_links(bindings, count, deadli
    - `TCP_ESTABLISHED` requires a coordination port on either end, a local address in `addresses[]`, and a remote address that is neither in `addresses[]` nor loopback. IPv4-mapped addresses become IPv4. Accepted rows fill `links[]`, `peers[]` and `peer_ports[]`, preferring the local port.
 9. An incomplete result withdraws every peer at once and schedules a search on the next tick.
 10. `inspect_workers()` runs last, with the time left before `until`. When a scan is due it calls [`scan_processes()`](#process-scan) and rebuilds the coordination ports. A changed set of ports, or a process that makes a group more likely than before, schedules a search for peers on the next tick. With peers present, `present_workers()` re-reads `/proc/<pid>/comm` of known workers only, one live process per engine kind, and `port_workers()` labels each peer.
-11. `agent_peer_data()` writes one line per address and one line per peer into an `8,192`-byte buffer read by `collect_peers()` (`src/discovery/local.blood`) into `Observation.addresses` and `Observation.peers`. A peer line is `"<local_ip> <local_port> <remote_ip> <remote_port> <0|1>"`, followed by the engine kind when exactly one kind fits. `collect_peers()` accepts five or six fields and sets `PeerEvidence.kind` from the sixth.
+11. `agent_peer_data()` writes one line per address and one line per peer into an `8,192`-byte buffer read by `collect_peers()` (`src/discovery/local.blood`) into `Observation.addresses` and `Observation.peers`. A peer line is `"<local_ip> <local_port> <remote_ip> <remote_port> <0|1>"`, followed by the engine kind of the worker. A connection that several kinds could own gets one line per kind while the report stays within 32 peers. `collect_peers()` accepts five or six fields and sets `PeerEvidence.kind` from the sixth.
 
 ## Process scan
 
@@ -84,7 +84,7 @@ The agent watches up to four ports: the configured one (default `29501`, set thr
 | `sglang` | `comm` starting with `sglang::sched`, ignoring case |
 | `tensorfold` | A recognised `tensorfold` process |
 
-`port_workers()` decides which kinds have a live worker for a peer's port. A port named by a start command counts only workers of that kind. Any other port counts the kinds that no start command claims, then a TensorFold process without a coordination port, then every present kind. `worker` is true when at least one kind remains; `kind` is sent when exactly one does.
+`port_workers()` decides which kinds have a live worker for a peer's port. A port named by a start command counts only workers of that kind. Any other port counts the kinds that no start command claims, then a TensorFold process without a coordination port, then every present kind. `worker` is true when at least one kind remains, and every remaining kind is sent as a peer of its own.
 
 ## Listener selection
 
