@@ -7,7 +7,7 @@ Mapped User Stories: US-01 in [spec](../spec.md).
 
 ## Scope
 
-scripts/harness.py, tests/cases/INST-01.py, engineering governance documents. Retain check=True for prerequisites. Exercise normal, multiple suite failures, abort, single and live results. Audit remaining case and live files and reconcile all shared documentation. Specifically own the additional HUB-01, HOST-03, LIVE-02, RATE-01/02, GROUP-02, COST-01 reviews. Verify shared support impact and repeat affected local live journeys.
+scripts/harness.py, tests/cases/INST-01.py, engineering governance documents. Retain check=True for prerequisites. Exercise normal, multiple suite failures, abort, single and live results. Audit remaining case and live files and reconcile all shared documentation. Also fix the confirmed delayed reader in tests/live/LIVE-02.py. Preserve the 3–5 s and 10–12 s warning windows through rendered browser events. Verify delayed and normal live journeys, plus the LIVE-02 deterministic suite. Specifically own the additional HUB-01, HOST-03, LIVE-02, RATE-01/02, GROUP-02, COST-01 reviews. Verify shared support impact and repeat affected local live journeys.
 
 ## Verification
 
@@ -19,4 +19,4 @@ Use the isolated worktree and its own Docker image tags, random ports and dispos
 
 ## Documents to update
 
-docs/specification/engineering/README.md, docs/agents/verify.md, docs/adr/1103-test-reliability.md, docs/adr/README.md, docs/specification/engineering/stories/install.md, docs/specification/stories.md.
+docs/specification/engineering/README.md, docs/agents/verify.md, docs/adr/1103-test-reliability.md, docs/adr/README.md, docs/specification/engineering/stories/install.md, docs/specification/stories.md, docs/specification/hardware/README.md.

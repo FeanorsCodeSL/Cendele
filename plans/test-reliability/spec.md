@@ -20,7 +20,7 @@ After shared setup, deterministic `all` must run every selected suite once in or
 
 Require a failing control before each repair and negative cases that still detect real faults. Use event, identity and history evidence independent of the value under test. Keep strict deadlines, ordered reports, intentional gaps and real integration boundaries. Preserve warning behavior for stopped engines. Leave unproven hypotheses unchanged and report remaining risks.
 
-Keep permanent deterministic controls for new selection rules within the relevant existing suites. The lock ticket may observe entry into SQLite's busy handler under `CENDELE_TESTING` only. Release builds must have no signal. Test the real lock, including the over-one-second wait inside the 1500 ms budget. Distinguish Docker startup from request time. The runner ticket owns all shared documentation, final integration reconciliation, and audit of the other seven suites and their live journeys. Give each worktree distinct Docker tags. Run affected local journeys based on actual use of changed helpers, including transitive uses. No live journey calls the test-only lock holder.
+Keep permanent deterministic controls for new selection rules within the relevant existing suites. The lock ticket may observe entry into SQLite's busy handler under `CENDELE_TESTING` only. Synchronize with the Hub timer so background pairing maintenance cannot signal a request. Release builds must have no signal. Test the real lock, including the over-one-second wait inside the 1500 ms budget. Distinguish Docker startup from request time. The runner ticket owns all shared documentation, final integration reconciliation, and audit of the other seven suites and their live journeys. Give each worktree distinct Docker tags. Run affected local journeys based on actual use of changed helpers, including transitive uses. No live journey calls the test-only lock holder.
 
 ## Story Verification Matrix
 
@@ -31,7 +31,7 @@ Each row requires `python scripts/docs/check_knowledge_base.py` exit 0. Coordina
 | US-01 | Runner controls covering clean exit, two failures with later success, setup error, interrupt, single and live exits. INST-01 workflow checks. | n/a — covered by automated tests |
 | US-02 | HOST-01 and HOST-02. Late polls, missing and out-of-order reports, counter transitions, withheld and fresh power, uninterrupted fallbacks and exact trial boundary. | Affected local journeys if shared live fixtures change |
 | US-03 | FIND-01 and FIND-02. Initial and late polls, incorrect cadence, wrong listener and address family, cold proxy, stable refusal and replacement. | FIND-02 for shared engine fixtures, FIND-01 if affected |
-| US-04 | VIEW-01, VIEW-02 and LIVE-01. Partial then complete same-second reports, genuine omissions, wrong reports, 900-slot eviction and delayed setup. | LIVE-01 two tabs before and after eviction and restart, affected VIEW journeys if shared code changes |
+| US-04 | VIEW-01, VIEW-02, LIVE-01 and LIVE-02. Partial then complete same-second reports, genuine omissions, wrong reports, 900-slot eviction and delayed setup. | LIVE-02 capture the first rendered missing, stale and offline transitions even on a delayed poll. LIVE-01 two tabs before and after eviction and restart, affected VIEW journeys if shared code changes |
 | US-05 | HUB-02, PAIR-01 and GROUP-01. Check delayed request start, actual contention, release and exhaustion. Retain status, latency and persistence contracts. | n/a — covered by automated tests |
 
 ## Out of Scope
