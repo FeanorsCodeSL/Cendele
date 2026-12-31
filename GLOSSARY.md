@@ -86,6 +86,18 @@ _Avoid_: session (the agent-to-Hub reporting generation or browser login)
 
 ### Inference
 
+**Engine**:
+The program that serves a model, such as vLLM, SGLang or Ollama. One Spark can run several.
+_Avoid_: model (what the engine serves), service (one endpoint of an engine)
+
+**In progress**:
+Requests an engine is working on now, including those whose prompt it is still reading.
+_Avoid_: active (ambiguous with GPU activity)
+
+**Averaged speed**:
+Tokens of requests finished in the last minute divided by 60 seconds, shown for an engine that counts tokens only when a request finishes.
+_Avoid_: generation rate (measured while tokens are generated)
+
 **Time to first token**:
 Elapsed time from a request to its first generated token. The dashboard estimates the 95th percentile over one uninterrupted minute when at least 20 first tokens arrive within bounded latency intervals.
 _Avoid_: latency (ambiguous with total request duration or network round-trip time)
