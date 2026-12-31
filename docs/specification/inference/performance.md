@@ -25,7 +25,7 @@ Read this for how the Hub derives per-engine and per-service generation rates, o
 | Reading | Missing counts as partial, except when |
 |---|---|
 | `tokens_per_second` | the engine is `averaged` |
-| `waiting` | the service `kind` is `llamacpp`, which never gives a queue |
+| `waiting` | the service `kind` is `llamacpp`, which never gives a queue, or `ollama` without `completed`, because its runners give none |
 | `running` | the service has no `kind` and none of its engines sends `running`, which identifies an agent that predates the reading |
 
 `average_tokens_per_second` never affects `partial`: an averaged engine has its count and waits for a full minute. A missing `completed` leaves the engine neither live nor averaged, so it is `partial`. KV cache and first-token readings have no total and never affect `partial`. An absent `kind` means `vllm`.

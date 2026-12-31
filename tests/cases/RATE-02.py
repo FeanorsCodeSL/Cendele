@@ -9,6 +9,7 @@ VLLM = "127.0.0.1:8000"
 LLAMA = "127.0.0.1:9931"
 TRTLLM = "127.0.0.1:8355"
 OLLAMA = "127.0.0.1:11434"
+SGLANG = "127.0.0.1:30000"
 TENSORFOLD = "127.0.0.1:8080"
 
 
@@ -104,17 +105,25 @@ class UnifiedNumbers(HistoryCase):
 
     def test_a_missing_reading_differs_from_one_the_engine_never_gives(self) -> None:
         gauge = {"scope": "0", "tokens": 100, "running": 1}
-        self.send(1, served("ollama", 11434, gauge), served("llamacpp", 9931, gauge))
-        view = self.send(2, served("ollama", 11434, gauge), served("llamacpp", 9931, gauge))
-        self.assertTrue(view[OLLAMA]["partial"])
-        self.assertFalse(view[LLAMA]["partial"])
+        services = [served("ollama", 11434, gauge), served("llamacpp", 9931, gauge)]
+        self.send(1, *services)
+        whole = self.send(2, *services)
+        self.assertFalse(whole[OLLAMA]["partial"])
+        self.assertFalse(whole[LLAMA]["partial"])
+        self.assertFalse(whole["totals"]["partial"])
+        services.append(served("sglang", 30000, gauge))
+        self.send(3, *services)
+        view = self.send(4, *services)
+        self.assertTrue(view[SGLANG]["partial"])
         self.assertTrue(view["totals"]["partial"])
         self.browser.visit()
-        services = self.cards(2)["services"]
-        self.assertEqual(services[OLLAMA]["engines"]["0"]["waiting"], "Unavailable")
+        services = self.cards(4)["services"]
+        self.assertEqual(services[SGLANG]["engines"]["0"]["waiting"], "Unavailable")
+        self.assertEqual(services[OLLAMA]["engines"]["0"]["waiting"], "Not reported")
+        self.assertEqual(services[OLLAMA]["engines"]["0"]["p95"], "Not reported")
         self.assertEqual(services[OLLAMA]["engines"]["0"]["cache"], "Not reported")
         self.assertEqual(services[LLAMA]["engines"]["0"]["waiting"], "Not reported")
-        empty = self.send(3, served("sglang", 30000))
+        empty = self.send(5, served("sglang", 30000))
         self.assertTrue(empty["totals"]["partial"])
         self.assertIsNone(empty["totals"]["tokens_per_second"])
 
@@ -152,17 +161,19 @@ class UnifiedNumbers(HistoryCase):
         kinds = ["vllm", "sglang", "tensorfold", "llamacpp", "ollama", "trtllm", "nim-vllm", "nim-sglang", None]
         fields = ["tokens_per_second", "average_tokens_per_second", "running", "waiting", "cache_pct",
                   "first_count", "p95_ms"]
-        labels, missing = self.browser.script("""
+        labels, missing, averaged = self.browser.script("""
             const [kinds, fields] = arguments
             const {engineLabel, reported} = window.cendele
-            return [kinds.map(engineLabel), kinds.map(kind => fields.filter(field => !reported(kind, field)))]
+            return [kinds.map(engineLabel), kinds.map(kind => fields.filter(field => !reported(kind, field))),
+                    fields.filter(field => !reported("ollama", field, true))]
         """, kinds, fields)
         self.assertEqual(labels, ["vLLM", "SGLang", "TensorFold", "llama.cpp", "Ollama", "TensorRT-LLM",
                                   "NIM (vLLM)", "NIM (SGLang)", "vLLM"])
         average = ["average_tokens_per_second"]
         self.assertEqual(missing, [
             average, average, average, [*average, "waiting", "cache_pct", "first_count", "p95_ms"],
-            ["cache_pct"], ["tokens_per_second"], average, average, average])
+            ["waiting", "cache_pct", "first_count", "p95_ms"], ["tokens_per_second"], average, average, average])
+        self.assertEqual(averaged, ["tokens_per_second", "cache_pct"])
         earlier = self.browser.script("""
             const state = window.cendele
             const current = state.snapshot

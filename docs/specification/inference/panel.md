@@ -16,16 +16,17 @@ Read this for how the Hub renders the inference panel shell and how the browser 
 `src/inference/assets/inference.js` is the only browser home of engine names and of the readings an engine kind never gives. It assigns two functions to `window.cendele` on `/` and `/sparks/{agentId}`; other scripts call them while rendering, after `inference.js` has run.
 
 - `window.cendele.engineLabel(kind)` returns `vLLM`, `SGLang`, `TensorFold`, `llama.cpp`, `Ollama`, `TensorRT-LLM`, `NIM (vLLM)` or `NIM (SGLang)`. `null` or `undefined` gives `vLLM`; any other value gives `Unknown engine`.
-- `window.cendele.reported(kind, field)` returns `false` when the engine kind never gives `field`, a name of `InferenceEngine` ([Snapshot schema](performance.md#snapshot-schema)). A `null` value is shown as `Not reported` when it returns `false` and as `Unavailable` when it returns `true`.
+- `window.cendele.reported(kind, field, averaged = false)` returns `false` when the engine kind never gives `field`, a name of `InferenceEngine` ([Snapshot schema](performance.md#snapshot-schema)). A `null` value is shown as `Not reported` when it returns `false` and as `Unavailable` when it returns `true`.
 
 | Kind | Fields for which `reported` is `false` |
 |---|---|
 | `llamacpp` | `waiting`, `cache_pct`, `first_count`, `p95_ms`, `average_tokens_per_second` |
-| `ollama` | `cache_pct` |
+| `ollama` read through its runners | `waiting`, `cache_pct`, `first_count`, `p95_ms` |
+| `ollama` with `averaged` | `tokens_per_second`, `cache_pct` |
 | `trtllm` | `tokens_per_second` |
 | every other kind | `average_tokens_per_second` |
 
-`reported("ollama", "tokens_per_second")` is `true` because Ollama has live speed through its runners. Check `averaged` on the service or engine first: when it is `true`, live speed is `Not reported`.
+Pass the `averaged` value of the service or engine: Ollama gives a queue and first tokens only through its `/metrics`, which counts finished requests, and an averaged reading of any kind has no live speed.
 
 ## Render cards and totals
 

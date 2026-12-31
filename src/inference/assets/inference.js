@@ -23,23 +23,26 @@
         ollama: ["cache_pct"],
         trtllm: ["tokens_per_second"]
     })
+    const slotReads = ["waiting", "first_count", "p95_ms"]
 
     function engineLabel(kind) {
         const key = kind ?? "vllm"
         return Object.hasOwn(engines, key) ? engines[key] : "Unknown engine"
     }
 
-    function reported(kind, field) {
+    function reported(kind, field, averaged = false) {
         const key = kind ?? "vllm"
         if (field === "average_tokens_per_second") return averaging.includes(key)
+        if (averaged && field === "tokens_per_second") return false
+        if (!averaged && key === "ollama" && slotReads.includes(field)) return false
         return !(Object.hasOwn(unreported, key) && unreported[key].includes(field))
     }
 
     state.engineLabel = engineLabel
     state.reported = reported
 
-    function absent(kind, field) {
-        return reported(kind, field) ? "Unavailable" : "Not reported"
+    function absent(kind, field, averaged) {
+        return reported(kind, field, averaged) ? "Unavailable" : "Not reported"
     }
 
     function amount(count, unit, name, missing) {
@@ -110,18 +113,18 @@
             target.toggleAttribute("data-warning", stale)
         }
         function value(key, field) {
-            return engine[field] == null ? absent(kind, field) : state.seriesValue(key, engine[field])
+            return engine[field] == null ? absent(kind, field, engine.averaged) : state.seriesValue(key, engine[field])
         }
-        show("rate", engine.averaged ? "Not reported" : value("tokens_per_second", "tokens_per_second"), "tokens")
+        show("rate", value("tokens_per_second", "tokens_per_second"), "tokens")
         show("average", engine.averaged && engine.average_tokens_per_second == null ? "Insufficient data"
             : value("average", "average_tokens_per_second"), "completed")
         card.querySelector("[data-average]").parentElement.hidden = !engine.averaged && reported(kind, "tokens_per_second")
         show("running", value("running", "running"), "running")
-        show("waiting", engine.waiting == null ? absent(kind, "waiting") : engine.waiting + " waiting", "waiting")
+        show("waiting", engine.waiting == null ? absent(kind, "waiting", engine.averaged) : engine.waiting + " waiting", "waiting")
         show("cache", value("cache_pct", "cache_pct").replace(" %", "%"), "cache")
         const count = engine.first_count
         const insufficient = count == null || count < 20
-        const measuresFirst = reported(kind, "p95_ms")
+        const measuresFirst = reported(kind, "p95_ms", engine.averaged)
         show("p95", !measuresFirst ? "Not reported" : insufficient ? "Insufficient data"
             : state.seriesValue("first_token_ms", engine.p95_ms), "buckets")
         card.querySelector("[data-first-count]").textContent = !measuresFirst ? "" : count == null ? "Count unavailable"

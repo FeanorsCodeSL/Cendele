@@ -108,15 +108,17 @@ pub fn inference_services(id: str, sample: Observation, history: Vec<Observation
         }
         let scopes = Set.new<str>()
         let sends_running = service.kind.is_some()
+        let sends_waiting = service.kind != .Some("llamacpp") && service.kind != .Some("ollama")
         for source in sample.services {
             if source.endpoint != service.endpoint || source.generation != service.generation { continue }
             for engine in source.engines {
                 sends_running = sends_running || engine.running.is_some()
+                if service.kind == .Some("ollama") && engine.completed.is_some() { sends_waiting = true }
                 if !scopes.insert(engine.scope.clone()) { continue }
                 row.engines.push(inference_reading(history, sample, service, engine.scope))
             }
         }
-        inference_service_sum(mut row, service.kind != .Some("llamacpp"), sends_running)
+        inference_service_sum(mut row, sends_waiting, sends_running)
         results.push(row)
     }
     results

@@ -26,6 +26,8 @@ test "RATE-02 a reading the engine never gives leaves totals whole and a missing
     assert complete.waiting == .Some(4)
     assert complete.averaged == 0
     assert !complete.partial
+    assert !unified_row("a", .Some("ollama"), slots.clone()).partial
+    assert unified_row("a", .Some("ollama"), Engine { scope: "0", completed: .Some(9), running: .Some(1) }).partial
     let missing = unified_totals([unified_row("a", .Some("sglang"), slots)])
     assert missing.tokens_per_second == .Some(30)
     assert missing.waiting == .None
