@@ -124,7 +124,7 @@ class DriverSelection(unittest.TestCase):
         self.check_library_fallback("Unreadable page", driver(UNLISTED, "nvml", "unverified"))
 
     def test_the_trial_accepts_a_page_before_its_limit_and_refuses_it_at_the_limit(self) -> None:
-        self.assertEqual(verify_trial_limit(), [
+        self.assertEqual(verify_trial_limit(self.sensors), [
             "a_page_that_fits_just_before_the_limit_is_used",
             "a_page_that_fits_at_the_limit_is_refused",
             "a_frozen_page_is_refused_at_the_limit",

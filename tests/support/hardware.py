@@ -229,14 +229,16 @@ class Sensors:
             self.change("rm -f gb10")
 
 
-def verify_trial_limit() -> list[str]:
+def verify_trial_limit(sensors: Sensors) -> list[str]:
     root = Path(__file__).resolve().parents[2]
     compiler = docker("build", "--quiet", "--target", "driver-headers", "-f", "deploy/hub/Dockerfile", ".")
     headers = " ".join(f"-I/driver{path}" for path in (
         "", "/src/common/sdk/nvidia/inc", "/src/common/inc", "/src/nvidia/arch/nvalloc/unix/include"))
     return docker(
-        "run", "--rm", "--network", "none", "--tmpfs", "/sys/class", "-v", f"{root / 'src/hardware/native'}:/native:ro",
-        "-v", f"{root / 'tests/native/hardware'}:/cases:ro", compiler, "sh", "-ec",
+        "run", "--rm", "--network", "none",
+        "-v", f"{sensors.volume}:/fixture", "-v", f"{sensors.volume}:/sys/class:ro",
+        "-v", f"{root / 'src/hardware/native'}:/native:ro", "-v", f"{root / 'tests/native/hardware'}:/cases:ro",
+        compiler, "sh", "-ec",
         f"clang -Wall -Wextra -Werror -DCENDELE_GB10 -DCENDELE_TESTING -I/native {headers} "
         "/native/gb10.c /cases/trial.c -o /tmp/trial && /tmp/trial",
     ).splitlines()

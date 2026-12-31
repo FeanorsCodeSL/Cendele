@@ -27,8 +27,11 @@ enum driver_support hardware_driver_support(void) {
 static void write_page(uint64_t stamp) {
     const size_t counters[] = {GB10_UTILIZATION, GB10_LAYOUT2_POWER, GB10_TEMPERATURE};
     const uint32_t value = 31;
-    int page = open("/sys/class/gb10", O_CREAT | O_WRONLY, 0600);
-    assert(page >= 0 && ftruncate(page, GB10_LAYOUT2_SIZE) == 0);
+    int page = open("/fixture/gb10", O_CREAT | O_WRONLY, 0600);
+    if (page < 0 || ftruncate(page, GB10_LAYOUT2_SIZE) != 0) {
+        perror("prepare /fixture/gb10");
+        _exit(1);
+    }
     for (size_t i = 0; i < sizeof counters / sizeof *counters; ++i) {
         assert(pwrite(page, &stamp, sizeof stamp, (off_t)counters[i]) == sizeof stamp);
         assert(pwrite(page, &value, sizeof value, (off_t)(counters[i] + GB10_VALUE)) == sizeof value);
