@@ -28,7 +28,7 @@ Each row requires `python scripts/docs/check_knowledge_base.py` exit 0. Coordina
 
 | Story ID | Automated Tests (Happy Path + Edge Cases) | Live E2E Check |
 |---|---|---|
-| US-01 | Runner controls covering clean exit, two failures with later success, setup error, interrupt, single and live exits. INST-01 workflow checks. | n/a — covered by automated tests |
+| US-01 | Runner controls covering clean exit, two failures with later success, setup error, interrupt, single and live exits. INST-01 workflow checks. Exercise the Windows Docker shim in a non-ASCII path. | n/a — covered by automated tests |
 | US-02 | HOST-01 and HOST-02. Late polls, missing and out-of-order reports, counter transitions, withheld and fresh power, uninterrupted fallbacks and exact trial boundary. | Affected local journeys if shared live fixtures change |
 | US-03 | FIND-01 and FIND-02. Initial and late polls, incorrect cadence, wrong listener and address family, cold proxy, stable refusal and replacement. | FIND-02 for shared engine fixtures, FIND-01 if affected |
 | US-04 | VIEW-01, VIEW-02, LIVE-01 and LIVE-02. Partial then complete same-second reports, genuine omissions, wrong reports, 900-slot eviction and delayed setup. | LIVE-02 capture the first rendered missing, stale and offline transitions even on a delayed poll. LIVE-01 two tabs before and after eviction and restart, affected VIEW journeys if shared code changes |
