@@ -1,7 +1,7 @@
 # Local models and metrics
 [Discovery](README.md) · [System specification](../README.md)
 
-Read this for how the Spark agent builds its local vLLM binding allowlist, scrapes `/metrics` and `/v1/models`, parses Prometheus series, filters display names, rotates service generations, caps `Observation.services` at 40 KiB, and renders the Hub `Served models` panel. Shared wire types (`ServiceEvidence`, `Engine`, `Bucket`) and Blood extension hooks are owned by [Shared wire, hook, and browser contracts](../registration/contracts.md); socket and `/proc` worker inspection live in [Coordination peer and worker checks](peers.md).
+Read this for how the Spark agent builds its local vLLM binding allowlist, scrapes `/metrics` and `/v1/models`, parses the response bodies of each inference engine, filters display names, rotates service generations, caps `Observation.services` at 40 KiB, and renders the Hub `Served models` panel. Shared wire types (`ServiceEvidence`, `Engine`, `Bucket`) and Blood extension hooks are owned by [Shared wire, hook, and browser contracts](../registration/contracts.md); socket and `/proc` worker inspection live in [Coordination peer and worker checks](peers.md).
 
 ## Local binding allowlist and transport
 
@@ -36,21 +36,64 @@ Per-tick collection runs through `begin_discovery()` and `collect_discovery()` (
 `parse_metrics()` (`src/discovery/metrics.blood`) reads `/metrics` line by line and skips lines exceeding `2,048` bytes.
 
 - `process_start_time_seconds <value>`: parses a finite float in `(0.0, 99999999999.0]` into `ServiceMetrics.start`.
-- Only two-field lines starting with `vllm:` whose metric name matches one of `vllm:generation_tokens_total`, `vllm:num_requests_waiting`, `vllm:kv_cache_usage_perc`, `vllm:time_to_first_token_seconds_count`, or `vllm:time_to_first_token_seconds_bucket` are processed.
+- Only two-field lines starting with `vllm:` whose metric name matches one of `vllm:generation_tokens_total`, `vllm:num_requests_running`, `vllm:num_requests_waiting`, `vllm:kv_cache_usage_perc`, `vllm:time_to_first_token_seconds_count`, or `vllm:time_to_first_token_seconds_bucket` are processed.
 - `labels()` rejects duplicate label keys, unquoted values, values containing `"` or `\`, and any key outside `model_name`, `engine`, and `le`. `model_name` is retained only when `display_name()` accepts it (an unsafe `model_name` leaves `labels.model` empty without discarding the metric line); `engine` must parse as `u64` (omitted `engine` defaults to `"service"`); a non-empty `le` label is rejected on any metric other than `vllm:time_to_first_token_seconds_bucket` (`le=""` is accepted).
 - Encountering a 17th distinct engine scope (`index >= 16`) or two conflicting valid `model_name` labels aborts the entire parse and returns empty `ServiceMetrics`.
-- `vllm:kv_cache_usage_perc` accepts finite floats in `[0.0, 1.0]`; differing duplicate values mark `series.conflict = true`. The four integer-valued metrics require exact integers in `[0, 9007199254740991]` (`2^53 - 1`, `unsigned_count()`). Differing duplicate `vllm:generation_tokens_total`, `vllm:num_requests_waiting`, or `vllm:time_to_first_token_seconds_count` values mark `series.conflict = true`.
+- `vllm:kv_cache_usage_perc` accepts finite floats in `[0.0, 1.0]`; differing duplicate values mark `series.conflict = true`. The five integer-valued metrics require exact integers in `[0, 9007199254740991]` (`2^53 - 1`, `unsigned_count()`). Differing duplicate `vllm:generation_tokens_total`, `vllm:num_requests_running`, `vllm:num_requests_waiting`, or `vllm:time_to_first_token_seconds_count` values mark `series.conflict = true`.
 - `accept_bucket()` accepts `le="+Inf"` (`upper_seconds: .None`) and finite positive `le` bounds up to `128` buckets per engine; duplicate bounds must carry equal counts. `complete_buckets()` sorts finite bounds ascending with `+Inf` last and requires `first_count`, at least 2 buckets, non-decreasing cumulative counts `<= first_count`, and a `+Inf` count equal to `first_count`. Any invalid or incomplete histogram clears `engine.buckets` while preserving throughput, queue, and cache readings on that engine.
-- Finalization returns empty `engines` when no non-conflicted engine has at least one populated scalar field (`tokens`, `waiting`, `cache`, `first_count`). When at least one valid non-conflicted engine exists, valid engines are emitted first in appearance order followed by each conflicted engine scope with all scalar fields `.None` and empty `buckets`, so downstream overview latency/cache reads stay anchored on a healthy engine while inference withholds conflicted readings and marks service and cluster totals `partial: true`. Non-conflicted engines whose four scalar fields are all `.None` are omitted.
+- Finalization returns empty `engines` when no non-conflicted engine has at least one populated scalar field (`tokens`, `running`, `waiting`, `cache`, `first_count`). When at least one valid non-conflicted engine exists, valid engines are emitted first in appearance order followed by each conflicted engine scope with all scalar fields `.None` and empty `buckets`, so downstream overview latency/cache reads stay anchored on a healthy engine while inference withholds conflicted readings and marks service and cluster totals `partial: true`. Non-conflicted engines whose five scalar fields are all `.None` are omitted.
+
+## Engine readers
+
+`src/discovery/engines.blood` holds pure functions that turn one response body into the common form. They perform no I/O and keep no state of their own: history lives in the `LiveCounters` the caller passes, which `ServiceState.live` carries per service. `read_services()` calls `parse_metrics()` directly.
+
+| Function | Result |
+|---|---|
+| `identify_engine(inventory: str, server: str) -> str` | The kind that every `data[].owned_by` of a `/v1/models` body names (`vllm`, `sglang`, `tensorfold`, `llamacpp`, or `tensorrt_llm` as `trtllm`), otherwise `""`. A `Server` header of `llama.cpp` or `TensorFold` that disagrees with the owner gives `""`; the header alone identifies nothing. |
+| `read_engine(kind: str, path: str, body: str, mut live: LiveCounters) -> ServiceMetrics` | The readings of one body. A path outside the table below, or a body over `262,144` bytes, gives no reading. |
+| `engine_names(kind: str, body: str) -> Vec<str>` | Up to `16` unique names accepted by `display_name()`, from `data[].id`, or for `ollama` from `models[].name` of `/api/ps` in alphabetical order. A body over `65,536` bytes gives none. |
+
+`ServiceMetrics` also carries `kind`; `recognised` (the body holds the kind's prefix, or decodes as the expected JSON); `counting` (which counter supplies `tokens` or `completed`, empty when none does); and, from `/v1/loads`, `version` and `limited`.
+
+| Kind and path | `tokens` or `completed` | Running, waiting | Cache | First token |
+|---|---|---|---|---|
+| `vllm`, `nim-vllm`: `/metrics`, `/v1/metrics` | [Metrics parsing](#metrics-parsing) | same | same | same |
+| `sglang`, `nim-sglang`: `/metrics`, `/v1/metrics` | `tokens`: `sglang:realtime_tokens_total{mode="decode"}` | `sglang:num_running_reqs`, `sglang:num_queue_reqs` | `sglang:token_usage` | `sglang:time_to_first_token_seconds` |
+| `sglang`, `nim-sglang`: `/v1/loads` | none | `num_running_reqs`, `num_waiting_reqs` | `token_usage` | none |
+| `tensorfold`: `/metrics` | `tokens`: `tensorfold:scheduler_tokens_total{mode="decode"}`, otherwise accumulated increases of `tensorfold:generation_tokens_total` + `tensorfold:generation_tokens_running` | `tensorfold:num_requests_running`, `tensorfold:num_requests_waiting` | `(capacity - available - reclaimable) / capacity` of `tensorfold:kv_pool_*_tokens{pool="main"}` | `tensorfold:time_to_first_token_seconds` |
+| `llamacpp`, `ollama`: `/slots` | `tokens`: accumulated increases of `next_token[0].n_decoded` | slots with `is_processing`; no waiting | none | none |
+| `ollama`: `/metrics` | `completed`: `ollama_completion_tokens_total` | `ollama_requests_running`, `ollama_requests_waiting` | none | `ollama_time_to_first_token_seconds` |
+| `trtllm`: `/prometheus/metrics` | `completed`: `trtllm_generation_tokens_total` | `trtllm_num_requests_running`, `trtllm_num_requests_waiting` | `trtllm_kv_cache_utilization` | `trtllm_time_to_first_token_seconds` |
+
+`completed` counts tokens of finished requests only, so it never appears as `tokens`. A reading the body does not give is `.None`, never zero. Every kind other than vLLM reports one engine with scope `service`.
+
+Prometheus bodies of kinds other than vLLM follow these rules:
+
+- The body must end with a newline. One line of a listed metric that exceeds `2,048` bytes, has malformed labels or has a value that is not a number discards the whole body, as do two safe model names that differ or more than `4,096` listed samples. Lines of other metrics and other prefixes are ignored.
+- A count that is not an exact integer in `[0, 2^53 - 1]`, a cache fraction outside `[0.0, 1.0]`, or two values for the same reading withholds that reading alone.
+- Labels are closed for `tensorfold`, `ollama` and `trtllm`: a label the engine does not document withholds the reading it marks. SGLang accepts operator-defined labels and never keeps their values.
+- SGLang and TensorRT-LLM `dp_rank` series are parts of one engine: counts add and the fullest cache is shown. Within a `dp_rank`, the series with the lowest `pp_rank`, then `tp_rank`, counts.
+- An SGLang gauge or token counter with a non-empty `priority` label is a share of the `priority=""` total and is skipped. First-token series have no such total, because each request is recorded under its own priority, so they add across `priority`, `is_streaming` and operator-defined labels.
+- TensorRT-LLM repeats gauges per `pid`. Copies that agree give the reading; copies that differ withhold it.
+- The model name comes from the `model_name` label, or for TensorFold from `model` on `tensorfold:server_info`. TensorFold's start time is `tensorfold:process_start_time_seconds`. Its `kv_cache_usage_perc` describes single streams and is not read.
+
+Accumulated counters:
+
+- The first body sets the starting point and gives `0`. The counter never falls. Beyond `2^53 - 1` it is withheld.
+- A slot adds the growth of `n_decoded` while `id` and `id_task` stay the same, and the full `n_decoded` when another task holds it. Tokens produced between the last read of a request and its release are not seen.
+- A slot body is refused without touching the history when it is not a list of `1` to `256` slots with unique `id`, has more than `64` slots in progress, or has a slot in progress without `id_task`, without exactly one `next_token` entry, or with `n_decoded` above `2^31 - 1`.
+- When the TensorFold sum falls, as after a cancelled request, `tokens` is withheld for that read and counting resumes from the lower sum. The two parts are written microseconds apart, so a request that finishes in between can add one false increase.
+
+`/v1/loads` gives `limited = "metrics-off"` when `version` is `1.0.1` or later, and `limited = "upgrade"` when it is older, a pre-release of `1.0.1`, or unreadable. Before `1.0.1` an SGLang `/metrics` read stalls token streaming, so `upgrade` means `/metrics` must not be requested. `process_start_time` supplies `ServiceMetrics.start`. More than `16` ranks discard the body.
 
 ## Model naming and generation rotation
 
 Inventory filtering and run tracking live in `src/discovery/inventory.blood`.
 
 - `due_inventory()` triggers a `/v1/models` fetch when `metrics.engines` is non-empty and at least one condition holds: `state.refresh_at <= tick` (`15`-tick cadence after each refresh), `metrics.model != state.model`, or `changed_run()` is true.
-- `model_names(metrics.model, body)` puts safe `metrics.model` first and decodes `ModelInventory { data: Vec<ModelCard { id: str }> }`. When `metrics.model` is non-empty, `/v1/models` aliases are accepted only if `inventory.data` contains an entry matching `metrics.model`; otherwise all inventory entries are ignored and `[metrics.model]` is returned. Up to `16` unique names passing `display_name()` are retained.
+- `model_names(metrics.model, body)` puts safe `metrics.model` first and decodes `ModelInventory { data: Vec<ModelCard { id: str }> }`. When `metrics.model` is non-empty, `/v1/models` aliases are accepted only if `inventory.data` contains an entry matching `metrics.model`; otherwise all inventory entries are ignored and `[metrics.model]` is returned. Up to `16` unique names passing `display_name()` are retained. When `metrics.kind` is `ollama`, `update_inventory()` takes the names from `engine_names()` instead.
 - `display_name()` requires `safe_label(text, "._-/:", 160)` and rejects `..`, `:/`, more than one `/`, empty segments, segments starting with `.`, `-`, `:`, or `_`, case-insensitive prefixes `sk-`, `hf_`, `ghp_`, `github_pat_`, `eyj`, `bearer`, substrings `secret`, `password`, `token`, `api_key`, `api-key`, `apikey`, suffixes `.pem` and `.key`, and runs of `32` or more consecutive ASCII alphanumeric characters.
-- `changed_run()` and `update_inventory()` rotate `ServiceState.generation` on first discovery (`generation.is_empty()`), any missed tick (`last_seen + 1 != tick`), any change in `process_start_time_seconds` (`state.start != metrics.start`), a canonical model change when both compared names are non-empty (`!metrics.model.is_empty() && !state.canonical.is_empty() && metrics.model != state.canonical`, or on refresh when `!canonical.is_empty() && !state.canonical.is_empty() && canonical != state.canonical`; filling an empty stored canonical name does not rotate the generation), or a per-scope counter decrease (`tokens` or `first_count`). Adding aliases while `names[0]` stays unchanged preserves the generation.
+- `changed_run()` and `update_inventory()` rotate `ServiceState.generation` on first discovery (`generation.is_empty()`), any missed tick (`last_seen + 1 != tick`), any change in `process_start_time_seconds` (`state.start != metrics.start`), a canonical model change when both compared names are non-empty (`!metrics.model.is_empty() && !state.canonical.is_empty() && metrics.model != state.canonical`, or on refresh when `!canonical.is_empty() && !state.canonical.is_empty() && canonical != state.canonical`; filling an empty stored canonical name does not rotate the generation), a different `kind` or `counting` when both compared values are non-empty, or a per-scope counter decrease (`tokens`, `completed` or `first_count`). Adding aliases while `names[0]` stays unchanged preserves the generation.
 - A rotated generation is `"start-<start>"` when `!rotated` and `metrics.start` is non-empty and differs from `state.start`, or a 32-character lowercase hex `agent_run_id()` (`16` bytes from `RAND_bytes` in `src/discovery/native/discovery.c`) otherwise—including when [listener selection](peers.md#listener-selection) retires observed history (`agent_service_rotated()`), guaranteeing a replacement listener sharing an identical `process_start_time_seconds` never reuses the prior endpoint generation. An idle restart with unchanged start indicator, counters, and model across contiguous ticks is unobservable and keeps the active generation.
 
 ## Hub Served models panel
@@ -72,6 +115,7 @@ Inventory filtering and run tracking live in `src/discovery/inventory.blood`.
 - Local bindings: `MAX_SERVICES = 8` (`127.0.0.1:8000` plus up to `7` configured bindings); bindings matching `coordination_port` are excluded from HTTP scraping.
 - HTTP timeouts and budgets: `80 ms` connect timeout, `180 ms` request timeout, `240 ms` background discovery deadline (inside the agent's `500 ms` collection budget), `180 ms` `/v1/models` refresh budget.
 - HTTP response caps: `262,144` bytes (`256 KiB`) for `/metrics`, `65,536` bytes (`64 KiB`) for `/v1/models`, NUL bytes rejected, HTTP `200` only, no redirects, no proxies, no credentials.
+- [Engine reader](#engine-readers) bounds: `262,144` bytes per body, `4,096` listed samples, `256` slots with `64` in progress, `16` SGLang ranks in `/v1/loads`.
 - Parser bounds: `2,048` bytes per `/metrics` line, `16` engine scopes per endpoint, `128` buckets per engine, counts `<= 9,007,199,254,740,991` (`2^53 - 1`), `process_start_time_seconds` in `(0, 99999999999]`.
 - Inventory and payload bounds: `16` display names per service (`<= 160` bytes each), `15`-tick inventory refresh interval, `1 -> 2 -> 4`-tick backoff for unseen bindings, `1 Hz` polling for seen bindings, `8,192`-byte per-binding `ServiceState` cache, `40,960`-byte (`40 KiB`) `Observation.services` JSON cap shedding buckets before skipping services.
 - Panel thresholds: `< 3 s` missing renders `Waiting for metrics`; `>= 3 s` renders `Service unavailable`; live panel hides readings when `contact_lapsed` (SSR) or `agent.age_ms >= 1000` (browser).
