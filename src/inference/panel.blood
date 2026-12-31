@@ -31,6 +31,8 @@ priv fn inference_panel(id: str) -> str {
                 <h4></h4>
                 <dl>"#)
     html.push(inference_indicator("rate", "Generation", "Generated tokens per second"))
+    html.push(inference_indicator("average", "Averaged speed · 1 min", "Tokens of finished requests per second, averaged over one minute"))
+    html.push(inference_indicator("running", "In progress", "Requests in progress"))
     html.push(inference_indicator("waiting", "Queue", "Requests waiting"))
     html.push(inference_indicator("cache", "KV cache used", "Percentage of attention cache used"))
     html.push(inference_indicator("p95", "First token · p95 · 1 min", "Estimated 95th percentile time to first token in milliseconds"))

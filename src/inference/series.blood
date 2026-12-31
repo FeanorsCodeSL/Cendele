@@ -4,6 +4,9 @@ namespace access
 pub struct InferenceEngine {
     scope: str
     tokens_per_second: Option<u64> = .None
+    average_tokens_per_second: Option<f64> = .None
+    averaged: bool = false
+    running: Option<u64> = .None
     waiting: Option<u64> = .None
     cache_pct: Option<f64> = .None
     first_count: Option<u64> = .None
@@ -16,6 +19,9 @@ pub struct InferenceService {
     endpoint: str
     generation: str
     tokens_per_second: Option<u64> = .None
+    average_tokens_per_second: Option<f64> = .None
+    averaged: bool = false
+    running: Option<u64> = .None
     waiting: Option<u64> = .None
     partial: bool = false
     engines: Vec<InferenceEngine> = Vec.new()
@@ -25,6 +31,8 @@ pub struct InferenceService {
 pub struct InferenceTotals {
     tokens_per_second: Option<u64> = .None
     waiting: Option<u64> = .None
+    running: Option<u64> = .None
+    averaged: u64 = 0
     partial: bool = false
 }
 
@@ -42,12 +50,17 @@ priv struct InferenceSnapshot {
 priv struct InferenceSum {
     value: Option<u64> = .None
     invalid: bool = false
+    whole: bool = false
+    split: bool = false
 }
 
 pub fn inference_totals(services: Vec<InferenceService>, eligible: Vec<str>) -> InferenceTotals {
     let included = Set.new<str>()
     let rates = InferenceSum {}
     let queues = InferenceSum {}
+    let running = InferenceSum {}
+    let averaged: u64 = 0
+    let unsent = false
     let partial = false
     for service in services {
         let key = "${service.id}|${service.endpoint}|${service.generation}"
@@ -62,15 +75,24 @@ pub fn inference_totals(services: Vec<InferenceService>, eligible: Vec<str>) -> 
         }
         inference_add(mut rates, service.tokens_per_second)
         inference_add(mut queues, service.waiting)
-        if service.partial || service.tokens_per_second.is_none() || service.waiting.is_none() { partial = true }
+        inference_add(mut running, service.running)
+        if service.averaged { averaged += 1 }
+        if service.partial {
+            partial = true
+        } else if service.running.is_none() {
+            unsent = true
+        }
     }
+    if unsent { running.value = .None }
     for key in eligible {
         if !included.contains(key) { partial = true }
     }
     InferenceTotals {
         tokens_per_second: rates.value
         waiting: queues.value
-        partial: partial || rates.invalid || queues.invalid || included.is_empty()
+        running: running.value
+        averaged
+        partial: partial || rates.invalid || queues.invalid || running.invalid || included.is_empty()
     }
 }
 
@@ -85,14 +107,16 @@ pub fn inference_services(id: str, sample: Observation, history: Vec<Observation
             generation: service.generation.clone()
         }
         let scopes = Set.new<str>()
+        let sends_running = service.kind.is_some()
         for source in sample.services {
             if source.endpoint != service.endpoint || source.generation != service.generation { continue }
             for engine in source.engines {
+                sends_running = sends_running || engine.running.is_some()
                 if !scopes.insert(engine.scope.clone()) { continue }
                 row.engines.push(inference_reading(history, sample, service, engine.scope))
             }
         }
-        inference_service_sum(mut row)
+        inference_service_sum(mut row, service.kind != .Some("llamacpp"), sends_running)
         results.push(row)
     }
     results
@@ -119,33 +143,57 @@ priv fn inference_conflict(rows: Vec<InferenceService>, service: InferenceServic
     for other in rows {
         if other.id != service.id || other.endpoint != service.endpoint { continue }
         if other.generation != service.generation || other.tokens_per_second != service.tokens_per_second ||
+           other.average_tokens_per_second != service.average_tokens_per_second ||
+           other.averaged != service.averaged || other.running != service.running ||
            other.waiting != service.waiting || other.partial != service.partial { return true }
     }
     false
 }
 
-priv fn inference_service_sum(mut row: InferenceService) {
+priv fn inference_scope_add(mut sum: InferenceSum, scope: str, value: Option<u64>) {
+    if value.is_some() {
+        if scope == "service" { sum.whole = true } else { sum.split = true }
+    }
+    inference_add(mut sum, value)
+}
+
+priv fn inference_scope_total(sum: InferenceSum) -> Option<u64> {
+    if sum.whole && sum.split { return .None }
+    sum.value
+}
+
+priv fn inference_service_sum(mut row: InferenceService, sends_waiting: bool, sends_running: bool) {
     let rates = InferenceSum {}
     let queues = InferenceSum {}
-    let whole_rate = false
-    let whole_queue = false
-    let engine_rate = false
-    let engine_queue = false
+    let running = InferenceSum {}
+    let averages = 0.0
+    let averaged: u64 = 0
+    let measured: u64 = 0
+    let whole = false
     for engine in row.engines {
-        if engine.scope == "service" {
-            whole_rate = engine.tokens_per_second.is_some()
-            whole_queue = engine.waiting.is_some()
-        } else {
-            engine_rate = engine_rate || engine.tokens_per_second.is_some()
-            engine_queue = engine_queue || engine.waiting.is_some()
+        inference_scope_add(mut rates, engine.scope, engine.tokens_per_second)
+        inference_scope_add(mut queues, engine.scope, engine.waiting)
+        inference_scope_add(mut running, engine.scope, engine.running)
+        whole = whole || engine.scope == "service"
+        if engine.averaged { averaged += 1 }
+        if engine.average_tokens_per_second is .Some(rate) {
+            averages += rate
+            measured += 1
         }
-        inference_add(mut rates, engine.tokens_per_second)
-        inference_add(mut queues, engine.waiting)
-        if engine.tokens_per_second.is_none() || engine.waiting.is_none() { row.partial = true }
+        if (engine.tokens_per_second.is_none() && !engine.averaged) || (engine.waiting.is_none() && sends_waiting) ||
+           (engine.running.is_none() && sends_running) { row.partial = true }
     }
-    if !whole_rate || !engine_rate { row.tokens_per_second = rates.value }
-    if !whole_queue || !engine_queue { row.waiting = queues.value }
-    if row.tokens_per_second.is_none() || row.waiting.is_none() { row.partial = true }
+    row.averaged = averaged > 0 && averaged == row.engines.len()
+    if averaged > 0 && (!row.averaged || (whole && averaged > 1)) {
+        row.partial = true
+    } else if row.averaged && measured == averaged {
+        row.average_tokens_per_second = .Some(averages)
+    }
+    row.tokens_per_second = inference_scope_total(rates)
+    row.waiting = inference_scope_total(queues)
+    row.running = inference_scope_total(running)
+    if (row.tokens_per_second.is_none() && !row.averaged) || (row.waiting.is_none() && sends_waiting) ||
+       (row.running.is_none() && sends_running) { row.partial = true }
 }
 
 priv fn inference_contiguous(earlier: Observation, later: Observation, offset: u64) -> bool {
@@ -167,6 +215,8 @@ priv fn inference_source(sample: Observation, service: ServiceEvidence, scope: s
                 continue
             }
             if engine.tokens != reading.tokens { reading.tokens = .None }
+            if engine.completed != reading.completed { reading.completed = .None }
+            if engine.running != reading.running { reading.running = .None }
             if engine.waiting != reading.waiting { reading.waiting = .None }
             if engine.cache != reading.cache { reading.cache = .None }
             if engine.first_count != reading.first_count { reading.first_count = .None }
@@ -194,6 +244,9 @@ priv fn inference_reading(history: Vec<Observation>, sample: Observation, servic
     let reading = InferenceEngine { scope: scope.clone() }
     let .Some(engine) = inference_source(sample, service, scope) else { return reading }
     reading.tokens_per_second = inference_rate(history, sample, service, engine)
+    reading.averaged = engine.tokens.is_none() && inference_count(engine.completed).is_some()
+    if reading.averaged { reading.average_tokens_per_second = inference_average(history, sample, service, engine) }
+    reading.running = inference_count(engine.running)
     reading.waiting = inference_count(engine.waiting)
     if engine.cache is .Some(fraction) && fraction >= 0.0 && fraction <= 1.0 {
         reading.cache_pct = .Some(fraction * 100.0)

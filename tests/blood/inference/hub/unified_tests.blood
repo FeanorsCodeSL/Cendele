@@ -1,0 +1,92 @@
+namespace access
+
+priv fn unified_row(id: str, kind: Option<str>, engine: Engine) -> InferenceService {
+    let before = inference_sample(1, [engine.clone()])
+    let later = engine.clone()
+    if engine.tokens is .Some(count) { later.tokens = .Some(count + 30) }
+    let current = inference_sample(2, [later])
+    current.services[0].kind = kind.clone()
+    let rows = inference_services(id, current, [before])
+    rows[0].clone()
+}
+
+priv fn unified_totals(rows: Vec<InferenceService>) -> InferenceTotals {
+    let eligible = Vec.new<str>()
+    for row in rows { eligible.push("${row.id}|${row.endpoint}|${row.generation}") }
+    inference_totals(rows, eligible)
+}
+
+test "RATE-02 a reading the engine never gives leaves totals whole and a missing one makes them partial" {
+    let slots = Engine { scope: "0", tokens: .Some(100), running: .Some(2) }
+    let given = Engine { scope: "0", tokens: .Some(100), running: .Some(1), waiting: .Some(4) }
+    let complete = unified_totals([unified_row("a", .Some("llamacpp"), slots.clone()),
+                                   unified_row("b", .Some("sglang"), given)])
+    assert complete.tokens_per_second == .Some(60)
+    assert complete.running == .Some(3)
+    assert complete.waiting == .Some(4)
+    assert complete.averaged == 0
+    assert !complete.partial
+    let missing = unified_totals([unified_row("a", .Some("sglang"), slots)])
+    assert missing.tokens_per_second == .Some(30)
+    assert missing.waiting == .None
+    assert missing.partial
+}
+
+test "RATE-02 an averaged service is counted apart and leaves the live total whole" {
+    let live = Engine { scope: "0", tokens: .Some(100), running: .Some(1), waiting: .Some(4) }
+    let finished = Engine { scope: "0", completed: .Some(900), running: .Some(2), waiting: .Some(1) }
+    let averaged = unified_row("b", .Some("ollama"), finished)
+    let both = unified_totals([unified_row("a", .None, live), averaged.clone()])
+    assert both.tokens_per_second == .Some(30)
+    assert both.running == .Some(3)
+    assert both.waiting == .Some(5)
+    assert both.averaged == 1
+    assert !both.partial
+    let alone = unified_totals([averaged])
+    assert alone.tokens_per_second == .None
+    assert alone.averaged == 1
+    assert !alone.partial
+}
+
+test "RATE-02 an agent that never sends requests in progress withholds only that total" {
+    let earlier = Engine { scope: "0", tokens: .Some(100), waiting: .Some(3) }
+    let present = Engine { scope: "0", tokens: .Some(100), running: .Some(5), waiting: .Some(0) }
+    let row = unified_row("a", .None, earlier.clone())
+    assert row.running == .None
+    assert !row.partial
+    let totals = unified_totals([row, unified_row("b", .Some("vllm"), present)])
+    assert totals.tokens_per_second == .Some(60)
+    assert totals.waiting == .Some(3)
+    assert totals.running == .None
+    assert !totals.partial
+    assert unified_row("a", .Some("vllm"), earlier).partial
+}
+
+test "RATE-02 a conflicting or unsafe count in progress is withheld and marks the service partial" {
+    let engine = Engine { scope: "0", tokens: .Some(100), running: .Some(1), waiting: .Some(0) }
+    let current = inference_sample(2, [engine.clone()])
+    let other = current.services[0].clone()
+    other.engines[0].running = .Some(2)
+    current.services.push(other)
+    let conflict = inference_services("a", current, [inference_sample(1, [engine.clone()])])
+    assert conflict[0].running == .None
+    assert conflict[0].tokens_per_second == .Some(0)
+    assert conflict[0].waiting == .Some(0)
+    assert conflict[0].partial
+    engine.running = .Some(9007199254740992)
+    let unsafe_count = unified_row("a", .None, engine)
+    assert unsafe_count.running == .None
+    assert unsafe_count.partial
+}
+
+test "RATE-02 a request whose prompt is being read is in progress at a measured zero speed" {
+    let engine = Engine { scope: "0", tokens: .Some(100), running: .Some(1), waiting: .Some(0) }
+    let sample = inference_sample(1, [engine])
+    let next = sample.clone()
+    next.tick = 2
+    next.sequence = 2
+    let rows = inference_services("a", next, [sample])
+    assert rows[0].tokens_per_second == .Some(0)
+    assert rows[0].running == .Some(1)
+    assert !rows[0].partial
+}

@@ -31,6 +31,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 ## Inference
 
 - [Derive rates within a continuous service run](0007-service-counter-identity.md)
+- [Give every engine the same numbers and keep averages out of live speed](0014-unified-engine-numbers.md)
 - [Withhold unbounded percentiles, unsafe integer counters, overlapping scopes, and unverified totals](0700-bounded-percentile-and-scope-withholding.md)
 
 ## Membership
