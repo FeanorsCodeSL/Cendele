@@ -37,6 +37,7 @@ One record per decision that explains today's behavior, grouped by capability. A
 
 - [Require corroboration before grouping workers](0006-membership-evidence.md)
 - [Persist match choices in Hub storage with revision checks and provider sentinel](0800-durable-match-choices-and-revision-concurrency.md)
+- [Attribute workers to one deployment by engine and port](0016-group-attribution.md)
 
 ## Overview
 

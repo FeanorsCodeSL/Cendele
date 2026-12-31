@@ -11,6 +11,7 @@ The product contracts of Cendelë, one per feature. Each contract says what a pe
 | [Discovery](discovery/stories/models.md) | FIND-01 · Find running models as listeners change |
 | [Inference](inference/stories/performance.md) | RATE-01 |
 | [Membership](membership/stories/review.md) | GROUP-01 · Resolve worker matches at their assigned observation slot |
+| [Membership](membership/stories/groups.md) | GROUP-02 · Keep several groups apart |
 | [Overview](overview/stories/timeline.md) | VIEW-01 |
 | [Measurement](measurement/stories/comparison.md) | COST-01 |
 | [Engineering](engineering/stories/install.md) | INST-01 · Install, upgrade, remove or retry a purge |

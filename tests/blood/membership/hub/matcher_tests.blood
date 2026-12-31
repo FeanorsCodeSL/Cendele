@@ -326,3 +326,228 @@ test "compact conflict bitmasks isolate per-worker overlaps and stay within star
     }
     assert std.json.encode(dense).len() < 1048576
 }
+
+priv fn group_service(endpoint: str, kind: Option<str>, coordination: Option<u64>) -> ServiceEvidence {
+    ServiceEvidence {
+        endpoint: endpoint.clone(), generation: "run-$endpoint", names: ["Model"], engines: [], available: true
+        kind: if kind is .Some(name) { .Some(name.clone()) } else { .None }
+        coordination
+    }
+}
+
+priv fn group_reading(address: str, services: Vec<ServiceEvidence>, peers: Vec<PeerEvidence>) -> Observation {
+    let reading = match_reading(3, true)
+    reading.addresses = [address.clone()]
+    reading.services = services.clone()
+    reading.peers = peers.clone()
+    reading
+}
+
+priv fn group_socket(local: str, local_port: u64, remote: str, remote_port: u64, kind: Option<str>, worker: bool) -> PeerEvidence {
+    PeerEvidence {
+        local_ip: local.clone(), local_port, remote_ip: remote.clone(), remote_port, worker
+        kind: if kind is .Some(name) { .Some(name.clone()) } else { .None }
+    }
+}
+
+priv fn next_source(id: str, sample: Observation, tick: u64, previous: MatchSource) -> MatchSource {
+    let reading = sample.clone()
+    reading.tick = tick
+    reading.sequence = tick
+    match_source(id, reading, tick, tick * 1000, .Some(previous.clone()))
+}
+
+priv fn status_at(rows: Vec<Candidate>, head: str, endpoint: str) -> str {
+    for candidate in rows {
+        if candidate.row.head == head && candidate.row.endpoint == endpoint {
+            return "${candidate.row.status}:${candidate.row.basis}:${std.text.join(candidate.row.workers, ",")}"
+        }
+    }
+    "absent"
+}
+
+test "GROUP-02 each engine takes only workers of its own kind on its own port" {
+    let cases: Vec<(Option<str>, Option<str>, Option<u64>, bool)> = [
+        (.None, .None, .None, true)
+        (.Some("vllm"), .None, .Some(29501), true)
+        (.None, .Some("vllm"), .None, true)
+        (.Some("nim-vllm"), .Some("vllm"), .Some(29501), true)
+        (.Some("sglang"), .Some("sglang"), .Some(29501), true)
+        (.Some("nim-sglang"), .Some("sglang"), .None, true)
+        (.Some("tensorfold"), .Some("tensorfold"), .Some(29501), true)
+        (.Some("vllm"), .Some("vllm"), .Some(29500), false)
+        (.Some("vllm"), .Some("sglang"), .Some(29501), false)
+        (.None, .Some("sglang"), .None, false)
+        (.Some("nim-sglang"), .Some("vllm"), .None, false)
+        (.Some("sglang"), .None, .None, false)
+        (.Some("llamacpp"), .Some("vllm"), .None, false)
+        (.Some("ollama"), .None, .None, false)
+        (.Some("trtllm"), .Some("tensorfold"), .Some(29501), false)
+    ]
+    for (kind, worker_kind, coordination, grouped) in cases {
+        let head = group_reading("10.0.0.1", [group_service("a:1", kind, coordination)],
+            [group_socket("10.0.0.1", 29501, "10.0.0.2", 40000, .None, false)])
+        let worker = group_reading("10.0.0.2", [],
+            [group_socket("10.0.0.2", 40000, "10.0.0.1", 29501, worker_kind, true)])
+        let rows = match_candidates([steady_peer("head", head), steady_peer("worker", worker)], 3000)
+        let expected = if grouped { "inferred:reciprocal:worker" } else { "independent:separate:" }
+        assert status_at(rows, "head", "a:1") == expected
+        assert rows[0].row.eligible
+    }
+}
+
+test "GROUP-02 groups crossing the same two Sparks stay apart on their own ports" {
+    let first: Vec<PeerEvidence> = [
+        group_socket("10.0.0.1", 29501, "10.0.0.2", 40000, .Some("vllm"), true)
+        group_socket("10.0.0.1", 50000, "10.0.0.2", 40001, .Some("sglang"), true)
+        group_socket("10.0.0.1", 41000, "10.0.0.2", 29600, .Some("vllm"), true)
+    ]
+    let second: Vec<PeerEvidence> = [
+        group_socket("10.0.0.2", 40000, "10.0.0.1", 29501, .Some("vllm"), true)
+        group_socket("10.0.0.2", 40001, "10.0.0.1", 50000, .Some("sglang"), true)
+        group_socket("10.0.0.2", 29600, "10.0.0.1", 41000, .Some("vllm"), true)
+    ]
+    let one = group_reading("10.0.0.1", [
+        group_service("a:1", .Some("vllm"), .Some(29501)), group_service("a:2", .Some("sglang"), .Some(50000))
+    ], first)
+    let two = group_reading("10.0.0.2", [group_service("b:1", .Some("vllm"), .Some(29600))], second)
+    let rows = match_candidates([steady_peer("one", one), steady_peer("two", two)], 3000)
+    assert status_at(rows, "one", "a:1") == "inferred:reciprocal:two"
+    assert status_at(rows, "one", "a:2") == "inferred:reciprocal:two"
+    assert status_at(rows, "two", "b:1") == "inferred:reciprocal:one"
+}
+
+test "GROUP-02 two services that could own one connection are both unresolved" {
+    let ports: Vec<Option<u64>> = [.None, .Some(29501)]
+    for coordination in ports {
+        let head = match_reading(3, true)
+        head.services = [group_service("a:1", .Some("vllm"), coordination), group_service("a:2", .Some("nim-vllm"), coordination)]
+        let rows = match_candidates([steady_peer("head", head), steady_peer("worker", match_reading(3, false))], 3000)
+        assert status_at(rows, "head", "a:1") == "unresolved:competing:worker"
+        assert status_at(rows, "head", "a:2") == "unresolved:competing:worker"
+        assert !rows[0].row.eligible && !rows[1].row.eligible
+    }
+}
+
+test "GROUP-02 an undeclared service never inherits a port another service declared" {
+    let head = match_reading(3, true)
+    head.services = [group_service("a:1", .Some("vllm"), .Some(29501)), group_service("a:2", .Some("vllm"), .None)]
+    let worker = steady_peer("worker", match_reading(3, false))
+    let rows = match_candidates([steady_peer("head", head), worker.clone()], 3000)
+    assert status_at(rows, "head", "a:1") == "inferred:reciprocal:worker"
+    assert status_at(rows, "head", "a:2") == "independent:separate:"
+    head.services[0].available = false
+    let silent = match_candidates([steady_peer("head", head), worker], 3000)
+    assert silent.len() == 1
+    assert status_at(silent, "head", "a:2") == "independent:separate:"
+}
+
+test "GROUP-02 a second engine on a worker Spark does not claim the serving Spark as its worker" {
+    let head = match_reading(3, true)
+    head.peers[0].worker = true
+    let worker = match_reading(3, false)
+    worker.services = [group_service("b:1", .None, .None)]
+    let rows = match_candidates([steady_peer("head", head), steady_peer("worker", worker)], 3000)
+    assert status_at(rows, "head", "127.0.0.1:8000") == "inferred:reciprocal:worker"
+    assert status_at(rows, "worker", "b:1") == "independent:separate:"
+    head.services[0].coordination = .Some(50000)
+    head.peers = [group_socket("10.0.0.1", 50000, "10.0.0.2", 40000, .None, true)]
+    worker.peers = [group_socket("10.0.0.2", 40000, "10.0.0.1", 50000, .None, true)]
+    let high = match_candidates([steady_peer("head", head), steady_peer("worker", worker)], 3000)
+    assert status_at(high, "head", "127.0.0.1:8000") == "inferred:reciprocal:worker"
+    assert status_at(high, "worker", "b:1") == "independent:separate:"
+}
+
+test "GROUP-02 unrelated changes keep the streak while a changed connection restarts it" {
+    let reading = match_reading(3, true)
+    let peer = match_reading(3, false)
+    let head = steady_peer("head", reading)
+    let worker = steady_peer("worker", peer)
+    let before = match_candidates([head.clone(), worker.clone()], 3000)
+    reading.services.push(group_service("a:2", .Some("ollama"), .None))
+    reading.addresses.push("172.18.0.1")
+    peer.services.push(group_service("b:1", .Some("vllm"), .Some(29700)))
+    peer.peers.push(group_socket("10.0.0.2", 42000, "10.0.0.9", 29700, .Some("vllm"), true))
+    let busy_head = next_source("head", reading, 4, head)
+    let busy_worker = next_source("worker", peer, 4, worker)
+    let busy = match_candidates([busy_head.clone(), busy_worker.clone()], 4000)
+    assert status_at(busy, "head", "127.0.0.1:8000") == "inferred:reciprocal:worker"
+    assert busy[0].evidence == before[0].evidence
+    assert busy[0].row.revision == before[0].row.revision
+    reading.services = [reading.services[0].clone()]
+    let calm = match_candidates([next_source("head", reading, 5, busy_head.clone()), busy_worker.clone()], 5000)
+    assert status_at(calm, "head", "127.0.0.1:8000") == "inferred:reciprocal:worker"
+    reading.peers[0].remote_port = 36000
+    peer.peers[0].local_port = 36000
+    let moved_head = busy_head
+    let moved_worker = busy_worker
+    for tick in 5..=7 {
+        moved_head = next_source("head", reading, tick, moved_head)
+        moved_worker = next_source("worker", peer, tick, moved_worker)
+        let moved = match_candidates([moved_head.clone(), moved_worker.clone()], tick * 1000)
+        let expected = if tick < 7 { "unresolved:collecting:worker" } else { "inferred:reciprocal:worker" }
+        assert status_at(moved, "head", "127.0.0.1:8000") == expected
+    }
+}
+
+test "GROUP-02 losing or restarting a participant requires three fresh readings" {
+    let reading = match_reading(3, true)
+    reading.peers.push(group_socket("10.0.0.1", 29501, "10.0.0.3", 35000, .None, false))
+    let third = match_reading(3, false)
+    third.addresses = ["10.0.0.3"]
+    third.peers[0].local_ip = "10.0.0.3"
+    let head = steady_peer("head", reading)
+    let worker = steady_peer("worker", match_reading(3, false))
+    let other = steady_peer("other", third)
+    let full = match_candidates([head.clone(), worker.clone(), other.clone()], 3000)
+    assert status_at(full, "head", "127.0.0.1:8000") == "inferred:reciprocal:other,worker"
+    let restarted = match_reading(4, false)
+    restarted.generation = "restarted"
+    let rejoined = match_candidates([
+        next_source("head", reading, 4, head.clone()), next_source("worker", restarted, 4, worker.clone()), other.clone()
+    ], 4000)
+    assert status_at(rejoined, "head", "127.0.0.1:8000") == "unresolved:collecting:other,worker"
+    reading.peers = [reading.peers[0].clone()]
+    third.peers.clear()
+    let left = match_candidates([
+        next_source("head", reading, 4, head), worker.clone(), next_source("other", third, 4, other)
+    ], 4000)
+    assert status_at(left, "head", "127.0.0.1:8000") == "unresolved:collecting:worker"
+    let shared = match_reading(3, true)
+    shared.services.push(group_service("a:2", .None, .None))
+    let contested = steady_peer("head", shared)
+    let cleared = match_candidates([next_source("head", match_reading(3, true), 4, contested), worker], 4000)
+    assert status_at(cleared, "head", "127.0.0.1:8000") == "unresolved:collecting:worker"
+}
+
+test "GROUP-02 a declared group is undisturbed by an undeclared claim on the same worker" {
+    let worker = match_reading(3, false)
+    worker.peers[0].kind = .Some("vllm")
+    worker.peers.push(group_socket("10.0.0.2", 36000, "10.0.0.3", 29501, .Some("vllm"), true))
+    let declared = match_reading(3, true)
+    declared.services[0].coordination = .Some(29501)
+    let undeclared = group_reading("10.0.0.3", [group_service("c:1", .None, .None)],
+        [group_socket("10.0.0.3", 29501, "10.0.0.2", 36000, .None, false)])
+    let rows = match_candidates([
+        steady_peer("head", declared), steady_peer("worker", worker), steady_peer("other", undeclared)
+    ], 3000)
+    assert status_at(rows, "head", "127.0.0.1:8000") == "inferred:reciprocal:worker"
+    assert status_at(rows, "other", "c:1") == "unresolved:competing:worker"
+}
+
+test "GROUP-02 a saved choice ignores other engines and yields to a rival of its own while its Spark is silent" {
+    let head = steady_peer("head", match_reading(3, true))
+    let worker = match_reading(3, false)
+    let first = match_candidates([head, steady_peer("worker", worker)], 3000)
+    let choice = candidate_choice(first[0], first, "confirmed")
+    let kinds: Vec<(str, bool)> = [("sglang", true), ("vllm", false)]
+    for (kind, kept) in kinds {
+        let busy = worker.clone()
+        busy.peers = [group_socket("10.0.0.2", 36000, "10.0.0.3", 29501, .Some(kind.clone()), true)]
+        let rival = group_reading("10.0.0.3", [group_service("c:1", .Some(kind.clone()), .None)], [])
+        let sources: Vec<MatchSource> = [steady_peer("worker", busy), steady_peer("other", rival)]
+        let rows = match_candidates(sources, 3000)
+        assert rows[0].row.workers == ["worker"]
+        assert retain_choice(choice, source_map(sources), rows, 3000) == kept
+    }
+}
