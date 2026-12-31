@@ -4,6 +4,7 @@ import json
 import secrets
 import tempfile
 from pathlib import Path
+from unittest import TestCase
 
 from agents import issue_code, native_agent, snapshot
 from chromium import IMAGE
@@ -889,6 +890,13 @@ threading.Event().wait()
 """
 
 
+def fresh_transition(view: dict) -> dict | None:
+    agent = next((row for row in view["agents"] if row["name"] == "Transition host"), None)
+    if not agent or agent["age_ms"] is None or agent["age_ms"] >= 1000:
+        return None
+    return agent["latest"]
+
+
 def verify_listener_transitions_and_backoff(hub: Hub, admin: Client) -> None:
     eth0_ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
                      hub.network).strip()
@@ -920,15 +928,24 @@ def verify_listener_transitions_and_backoff(hub: Hub, admin: Client) -> None:
             agent.pair(issue_code(admin, "Transition host"), hub.issuer_digest())
             agent.start()
 
-            def snap_for() -> tuple[dict, dict | None]:
-                view = snapshot(admin)
-                row = next((r for r in view["agents"] if r["name"] == "Transition host"), None)
-                return view, (row["latest"] if row else None)
+            def transition(check: Callable[[dict], bool], description: str) -> tuple[dict, dict]:
+                result: tuple[dict, dict] | None = None
 
-            wait_until(lambda: bool((row := snap_for()[1]) and row["tick"] >= 4 and len(row["services"]) == 5),
-                       "Observing dual-stack rate under 8200 IPv6 sockets and specific listeners", timeout=22)
-            view, before = snap_for()
-            assert before is not None
+                def ready() -> bool:
+                    nonlocal result
+                    view = snapshot(admin)
+                    row = fresh_transition(view)
+                    if row is None or not check(row):
+                        return False
+                    result = view, row
+                    return True
+
+                wait_until(ready, description, timeout=22)
+                assert result is not None
+                return result
+
+            view, before = transition(lambda row: row["tick"] >= 4 and len(row["services"]) == 5,
+                                      "Observing dual-stack rate under 8200 IPv6 sockets and specific listeners")
             by_ep = {s["endpoint"]: s for s in before["services"]}
             if set(by_ep) != {
                 "127.0.0.1:8111", f"{eth0_ip}:8112", "127.0.0.1:8112",
@@ -945,11 +962,10 @@ def verify_listener_transitions_and_backoff(hub: Hub, admin: Client) -> None:
 
             control("/drop-spec-8112")
             drop_tick = before["tick"]
-            wait_until(lambda: bool((row := snap_for()[1]) and row["tick"] >= drop_tick + 3 and
-                                    "127.0.0.1:8112" not in {s["endpoint"] for s in row["services"]}),
-                       "Replacing specific binding with wildcard sharing identical start timestamp", timeout=22)
-            view_after_drop, after_drop = snap_for()
-            assert after_drop is not None
+            view_after_drop, after_drop = transition(
+                lambda row: row["tick"] >= drop_tick + 3 and
+                "127.0.0.1:8112" not in {s["endpoint"] for s in row["services"]},
+                "Replacing specific binding with wildcard sharing identical start timestamp")
             ep_after = {s["endpoint"]: s for s in after_drop["services"]}
             if ep_after[f"{eth0_ip}:8112"]["generation"] == old_spec_gen:
                 raise AssertionError(
@@ -971,23 +987,18 @@ def verify_listener_transitions_and_backoff(hub: Hub, admin: Client) -> None:
                 raise AssertionError(f"False throughput spike on specific-to-wildcard replacement: {total_rate}")
 
             control("/fail-8113")
-            wait_until(lambda: bool((row := snap_for()[1]) and
-                                    any(s["endpoint"] == f"{eth0_ip}:8113" and not s["available"]
-                                        and (s.get("missing_seconds") or 0) >= 3 for s in row["services"]) and
-                                    any(s["endpoint"] == "127.0.0.1:8113" and s["available"]
-                                        and s["names"] == ["SpecificAdded"] for s in row["services"])),
-                       "Observing wildcard outage alongside specific listener on port 8113", timeout=22)
+            transition(lambda row: any(s["endpoint"] == f"{eth0_ip}:8113" and not s["available"]
+                                       and (s.get("missing_seconds") or 0) >= 3 for s in row["services"]) and
+                       any(s["endpoint"] == "127.0.0.1:8113" and s["available"]
+                           and s["names"] == ["SpecificAdded"] for s in row["services"]),
+                       "Observing wildcard outage alongside specific listener on port 8113")
             control("/move-spec-8113")
-            wait_until(lambda: bool((row := snap_for()[1]) and
-                                    any(s["endpoint"] == f"{eth0_ip}:8113" and s["available"]
-                                        and s["names"] == ["SpecificAdded"] for s in row["services"]) and
-                                    any(s["endpoint"] == "127.0.0.1:8113" and not s["available"]
-                                        and (s.get("missing_seconds") or 0) >= 3 for s in row["services"])),
-                       "Preserving wildcard outage on fallback when specific listener moves from B to A on port 8113",
-                       timeout=22)
-
-            final_latest = snap_for()[1]
-            assert final_latest is not None
+            _, final_latest = transition(
+                lambda row: any(s["endpoint"] == f"{eth0_ip}:8113" and s["available"]
+                                and s["names"] == ["SpecificAdded"] for s in row["services"]) and
+                any(s["endpoint"] == "127.0.0.1:8113" and not s["available"]
+                    and (s.get("missing_seconds") or 0) >= 3 for s in row["services"]),
+                "Preserving wildcard outage on fallback when specific listener moves from B to A on port 8113")
             logs = [json.loads(line) for line in docker("logs", fixture).splitlines() if line != "ready"]
             f8000_v4 = [r for r in logs if r["kind"] == "f8000" and r["dest"] == "127.0.0.1"]
             f8000_dup = [r for r in logs if r["kind"] == "f8000" and r["dest"] == eth0_ip]
@@ -1022,6 +1033,66 @@ def reading(admin: Client, check: Callable[[dict], bool], description: str, afte
 
     wait_until(ready, description, timeout=22)
     return result
+
+
+def verify_inventory(points: list[dict], requests: list[dict], generation: str) -> None:
+    reports = [point["observation"] for point in points if point.get("observation")]
+    first = next((i for i, row in enumerate(reports) if primary(row)), len(reports))
+    reports = reports[first:]
+    for offset, row in enumerate(reports):
+        service = primary(row)
+        if row["tick"] != reports[0]["tick"] + offset or not service.get("available"):
+            raise AssertionError(f"Interrupted model history at tick {row['tick']}")
+        if service["names"] == ["Replacement", "Replica"]:
+            if not 15 < offset < 30 or service["generation"] == generation:
+                raise AssertionError(f"Model replacement did not start a new run before the next refresh: {row['tick']}")
+            break
+        expected = ["Original"] if offset < 15 else ["Original", "Alias"]
+        if service["names"] != expected or service["generation"] != generation:
+            raise AssertionError(f"Expected {expected} in the original run at tick {row['tick']}, got {service}")
+    else:
+        raise AssertionError("Missing replacement in the model history")
+    calls = [r["path"] for r in requests if r["port"] == 8000 and r["model"] == "Original"]
+    expected_calls = ["/v1/models"] + ["/metrics"] * 16 + ["/v1/models"] + ["/metrics"] * (offset - 16)
+    if calls != expected_calls:
+        raise AssertionError(f"Expected a single scrape per tick and inventory every 15 ticks, got {calls}")
+
+
+def verify_observation_controls() -> None:
+    check = TestCase()
+
+    def history(refresh: int, replacement: int) -> list[dict]:
+        points = []
+        for tick in range(1, replacement + 1):
+            names = ["Original"] if tick < refresh else ["Original", "Alias"]
+            service = {"endpoint": PRIMARY, "available": True, "names": names, "generation": "one"}
+            if tick == replacement:
+                service.update(names=["Replacement", "Replica"], generation="two")
+            points.append({"observation": {"tick": tick, "services": [service]}})
+        return points
+
+    inventory = {"port": 8000, "model": "Original", "path": "/v1/models"}
+    scrape = {**inventory, "path": "/metrics"}
+    calls = [inventory] + [scrape] * 16 + [inventory]
+    verify_inventory(history(16, 17), calls, "one")
+    delayed = history(16, 18)
+    verify_inventory(delayed, calls + [scrape], "one")
+    for refresh in (15, 17):
+        with check.assertRaises(AssertionError):
+            verify_inventory(history(refresh, 18), calls + [scrape], "one")
+    for wrong_calls in (calls, calls + [scrape, scrape], calls[:16] + [inventory, scrape, scrape]):
+        with check.assertRaises(AssertionError):
+            verify_inventory(delayed, wrong_calls, "one")
+    with check.assertRaises(AssertionError):
+        verify_inventory(delayed[:15] + delayed[16:], calls + [scrape], "one")
+    for tick in (16, 18):
+        broken = history(16, 18)
+        primary(broken[tick - 1]["observation"])["generation"] = "two" if tick == 16 else "one"
+        with check.assertRaises(AssertionError):
+            verify_inventory(broken, calls + [scrape], "one")
+    agent = {"name": "Transition host", "latest": {"tick": 4}, "age_ms": 999}
+    check.assertEqual(fresh_transition({"agents": [agent]}), {"tick": 4})
+    check.assertIsNone(fresh_transition({"agents": [{**agent, "age_ms": 1000}]}))
 
 
 def verify_native_decisions() -> None:
@@ -1088,6 +1159,7 @@ def verify_native_decisions() -> None:
 
 
 def main() -> None:
+    verify_observation_controls()
     verify_native_decisions()
     with installation(native_arch()) as hub:
         hub.init()
@@ -1112,16 +1184,13 @@ def main() -> None:
                             "Refreshing the unchanged model inventory")
             if primary(alias)["generation"] != initial["generation"]:
                 raise AssertionError("An alias addition changed the run identity")
-            calls = [r["path"] for r in source.requests() if r["port"] == 8000]
-            boundaries = [i for i, path in enumerate(calls) if path == "/v1/models"]
-            if boundaries != [0, 17] or alias["tick"] - original["tick"] != 15:
-                raise AssertionError("Expected 15 metrics reads per inventory interval with no second scrape")
 
             source.change("Replacement", "Replica")
             replaced = reading(admin, lambda s: s.get("names") == ["Replacement", "Replica"],
                                "Detecting a model change before the scheduled refresh")
-            if primary(replaced)["generation"] == initial["generation"] or replaced["tick"] >= alias["tick"] + 15:
-                raise AssertionError("The model change did not refresh the service promptly")
+            verify_inventory(snapshot(admin)["agents"][0]["points"], source.requests(), initial["generation"])
+            if primary(replaced)["generation"] == initial["generation"]:
+                raise AssertionError("The model change reused the previous run identity")
             if "Replica" not in details(admin, HOST):
                 raise AssertionError("Initial dashboard omitted the replacement inventory")
 

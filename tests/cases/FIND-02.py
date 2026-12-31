@@ -1,9 +1,11 @@
+import json
 import tempfile
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
+from unittest import TestCase
 
 from agents import NativeAgent, snapshot
 from engines import HUB, Engines, engine_host, forbidden, reporting_agent, spark_network
@@ -18,6 +20,60 @@ STANDARD = "127.0.0.1:8000"
 
 def local(port: int) -> str:
     return f"127.0.0.1:{port}"
+
+
+def verify_question_counts(questions: list[dict], tick: int) -> None:
+    for port in {row["port"] for row in questions}:
+        listeners = [row["pid"] for row in questions if row["port"] == port]
+        if len(listeners) - len(set(listeners)) > tick // 15:
+            raise AssertionError(f"Too many retries on port {port} in {tick} ticks, listener PIDs {listeners}")
+
+
+def verify_refusal_retry(port: int, points: list[dict], questions: list[dict]) -> None:
+    answers = [row for row in questions if row["port"] == port]
+    refusals = sum(row["owner"] is None for row in answers)
+    if len({row["pid"] for row in answers}) != 1 or not 0 < refusals < len(answers):
+        raise AssertionError(f"Expected refusal and retry on the same listener at port {port}: {answers}")
+    reports = [point["observation"] for point in points if point.get("observation")]
+    history = [(row["tick"], service) for row in reports for service in row["services"]
+               if service["endpoint"] == local(port)]
+    if not history:
+        raise AssertionError(f"No stored reports for port {port}")
+    start = history[0][0]
+    for offset, (tick, service) in enumerate(history):
+        if tick != start + offset:
+            raise AssertionError(f"Interrupted history on port {port} at tick {tick}")
+        if service.get("limited") == "denied" and not service["available"] and not service.get("kind"):
+            continue
+        if tick != start + 15 * refusals or service.get("kind") != "llamacpp" or not service["available"]:
+            raise AssertionError(f"Unexpected retry on port {port} after {refusals} refusals from tick {start}: {tick}")
+        return
+    raise AssertionError(f"No retry of a stable refusal on port {port}")
+
+
+def verify_retry_controls() -> None:
+    check = TestCase()
+    first = {"port": 9302, "pid": 25, "owner": None}
+    retry = {**first, "owner": "llamacpp"}
+    verify_question_counts([first, {**first, "pid": 26}, {**first, "pid": 27}], 3)
+    with check.assertRaises(AssertionError):
+        verify_question_counts([first, first], 3)
+    with check.assertRaises(AssertionError):
+        verify_question_counts([first, first, {**first, "pid": 26}, {**first, "pid": 26}], 20)
+
+    def history(interval: int) -> list[dict]:
+        denied = {"endpoint": local(9302), "available": False, "limited": "denied"}
+        named = {"endpoint": local(9302), "available": True, "kind": "llamacpp"}
+        return [{"observation": {"tick": tick, "services": [service]}}
+                for tick, service in enumerate([denied] * interval + [named, named], 4)]
+
+    verify_refusal_retry(9302, history(15), [first, retry])
+    verify_refusal_retry(9302, history(30), [first, first, retry])
+    for interval in (1, 14, 16):
+        with check.assertRaises(AssertionError):
+            verify_refusal_retry(9302, history(interval), [first, retry])
+    with check.assertRaises(AssertionError):
+        verify_refusal_retry(9302, history(15), [first, {**retry, "pid": 26}])
 
 
 class Spark:
@@ -70,10 +126,9 @@ class Spark:
         requests = self.engines.requests()
         if found := forbidden(requests):
             raise AssertionError(f"{self.name} sent forbidden requests: {found}")
-        unrelated = [row["port"] for row in requests if row["kind"] == "unrelated" and row["path"] != "connection"]
-        for port in set(unrelated):
-            if unrelated.count(port) > 2 + self.latest()["tick"] // 15:
-                raise AssertionError(f"{self.name} kept asking port {port}")
+        unrelated = [row for row in requests if row["kind"] == "unrelated" and row["path"] != "connection"]
+        if unrelated:
+            verify_question_counts(unrelated, self.latest()["tick"])
         for text in (self.agent.logs(), self.hub.logs(), str(self.row())):
             if SECRET in text:
                 raise AssertionError("A start command left the agent")
@@ -187,6 +242,8 @@ def verify_allowed_addresses(spark: Spark) -> None:
         service = found[local(port)]
         if (service.get("kind"), service.get("limited"), service["available"]) != (kind, limit, limit != "denied"):
             raise AssertionError(f"Unexpected identification of {port}: {service}")
+    for port in (9302, 9303):
+        host.change(port, owner="llamacpp")
     start = spark.after(2)
     for program, kind in (("trtllm-serve", "trtllm"), ("vllm", "vllm"), ("trtllm-serve", "trtllm")):
         previous = spark.services()[local(9301)]["generation"]
@@ -208,13 +265,22 @@ def verify_allowed_addresses(spark: Spark) -> None:
     if any(spark.paths(port) for port in (9308,)):
         raise AssertionError("An address outside the allowed ones was contacted")
     spark.after(12)
+    points = spark.row()["points"]
+    questions = [row for row in host.requests() if row["path"] == "/v1/models"]
+    for port in (9302, 9303):
+        verify_refusal_retry(port, points, questions)
 
 
 def verify_runners(spark: Spark) -> None:
     host, address = spark.engines, spark.engines.address()
     first, second, router, slow = local(11434), f"{address}:11434", local(9404), local(9405)
     host.start("ollama", 11434, runners=[9411, 9412], models=["b:1", "a:1"])
+    bindings = ("127.0.0.1", address, "0.0.0.0", "::")
+    if json.loads(host.run("listeners", "11434", *bindings)) != ["127.0.0.1"]:
+        raise AssertionError("A loopback listener satisfied another address or family")
     host.install(address, 1200, runners=[9421], models=["c:1"])
+    if json.loads(host.run("listeners", "11434", *bindings)) != ["127.0.0.1", address]:
+        raise AssertionError("Both installations must be listening on their own addresses")
     host.start("llama-server", 9404, runners=[9441], models=["Routed"])
     host.start("vllm", 9405)
     host.start("vllm", 9406, metrics="/v1/metrics")
@@ -252,6 +318,9 @@ def verify_containers(spark: Spark, network: str) -> None:
             if port == 8106:
                 host.publish(8000, engines)
                 host.publish(port, engines)
+                host.run("cold-proxy", "8000")
+                if json.loads(host.run("listeners", "8000", "0.0.0.0", "::", "::1")) != ["0.0.0.0", "::"]:
+                    raise AssertionError("Both proxy listeners must survive an early refusal")
             if port in published:
                 engines.start("vllm", 8000, "--host", "0.0.0.0", user=2000, models=[f"Model-{port}"], **published[port])
             else:
@@ -312,6 +381,7 @@ def run_scenario(hub: Hub, network: str, directory: Path, name: str, scenario: C
 
 
 def main() -> None:
+    verify_retry_controls()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with installation(native_arch()) as hub, tempfile.TemporaryDirectory(dir=OUTPUT) as folder:
         hub.init(HUB)
