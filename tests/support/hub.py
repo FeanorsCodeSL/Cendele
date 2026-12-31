@@ -229,7 +229,7 @@ print('released', flush=True)
             "-v", f"{hub.volume}:/data",
             "--user", hub.shell("id -u"),
             "--entrypoint", "python3", IMAGE, "-u", "-c", script, mode, str(minimum_wait),
-            "synchronize" if mode == "EXCLUSIVE" and hub.server else "direct",
+            "synchronize" if hub.server else "direct",
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

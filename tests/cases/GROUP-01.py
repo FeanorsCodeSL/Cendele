@@ -270,6 +270,7 @@ class Membership(HistoryCase):
             self.admin.request(
                 dismiss_path, {"csrf": csrf_dismiss, "revision": updated["revision"]}
             ).expect(503)
+            lock.wait_for_contention()
             lock.release()
         dismissed = json.loads(
             self.admin.request(
@@ -816,8 +817,9 @@ class PendingChoices(FourNodeMembershipCase):
         self.send_at(1800, *PARTIAL, model="Birch", order=(HEAD,))
         self.sender.send(self.start + 1900, self.nodes[OTHER], {"version": 1, "tick": "bad"}, expected=400)
         self.assertEqual(self.head_row(1900), confirmed)
-        with hold_database_lock(self.hub, "IMMEDIATE"):
+        with hold_database_lock(self.hub, "IMMEDIATE") as lock:
             self.send_at(2000, *PARTIAL, order=(OTHER,))
+            lock.wait_for_contention()
         promoted = self.head_row(2000)
         self.assertEqual((promoted["model"], promoted["status"]), ("Birch", "unresolved"))
         self.hub.restart()

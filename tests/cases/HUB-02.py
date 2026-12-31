@@ -94,6 +94,15 @@ class HubTrust(unittest.TestCase):
                     with self.assertRaises(ssl.SSLCertVerificationError):
                         hub.connect(trust=other.trust)
 
+    def test_write_lock_rejects_a_hub_that_stopped_before_acknowledging_the_timer(self) -> None:
+        with installation(native_arch()) as hub:
+            hub.init()
+            hub.start()
+            docker("stop", "-t", "1", hub.server)
+            with self.assertRaisesRegex(RuntimeError, "Hub did not pause scheduled maintenance"):
+                with hold_database_lock(hub, "IMMEDIATE"):
+                    self.fail("Write lock armed without a timer acknowledgement")
+
     def test_concurrent_database_lock_waits_for_renewal_login_and_startup(self) -> None:
         with installation(native_arch()) as hub:
             hub.init()
@@ -137,6 +146,7 @@ class HubTrust(unittest.TestCase):
                 csrf_exhausted = exhausted.request("/login").expect(200).csrf()
                 with hold_database_lock(hub, "IMMEDIATE") as lock:
                     exhausted.request("/login", {"csrf": csrf_exhausted, "password": hub.password}).expect(503)
+                    lock.wait_for_contention()
                     lock.release()
                 exhausted.request("/login", {"csrf": csrf_exhausted, "password": hub.password}).expect(303, "/")
             hub.stop()
@@ -159,6 +169,7 @@ class HubTrust(unittest.TestCase):
             csrf = visitor.request("/login").expect(200).csrf()
             with hold_database_lock(hub, "IMMEDIATE") as lock:
                 visitor.request("/login", {"csrf": csrf, "password": hub.password}).expect(503)
+                lock.wait_for_contention()
                 lock.release()
             stop_traffic = threading.Event()
             traffic_errors: list[Exception] = []
