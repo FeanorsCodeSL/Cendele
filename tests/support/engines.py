@@ -252,7 +252,11 @@ def forward(arguments: list[str]) -> None:
 
     while True:
         client, _ = listener.accept()
-        server = socket.create_connection((options["-container-ip"], int(options["-container-port"])), 5)
+        try:
+            server = socket.create_connection((options["-container-ip"], int(options["-container-port"])), 5)
+        except OSError:
+            client.close()
+            continue
         for pair in ((client, server), (server, client)):
             threading.Thread(target=relay, args=pair, daemon=True).start()
 
