@@ -44,13 +44,16 @@ priv fn collect_peers(mut sample: Observation) needs { Agent } {
     for row in rows.lines() {
         let fields = row.split_whitespace()
         if fields.len() == 1 { sample.addresses.push(fields[0].clone()) }
-        if fields.len() != 5 { continue }
+        if fields.len() != 5 && fields.len() != 6 { continue }
+        let kind: Option<str> = .None
+        if fields.len() == 6 { kind = .Some(fields[5].clone()) }
         sample.peers.push(PeerEvidence {
             local_ip: fields[0].clone()
             local_port: std.num.parse_u64(fields[1]) catch { _ => continue }
             remote_ip: fields[2].clone()
             remote_port: std.num.parse_u64(fields[3]) catch { _ => continue }
             worker: fields[4] == "1"
+            kind
         })
     }
 }

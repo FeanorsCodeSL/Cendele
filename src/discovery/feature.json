@@ -23,14 +23,18 @@
             "native/discovery.c",
             "native/discovery.h",
             "native/listeners.c",
-            "native/peers.c"
+            "native/peers.c",
+            "native/candidates.c",
+            "native/processes.c"
         ],
         "extern": "discovery.ffi",
         "link": {
             "c_sources": [
                 "native/discovery.c",
                 "native/listeners.c",
-                "native/peers.c"
+                "native/peers.c",
+                "native/candidates.c",
+                "native/processes.c"
             ]
         },
         "hooks": {

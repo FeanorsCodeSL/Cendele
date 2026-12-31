@@ -1010,23 +1010,71 @@ def reading(admin: Client, check: Callable[[dict], bool], description: str, afte
     return result
 
 
-def verify_listener_selection() -> None:
+def verify_native_decisions() -> None:
     root = Path(__file__).resolve().parents[2]
     compiler = docker("build", "-q", "--target", "toolchain", "-f", "deploy/hub/Dockerfile", ".")
+    sources = ("-v", f"{root / 'src/discovery/native'}:/native:ro",
+               "-v", f"{root / 'tests/native/discovery'}:/cases:ro")
+    build = "clang -Wall -Wextra -Werror -I/native"
     result = docker(
-        "run", "--rm", "--network", "none",
-        "-v", f"{root / 'src/discovery/native'}:/native:ro",
-        "-v", f"{root / 'tests/native/discovery'}:/cases:ro",
-        compiler, "sh", "-ec",
-        "clang -Wall -Wextra -Werror -I/native /native/listeners.c /cases/listeners.c -o /tmp/listeners && /tmp/listeners",
+        "run", "--rm", "--network", "none", *sources, compiler, "sh", "-ec",
+        f"{build} /native/listeners.c /cases/listeners.c -o /tmp/listeners && /tmp/listeners",
     )
     if not result:
         raise AssertionError("No listener transitions ran")
     print(result, flush=True)
+    compile_candidates = (f"{build} /native/candidates.c /native/processes.c /native/peers.c "
+                          "/cases/candidates.c -o /build/candidates")
+    result = docker(
+        "run", "--rm", "--network", "none", "--user", "10501:10501", "--cap-drop", "ALL",
+        "--tmpfs", "/build:exec,mode=1777", *sources, compiler, "sh", "-ec",
+        f"{compile_candidates}; ln /build/candidates /build/llama-server; /build/candidates /build/llama-server",
+    )
+    if "an_expired_deadline_keeps_the_last_candidates" not in result:
+        raise AssertionError("The engine candidate cases did not finish")
+    print(result, flush=True)
+    engine = docker(
+        "run", "-d", "-v", "/build", *sources, compiler, "sh", "-ec",
+        f"{compile_candidates}; for name in llama-server ollama docker-proxy tensorfold; do ln /build/candidates /build/$name; done; "
+        "/build/docker-proxy -proto tcp -host-ip 0.0.0.0 -host-port 28000 -container-ip $(hostname -i) "
+        "-container-port 19000 & exec /build/ollama serve",
+    )
+    try:
+        wait_until(lambda: docker("logs", engine).split() == ["r", "r"], "Starting an engine with a runner in a container")
+        scan = ("--user", "10501:10501")
+        shared = docker("exec", *scan, engine, "/build/candidates", "scan").strip()
+        separate = docker("run", "--rm", "--network", "none", "--cap-drop", "ALL", *scan, "--pid", "container:" + engine,
+                          "--volumes-from", engine, compiler, "/build/candidates", "scan").strip()
+        if shared != "llamacpp 127.0.0.1 19001 0 0 0 0 1":
+            raise AssertionError(f"Unexpected engines in the shared network namespace: {shared}")
+        if separate != "ollama 127.0.0.1 28000 0 0 0 1 0":
+            raise AssertionError(f"Unexpected engines from another network namespace: {separate}")
+        group = docker("run", "-d", "--volumes-from", engine, compiler, "/build/tensorfold", "serve", "model",
+                       "--rank", "1", "--master-port", "19002")
+        try:
+            wait_until(lambda: docker("logs", group).strip() == "r", "Starting a group on its own coordination port")
+            head, remote = (docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name)
+                            for name in (group, engine))
+            docker("exec", "-d", engine, "python3", "-c",
+                   "import socket, threading; peer = socket.create_connection(('" + head + "', 19002)); "
+                   "threading.Event().wait()")
+
+            def recognised() -> bool:
+                rows = docker("exec", *scan, group, "/build/candidates", "peers").splitlines()
+                if len(rows) != 2:
+                    return False
+                local_ip, local_port, remote_ip, _, worker, kind = rows[1].split()
+                return (local_ip, local_port, remote_ip, worker, kind) == (head, "19002", remote, "1", "tensorfold")
+
+            wait_until(recognised, "Recognising a group on the port of its start command")
+        finally:
+            docker("rm", "-f", group)
+    finally:
+        docker("rm", "-fv", engine)
 
 
 def main() -> None:
-    verify_listener_selection()
+    verify_native_decisions()
     with installation(native_arch()) as hub:
         hub.init()
         hub.start()
@@ -1092,6 +1140,8 @@ def main() -> None:
                 def linked(worker: bool = True, after: int = 0) -> bool:
                     row = snapshot(admin)["agents"][0]["latest"]
                     expected = dict(connection.peer, worker=worker)
+                    if not worker:
+                        del expected["kind"]
                     return (row["tick"] > after and row["peers"] == [expected]
                             and expected["local_ip"] in row["addresses"])
 

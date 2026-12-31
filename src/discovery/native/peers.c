@@ -1,8 +1,5 @@
 #include "discovery.h"
 
-#include <ctype.h>
-#include <dirent.h>
-#include <fcntl.h>
 #include <ifaddrs.h>
 #include <linux/inet_diag.h>
 #include <linux/netlink.h>
@@ -20,53 +17,54 @@ struct connection {
     struct inet_diag_sockid id;
 };
 
-static uint16_t coordination = 29501;
+static uint16_t coordination[4] = {29501};
+static size_t coordination_count = 1;
 static char addresses[32][INET6_ADDRSTRLEN];
 static size_t address_count;
 static char peers[32][128];
 static struct connection links[32];
+static uint16_t peer_ports[32];
+static uint8_t peer_workers[32];
 static size_t peer_count;
-static bool worker;
-static uint64_t next_inventory;
+static struct group_claim claims[16];
+static size_t claim_count;
+static uint64_t next_inventory, next_scan;
 
 void agent_coordination(uint64_t port) {
-    if (port > 0 && port <= 65535) coordination = port;
+    if (port > 0 && port <= 65535) coordination[0] = (uint16_t)port;
 }
 
-static bool worker_name(const char *path) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    char name[16];
-    ssize_t n = read(fd, name, sizeof name);
-    close(fd);
-    return (n >= 12 && !strncasecmp(name, "vllm::worker", 12)) ||
-           (n >= 11 && !strncasecmp(name, "vllm-worker", 11));
+static bool coordination_port(unsigned port) {
+    for (size_t i = 0; i < coordination_count; ++i) {
+        if (coordination[i] == port) return true;
+    }
+    return false;
 }
 
-static bool worker_present(uint64_t deadline, uint64_t tick) {
-    static char path[40];
-    static uint64_t retry;
-    if (discovery_now() >= deadline || tick < retry) return false;
-    if (*path && worker_name(path)) return true;
-    DIR *proc = opendir("/proc");
-    if (!proc) return false;
-    bool found = false;
-    struct dirent *entry;
-    size_t visited = 0;
-    while ((entry = readdir(proc)) && visited < 4096 && discovery_now() < deadline) {
-        const char *pid = entry->d_name;
-        if (!isdigit((unsigned char)pid[0]) || strlen(pid) > 10) continue;
-        ++visited;
-        snprintf(path, sizeof path, "/proc/%.10s/comm", pid);
-        found = worker_name(path);
-        if (found) break;
+static bool refresh_ports(void) {
+    uint16_t before[4];
+    size_t previous = coordination_count;
+    memcpy(before, coordination, sizeof before);
+    claim_count = group_claims(claims, sizeof claims / sizeof *claims);
+    coordination_count = 1;
+    for (size_t i = 0; i < claim_count && coordination_count < sizeof coordination / sizeof *coordination; ++i) {
+        if (!coordination_port(claims[i].port)) coordination[coordination_count++] = claims[i].port;
     }
-    closedir(proc);
-    if (!found) {
-        *path = 0;
-        retry = tick + 4;
+    return previous != coordination_count || memcmp(before, coordination, coordination_count * sizeof *before);
+}
+
+static void inspect_workers(uint64_t deadline, uint64_t tick) {
+    if (tick >= next_scan && discovery_now() < deadline) {
+        scan_processes(deadline);
+        next_scan = tick + 4;
+        if (refresh_ports()) next_inventory = tick + 1;
     }
-    return found;
+    if (!peer_count) return;
+    uint8_t confirmed, possible;
+    present_workers(&confirmed, &possible);
+    for (size_t i = 0; i < peer_count; ++i) {
+        peer_workers[i] = port_workers(peer_ports[i], claims, claim_count, confirmed, possible);
+    }
 }
 
 static bool registered_address(const char *text) {
@@ -90,7 +88,7 @@ static void interface_addresses(const struct binding *bindings, size_t count, bo
         char ip[INET6_ADDRSTRLEN];
         if (!inet_ntop(family, address, ip, sizeof ip)) continue;
         for (size_t i = 0; i < count; ++i) {
-            if (bindings[i].port != coordination && !strcmp(bindings[i].ip, ip)) local[i] = true;
+            if (!coordination_port(bindings[i].port) && !strcmp(bindings[i].ip, ip)) local[i] = true;
         }
         if (it->ifa_flags & IFF_LOOPBACK || address_count == 32 || registered_address(ip)) continue;
         strcpy(addresses[address_count++], ip);
@@ -173,46 +171,29 @@ static void observe_socket(struct inspection *scan, const struct nlmsghdr *msg,
         return;
     }
     char local[INET6_ADDRSTRLEN], remote[INET6_ADDRSTRLEN];
-    if (row->idiag_state != TCP_ESTABLISHED || (a != coordination && b != coordination) ||
+    if (row->idiag_state != TCP_ESTABLISHED || (!coordination_port(a) && !coordination_port(b)) ||
         peer_count == 32 || !ip_address(row->id.idiag_src, family, local) ||
         !registered_address(local) || !ip_address(row->id.idiag_dst, family, remote) ||
         registered_address(remote) || !strncmp(remote, "127.", 4) || !strcmp(remote, "::1")) return;
     links[peer_count] = (struct connection){family, row->id};
+    peer_ports[peer_count] = (uint16_t)(coordination_port(a) ? a : b);
     snprintf(peers[peer_count++], sizeof peers[0], "%s %u %s %u", local, a, remote, b);
 }
 
-static size_t port_bytecode(unsigned char *out, const uint16_t *ports, size_t nports) {
-    if (!nports) return 0;
-    size_t total = (nports - 1) * 12 + 8;
-    for (size_t i = 0; i < nports; ++i) {
-        if (i + 1 < nports) {
-            struct inet_diag_bc_op ops[3] = {
-                {.code = INET_DIAG_BC_S_EQ, .yes = 8, .no = 12},
-                {.code = 0, .yes = 0, .no = ports[i]},
-                {.code = INET_DIAG_BC_JMP, .yes = 4, .no = (unsigned short)(total - (i * 12 + 8))}
-            };
-            memcpy(out + i * 12, ops, sizeof ops);
-        } else {
-            struct inet_diag_bc_op ops[2] = {
-                {.code = INET_DIAG_BC_S_EQ, .yes = 8, .no = 12},
-                {.code = 0, .yes = 0, .no = ports[i]}
-            };
-            memcpy(out + i * 12, ops, sizeof ops);
-        }
+static size_t port_bytecode(unsigned char *out, const uint16_t *ports, size_t nports, bool either_end) {
+    size_t conditions = either_end ? nports * 2 : nports;
+    if (!conditions) return 0;
+    size_t total = (conditions - 1) * 12 + 8;
+    for (size_t i = 0; i < conditions; ++i) {
+        size_t offset = i * 12;
+        struct inet_diag_bc_op ops[3] = {
+            {.code = i < nports ? INET_DIAG_BC_S_EQ : INET_DIAG_BC_D_EQ, .yes = 8, .no = 12},
+            {.code = 0, .yes = 0, .no = ports[i % nports]},
+            {.code = INET_DIAG_BC_JMP, .yes = 4, .no = (unsigned short)(total - offset - 8)}
+        };
+        memcpy(out + offset, ops, i + 1 < conditions ? sizeof ops : 2 * sizeof *ops);
     }
     return total;
-}
-
-static size_t coordination_bytecode(unsigned char *out, uint16_t port) {
-    struct inet_diag_bc_op ops[5] = {
-        {.code = INET_DIAG_BC_S_EQ, .yes = 8, .no = 12},
-        {.code = 0, .yes = 0, .no = port},
-        {.code = INET_DIAG_BC_JMP, .yes = 4, .no = 12},
-        {.code = INET_DIAG_BC_D_EQ, .yes = 8, .no = 12},
-        {.code = 0, .yes = 0, .no = port}
-    };
-    memcpy(out, ops, sizeof ops);
-    return sizeof ops;
 }
 
 static void reopen_netlink(struct inspection *scan) {
@@ -296,7 +277,7 @@ static bool check_links(struct inspection *scan, size_t previous, bool refresh) 
             if (!exists) ports[nports++] = scan->bindings[i].port;
         }
         unsigned char bc[MAX_SERVICES * 12];
-        size_t bc_len = port_bytecode(bc, ports, nports);
+        size_t bc_len = port_bytecode(bc, ports, nports, false);
         scan->evidence.attempted = true;
         scan->evidence.v4.complete = sockets(scan, AF_INET, 1U << TCP_LISTEN, NULL, bc, bc_len);
         if (!scan->evidence.v4.complete) reopen_netlink(scan);
@@ -305,8 +286,8 @@ static bool check_links(struct inspection *scan, size_t previous, bool refresh) 
         complete = scan->evidence.v4.complete && scan->evidence.v6.complete;
     }
     if (refresh) {
-        unsigned char bc[20];
-        size_t bc_len = coordination_bytecode(bc, coordination);
+        unsigned char bc[sizeof coordination / sizeof *coordination * 24];
+        size_t bc_len = port_bytecode(bc, coordination, coordination_count, true);
         bool v4_ok = sockets(scan, AF_INET, 1U << TCP_ESTABLISHED, NULL, bc, bc_len);
         if (!v4_ok) reopen_netlink(scan);
         bool v6_ok = sockets(scan, AF_INET6, 1U << TCP_ESTABLISHED, NULL, bc, bc_len);
@@ -319,37 +300,46 @@ static bool check_links(struct inspection *scan, size_t previous, bool refresh) 
     return complete;
 }
 
-struct listener_evidence inspect_links(const struct binding *bindings, size_t count,
-                                       uint64_t deadline, uint64_t tick) {
-    uint64_t until = discovery_now() + 40000000;
-    if (until > deadline) until = deadline;
-    struct inspection scan = {.bindings = bindings, .count = count, .deadline = until};
-    interface_addresses(bindings, count, scan.evidence.local);
+static void inspect_sockets(struct inspection *scan, uint64_t tick) {
     bool refresh = tick >= next_inventory;
-    if (!refresh && !peer_count && count <= 1) return scan.evidence;
+    if (!refresh && !peer_count && scan->count <= 1) return;
     size_t previous = peer_count;
     peer_count = 0;
-    scan.fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
-    bool complete = scan.fd >= 0 && check_links(&scan, previous, refresh);
-    if (scan.fd >= 0) close(scan.fd);
+    scan->fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
+    bool complete = scan->fd >= 0 && check_links(scan, previous, refresh);
+    if (scan->fd >= 0) close(scan->fd);
     if (!complete) {
         peer_count = 0;
         next_inventory = tick + 1;
     } else if (refresh) {
         next_inventory = tick + (peer_count ? 15 : 4);
     }
-    worker = peer_count && worker_present(until, tick);
+}
+
+struct listener_evidence inspect_links(const struct binding *bindings, size_t count,
+                                       uint64_t deadline, uint64_t tick) {
+    uint64_t until = discovery_now() + 40000000;
+    if (until > deadline) until = deadline;
+    struct inspection scan = {.bindings = bindings, .count = count, .deadline = until};
+    interface_addresses(bindings, count, scan.evidence.local);
+    inspect_sockets(&scan, tick);
+    inspect_workers(until, tick);
     return scan.evidence;
 }
 
 uint64_t agent_peer_data(char *out, size_t capacity) {
     size_t size = 0;
     for (size_t i = 0; i < address_count + peer_count; ++i) {
-        int n = i < address_count
-            ? snprintf(out + size, capacity - size, "%s\n", addresses[i])
-            : snprintf(out + size, capacity - size, "%s %d\n", peers[i - address_count], worker);
+        int n;
+        if (i < address_count) n = snprintf(out + size, capacity - size, "%s\n", addresses[i]);
+        else {
+            uint8_t workers = peer_workers[i - address_count];
+            bool single = workers && !(workers & (workers - 1));
+            n = snprintf(out + size, capacity - size, "%s %d%s%s\n", peers[i - address_count], workers != 0,
+                         single ? " " : "", single ? engine_kind_name((enum engine_kind)__builtin_ctz(workers)) : "");
+        }
         if (n < 0 || (size_t)n >= capacity - size) return 0;
-        size += n;
+        size += (size_t)n;
     }
     return size;
 }
