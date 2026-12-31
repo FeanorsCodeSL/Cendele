@@ -45,7 +45,8 @@ def stream(hub: Hub, reporters: dict[str, Reporter], second: Event, stop: Event)
         running = {HEAD: [ATLAS], NORTH: [CEDAR] if second.is_set() else [], SOUTH: [BIRCH]}
         for name, node in reporters.items():
             services = [{**source, "generation": source["names"][0].lower(), "available": True,
-                         "engines": [{"scope": "0", "tokens": tick * RATES[source["names"][0]], "waiting": 0}]}
+                         "engines": [{"scope": "0", "tokens": tick * RATES[source["names"][0]],
+                                      "running": 1, "waiting": 0}]}
                         for source in running[name]]
             sample = report(node.generation, tick, timestamp=int(time.time()), services=services, peers=sockets[name])
             sample["addresses"] = [address(name)]

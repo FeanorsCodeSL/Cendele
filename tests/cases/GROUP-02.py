@@ -69,7 +69,8 @@ class DeploymentCase(HistoryCase):
             for name, node in self.nodes.items():
                 services = [{
                     "endpoint": endpoint, "generation": self.run_id(name, endpoint), "names": ["Atlas"], "available": True,
-                    "engines": [{"scope": "0", "tokens": self.tick * service["rate"], "waiting": 1}],
+                    "engines": [{"scope": "0", "tokens": self.tick * service["rate"], "waiting": 1,
+                                 **({"running": 1} if "kind" in service["fields"] else {})}],
                     **service["fields"],
                 } for endpoint, service in self.services[name].items()]
                 sample = report(self.sessions[name], self.tick, services=services, peers=self.sockets[name])
