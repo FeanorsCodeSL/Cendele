@@ -1,8 +1,9 @@
 import unittest
+from itertools import takewhile
 
-from agents import NativeAgent, report, snapshot
-from hardware import driver_text, monitor, observe, sensor_tree
-from history import HistoryCase, row
+from agents import NativeAgent, report
+from hardware import driver_text, hardware_reports, monitor, observe, ordered_reports, sensor_tree, verify_trial_limit
+from history import HistoryCase
 from hub import docker, installation, native_arch, wait_until
 from overview import screen, selected, viewport
 from web import Client
@@ -50,21 +51,14 @@ class DriverSelection(unittest.TestCase):
     def install(self, version: str) -> None:
         self.sensors.change(f"echo {version} > gb10-version")
 
-    def history(self, name: str) -> list[dict]:
-        reports = [point["observation"] for point in row(snapshot(self.admin), name)["points"]]
-        numbers = list(range(1, len(reports) + 1))
-        self.assertEqual([item["sequence"] for item in reports], numbers)
-        self.assertEqual([item["tick"] for item in reports], numbers)
-        return reports
-
     def test_every_listed_driver_reads_its_own_arrangement_without_the_library(self) -> None:
         for version, layout in LISTED.items():
             with self.subTest(version=version):
                 self.install(version)
                 with self.sensors.live_page(layout, 31, 44250, 54.5), \
                         monitor(self.admin, version, self.sensors, gpu=True) as agent:
-                    observe(self.admin, version, ready=lambda m: gpu(m) == DIRECT)
-                    for item in self.history(version):
+                    current = observe(self.admin, version, ready=lambda m: gpu(m) == DIRECT)
+                    for item in ordered_reports(current):
                         self.assertEqual(item["driver"], driver(version, "shared", "supported"))
                     self.assertFalse(loaded_library(agent))
 
@@ -74,8 +68,8 @@ class DriverSelection(unittest.TestCase):
             name = f"Arrangement {layout} in {size}"
             with self.subTest(name), self.sensors.live_page(layout, 31, 44250, 54.5, size=size), \
                     monitor(self.admin, name, self.sensors, gpu=True) as agent:
-                observe(self.admin, name, ready=lambda m: gpu(m) == DIRECT)
-                reports = self.history(name)
+                current = observe(self.admin, name, ready=lambda m: gpu(m) == DIRECT)
+                reports = ordered_reports(current)
                 self.assertEqual(reports[0]["driver"], driver(UNLISTED, "none", "unverified"))
                 self.assertEqual(reports[-1]["driver"], driver(UNLISTED, "shared", "unverified"))
                 for item in reports:
@@ -86,9 +80,9 @@ class DriverSelection(unittest.TestCase):
 
     def reject(self, name: str) -> None:
         with monitor(self.admin, name, self.sensors, gpu=True) as agent:
-            observe(self.admin, name, ready=lambda m: gpu(m) == LIBRARY, timeout=25)
-            reports = self.history(name)
-            trial = [item for item in reports if item["driver"] == driver(UNLISTED, "none", "unverified")]
+            reports = hardware_reports(self.admin, name, 13, timeout=25)
+            trying = driver(UNLISTED, "none", "unverified")
+            trial = list(takewhile(lambda item: item["driver"] == trying, reports))
             self.assertGreaterEqual(len(trial), 9)
             self.assertLessEqual(len(trial), 11)
             for item in trial:
@@ -98,8 +92,19 @@ class DriverSelection(unittest.TestCase):
                 self.assertEqual(item["driver"], driver(UNLISTED, "nvml", "unverified"))
             for item in settled:
                 self.assertEqual(gpu(item["measurements"]), LIBRARY)
-            for key, value in gpu(handover["measurements"]).items():
+            values = gpu(handover["measurements"])
+            self.assertEqual(values["gpu_pct"], LIBRARY["gpu_pct"])
+            self.assertIn(values["gpu_celsius"], (LIBRARY["gpu_celsius"], WITHHELD["gpu_celsius"]))
+            for key, value in values.items():
                 self.assertIn(value, (LIBRARY[key], WITHHELD.get(key)))
+            self.assertTrue(loaded_library(agent))
+            self.assertFalse(mapped_page(agent))
+
+    def check_library_fallback(self, name: str, expected: dict, *, modules: bool = False) -> None:
+        with monitor(self.admin, name, self.sensors, gpu=True, modules=modules) as agent:
+            for item in hardware_reports(self.admin, name, 3):
+                self.assertEqual(item["driver"], expected)
+                self.assertEqual(gpu(item["measurements"]), LIBRARY)
             self.assertTrue(loaded_library(agent))
             self.assertFalse(mapped_page(agent))
 
@@ -114,22 +119,22 @@ class DriverSelection(unittest.TestCase):
             self.reject("Distant power stamp")
         with self.sensors.live_page(1, 131, 44250, 54.5):
             self.reject("Impossible activity")
+        self.sensors.gpu_sample(10**15, 31, 44250, 54.5)
+        self.sensors.change("chmod 000 gb10")
+        self.check_library_fallback("Unreadable page", driver(UNLISTED, "nvml", "unverified"))
 
-    def test_a_page_that_starts_to_move_at_the_end_of_the_trial_is_refused(self) -> None:
-        self.install(UNLISTED)
-        with self.sensors.live_page(2, 31, 44250, 54.5, waits=True), \
-                monitor(self.admin, "Late page", self.sensors, gpu=True) as agent:
-            wait_until(lambda: len(self.history("Late page")) >= 9, "Waiting for the last seconds of the trial", timeout=20)
-            self.sensors.change("touch advance")
-            observe(self.admin, "Late page", ready=lambda m: gpu(m) == LIBRARY, timeout=15)
-            self.assertFalse(mapped_page(agent))
+    def test_the_trial_accepts_a_page_before_its_limit_and_refuses_it_at_the_limit(self) -> None:
+        self.assertEqual(verify_trial_limit(self.sensors), [
+            "a_page_that_fits_just_before_the_limit_is_used",
+            "a_page_that_fits_at_the_limit_is_refused",
+            "a_frozen_page_is_refused_at_the_limit",
+        ])
 
     def test_another_branch_uses_the_library_and_never_opens_the_page(self) -> None:
         self.install("595.84")
         with self.sensors.live_page(2, 31, 44250, 54.5), \
                 monitor(self.admin, "Branch 595", self.sensors, gpu=True) as agent:
-            observe(self.admin, "Branch 595", 2)
-            for item in self.history("Branch 595"):
+            for item in hardware_reports(self.admin, "Branch 595", 3):
                 self.assertEqual(item["driver"], driver("595.84", "nvml", "unsupported"))
                 self.assertEqual(gpu(item["measurements"]), LIBRARY)
             self.assertFalse(mapped_page(agent))
@@ -137,7 +142,8 @@ class DriverSelection(unittest.TestCase):
     def test_installed_module_and_product_decide_support_and_a_refused_page_falls_back(self) -> None:
         self.sensors.change("mkdir -p dmi/id && echo Workstation > dmi/id/product_name")
         with monitor(self.admin, "No driver", self.sensors, gpu=True, modules=True):
-            self.assertNotIn("driver", observe(self.admin, "No driver")["latest"])
+            for item in hardware_reports(self.admin, "No driver", 3):
+                self.assertNotIn("driver", item)
         self.sensors.change("mkdir nvidia && echo 580.196.11 > nvidia/version")
         for product, version, expected in (
             ("Workstation", "580.196.11", driver("580.196.11", "nvml", "other")),
@@ -147,14 +153,11 @@ class DriverSelection(unittest.TestCase):
             name = f"{product} {version}"
             with self.subTest(name):
                 self.sensors.change(f"echo {product} > dmi/id/product_name; echo {version} > nvidia/version")
-                with monitor(self.admin, name, self.sensors, gpu=True, modules=True):
-                    first = observe(self.admin, name)["latest"]
-                    self.assertEqual(first["driver"], expected)
-                    self.assertEqual(gpu(first["measurements"]), LIBRARY)
+                self.check_library_fallback(name, expected, modules=True)
         with monitor(self.admin, "No library", self.sensors, modules=True):
-            latest = observe(self.admin, "No library")["latest"]
-            self.assertEqual(latest["driver"], driver(UNLISTED, "none", "unverified"))
-            self.assertEqual(gpu(latest["measurements"]), WITHHELD)
+            for item in hardware_reports(self.admin, "No library", 3):
+                self.assertEqual(item["driver"], driver(UNLISTED, "none", "unverified"))
+                self.assertEqual(gpu(item["measurements"]), WITHHELD)
 
 
 class DriverDisplay(HistoryCase):

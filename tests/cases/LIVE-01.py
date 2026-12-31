@@ -3,9 +3,35 @@ import unittest
 from agents import report
 from history import HistoryCase
 from hub import native_arch
+from overview import RetentionWindow
 
 
 STORY = "STORY:LIVE-01"
+
+
+class BrowserRetention(unittest.TestCase):
+    def test_setup_time_counts_towards_both_retention_checks(self) -> None:
+        window = RetentionWindow("boot", 1200)
+        opened = 1215
+        before = opened + window.remaining(opened, expired=False)
+        self.assertEqual(before, 2085)
+        self.assertEqual(before + window.remaining(before, expired=True), 2100)
+        self.assertEqual(window.remaining(2099, expired=False), 0)
+        self.assertEqual(window.remaining(2101, expired=True), 0)
+        with self.assertRaises(AssertionError):
+            window.remaining(1199, expired=False)
+
+    def test_reading_is_required_through_slot_899_and_forbidden_at_900(self) -> None:
+        window = RetentionWindow("boot", 1200)
+        before = {"boot": "boot", "now": 2099, "oldest": 1200, "chart": True, "readings": [[1200], [1201]]}
+        after = {**before, "now": 2100, "oldest": 1201, "readings": [[1201]]}
+        window.check(before, expired=False)
+        window.check(after, expired=True)
+        for view, expired in ((before, True), (after, False), ({**before, "readings": [[1201]]}, False),
+                              ({**after, "readings": before["readings"]}, True), ({**after, "oldest": 1200}, True),
+                              ({**after, "boot": "restarted"}, True)):
+            with self.subTest(view=view, expired=expired), self.assertRaises(AssertionError):
+                window.check(view, expired=expired)
 
 
 class RollingWindow(HistoryCase):

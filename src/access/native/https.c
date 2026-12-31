@@ -76,6 +76,12 @@ static void tick(evutil_socket_t fd, short events, void *unused) {
     (void)fd;
     (void)events;
     (void)unused;
+#ifdef CENDELE_TESTING
+    if (access(HUB_DB ".waiting", F_OK) == 0) {
+        unlink(HUB_DB ".tick");
+        return;
+    }
+#endif
     event_base_loopbreak(loop);
 }
 

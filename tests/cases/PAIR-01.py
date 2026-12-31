@@ -6,6 +6,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from datetime import datetime
 from http.client import HTTPResponse
 from threading import Barrier
 from typing import Iterator
@@ -146,7 +147,7 @@ class Registration(unittest.TestCase):
                 pending_issue = pool.submit(
                     self.admin.request, NEW_SPARK, {"name": "BusyLockSpark", "csrf": csrf}
                 )
-                time.sleep(0.3)
+                lock.wait_for_contention()
                 self.assertFalse(pending_issue.done())
                 lock.release()
                 reply = pending_issue.result().expect(200)
@@ -154,7 +155,7 @@ class Registration(unittest.TestCase):
             self.assertIsNotNone(code)
             with hold_database_lock(self.hub, "IMMEDIATE") as lock:
                 pending_pair = pool.submit(pair, self.hub, code[1])
-                time.sleep(0.3)
+                lock.wait_for_contention()
                 self.assertFalse(pending_pair.done())
                 lock.release()
                 credential = pending_pair.result()
@@ -166,7 +167,7 @@ class Registration(unittest.TestCase):
                 blocked_write = pool.submit(
                     self.admin.request, NEW_SPARK, {"name": "ExhaustedLockSpark", "csrf": csrf_blocked}
                 )
-                time.sleep(0.15)
+                lock.wait_for_contention()
                 self.assertFalse(blocked_write.done())
                 read_start = time.monotonic()
                 reader.request(SNAPSHOT).expect(200)
@@ -391,14 +392,9 @@ class NativeService(unittest.TestCase):
                     "--hub", "https://localhost:8443", "--fingerprint", hub.issuer_digest(),
                 )
                 try:
-                    with hold_database_lock(hub, "IMMEDIATE") as lock:
+                    with hold_database_lock(hub, "IMMEDIATE", minimum_wait=1.15) as lock:
                         pending = pool.submit(docker, "start", "-ai", pair_cid, stdin=replacement + "\n")
-                        wait_until(
-                            lambda: docker("inspect", "-f", "{{.State.Running}}", pair_cid) == "true",
-                            "Waiting for native pairing container to start",
-                        )
-                        time.sleep(1.15)
-                        self.assertEqual(docker("inspect", "-f", "{{.State.Running}}", pair_cid), "true")
+                        lock.wait_for_contention()
                         lock.release()
                         pending.result()
                     self.assertNotIn(replacement, docker("logs", pair_cid))
@@ -423,13 +419,11 @@ class NativeService(unittest.TestCase):
                 try:
                     with hold_database_lock(hub, "IMMEDIATE") as lock:
                         writer_a = pool.submit(api, hub, PAIR, {"code": queued_a})
-                        time.sleep(0.1)
+                        lock.wait_for_contention()
                         writer_b = pool.submit(api, hub, PAIR, {"code": queued_b})
-                        agent_start = time.monotonic()
                         queued_agent = pool.submit(
                             docker, "start", "-ai", queued_cid, stdin=second + "\n", reject=True
                         )
-                        time.sleep(0.05)
                         read_start = time.monotonic()
                         reader.request(SNAPSHOT).expect(200)
                         read_elapsed = time.monotonic() - read_start
@@ -437,7 +431,10 @@ class NativeService(unittest.TestCase):
                         writer_a.result().expect(503)
                         writer_b.result().expect(503)
                         queued_agent.result()
-                        self.assertLess(time.monotonic() - agent_start, 3.5)
+                        times = docker("inspect", "-f", "{{.State.StartedAt}} {{.State.FinishedAt}}", queued_cid)
+                        started, finished = map(datetime.fromisoformat, times.split())
+                        self.assertGreater(finished, started)
+                        self.assertLess((finished - started).total_seconds(), 3.5)
                         self.assertIn("no confirmation from the hub", docker("logs", queued_cid).lower())
                         lock.release()
                 finally:

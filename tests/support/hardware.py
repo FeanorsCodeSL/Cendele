@@ -1,19 +1,26 @@
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 from agents import NativeAgent, issue_code, native_agent, snapshot
 from chromium import Browser
+from history import row
 from hub import docker, wait_until
 from web import Client
 
 NVML_DRIVER = r"""
+#define _GNU_SOURCE
 #include <fcntl.h>
+#include <semaphore.h>
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 
 static int device;
+static unsigned activity_samples;
+static sem_t fourth_sample;
 
 __attribute__((constructor)) static void loaded(void) {
     close(open("/tmp/nvml-loaded", O_CREAT | O_WRONLY, 0600));
@@ -21,7 +28,9 @@ __attribute__((constructor)) static void loaded(void) {
 
 typedef struct { unsigned gpu, memory; } utilization;
 
-int nvmlInit_v2(void) { return 0; }
+int nvmlInit_v2(void) {
+    return getenv("SLOW_POWER") ? sem_init(&fourth_sample, 0, 0) : 0;
+}
 
 int nvmlDeviceGetHandleByIndex_v2(unsigned index, void **handle) {
     if (index != 0) return 6;
@@ -30,6 +39,7 @@ int nvmlDeviceGetHandleByIndex_v2(unsigned index, void **handle) {
 }
 
 int nvmlDeviceGetUtilizationRates(void *handle, utilization *rates) {
+    if (getenv("SLOW_POWER") && ++activity_samples == 4) sem_post(&fourth_sample);
     rates->gpu = 75;
     rates->memory = 99;
     return handle != &device;
@@ -42,7 +52,14 @@ int nvmlDeviceGetPowerUsage(void *handle, unsigned *value) {
         if (fd >= 0) {
             close(fd);
             nanosleep(&(struct timespec){.tv_sec = 2, .tv_nsec = 700000000}, NULL);
+            struct timespec deadline;
+            clock_gettime(CLOCK_MONOTONIC, &deadline);
+            deadline.tv_sec += 10;
+            if (sem_clockwait(&fourth_sample, CLOCK_MONOTONIC, &deadline)) return 1;
             *value = 99000;
+            close(open("/tmp/power-finished", O_CREAT | O_WRONLY, 0600));
+        } else if (access("/tmp/power-finished", F_OK)) {
+            close(open("/tmp/power-overlap", O_CREAT | O_WRONLY, 0600));
         }
     }
     return handle != &device;
@@ -83,12 +100,54 @@ echo '1: DOWN' > infiniband/mlx5_0/ports/2/state
 
 LAYOUTS = {1: (2600, 2416), 2: (2608, 2424)}
 
+GPU_SAMPLE = """
+import json
+import os
+import struct
+import sys
+
+def gpu_sample(stamp, busy, watts, celsius):
+    with open("gb10", "a+b") as output:
+        output.truncate(2608)
+    with open("gb10", "r+b", buffering=0) as output:
+        for offset, value in ((1976, busy), (2296, int(celsius * 256)), (2424, watts)):
+            os.pwrite(output.fileno(), struct.pack("<QI", stamp, value), offset)
+"""
+
+SAMPLED_COUNTERS = GPU_SAMPLE + """
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+counters, pages = json.loads(sys.argv[1])
+
+def supply(path, values):
+    for tick, value in enumerate(values, 1):
+        with path.open("wb", buffering=0) as response:
+            if str(tick) in pages:
+                gpu_sample(tick, *pages[str(tick)])
+            path.unlink()
+            if tick < len(values):
+                os.mkfifo(path)
+            else:
+                path.write_text(str(value))
+            response.write(str(value).encode())
+
+for name in counters:
+    os.rename(name, name + ".saved")
+    os.mkfifo(name)
+with ThreadPoolExecutor() as workers:
+    tasks = [workers.submit(supply, Path(name), values) for name, values in counters.items()]
+    print("ready", flush=True)
+    for task in tasks:
+        task.result()
+"""
+
 LIVE_PAGE = """
 import os
 import struct
 import sys
 import time
-size, power, lag, busy, watts, temperature, waits = map(int, sys.argv[1:])
+size, power, lag, busy, watts, temperature = map(int, sys.argv[1:])
 page = os.open("gb10", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
 os.ftruncate(page, size)
 while True:
@@ -96,8 +155,6 @@ while True:
     for offset, stamp, value in ((1976, now, busy), (2296, now, temperature), (power, now - lag, watts)):
         os.pwrite(page, struct.pack("<QI", stamp, value), offset)
     print("written", flush=True)
-    while waits and not os.path.exists("advance"):
-        time.sleep(0.05)
     time.sleep(0.2)
 """
 
@@ -133,36 +190,58 @@ class Sensors:
         docker("run", "--rm", "--network", "none", "-v", f"{self.volume}:/fixture",
                "-w", "/fixture", self.builder, "sh", "-ec", script)
 
+    @contextmanager
+    def sampled_counters(self, counters: dict[str, list[int]], *,
+                         pages: dict[int, tuple[int, int, float]] | None = None) -> Iterator[None]:
+        writer = docker("run", "-d", "--network", "none", "-v", f"{self.volume}:/fixture",
+                        "-w", "/fixture", self.builder, "python3", "-c", SAMPLED_COUNTERS,
+                        json.dumps((counters, pages or {})))
+        try:
+            wait_until(lambda: "ready" in docker("logs", writer), "Waiting for scripted hardware counters")
+            yield
+            wait_until(lambda: docker("inspect", "-f", "{{.State.Status}}", writer) == "exited",
+                       "Waiting for agent to read every scripted counter")
+            if docker("inspect", "-f", "{{.State.ExitCode}}", writer) != "0":
+                raise AssertionError(f"Agent did not read every scripted counter: {docker('logs', writer)}")
+        finally:
+            docker("rm", "-fv", writer)
+            self.change("\n".join(f"if test -f {path}.saved; then mv {path}.saved {path}; fi" for path in counters))
+
     def gpu_sample(self, timestamp: int, busy: int, milliwatts: int, celsius: float) -> None:
-        writer = """
-import os
-import struct
-import sys
-stamp, busy, watts, temperature = map(int, sys.argv[1:])
-with open("gb10", "a+b") as output:
-    output.truncate(2608)
-with open("gb10", "r+b", buffering=0) as output:
-    for offset, value in ((1976, busy), (2296, temperature), (2424, watts)):
-        os.pwrite(output.fileno(), struct.pack("<QI", stamp, value), offset)
-"""
+        writer = GPU_SAMPLE + "gpu_sample(*json.loads(sys.argv[1]))"
         docker("run", "--rm", "--network", "none", "-v", f"{self.volume}:/fixture",
-               "-w", "/fixture", self.builder, "python3", "-c", writer, str(timestamp), str(busy),
-               str(milliwatts), str(int(celsius * 256)))
+               "-w", "/fixture", self.builder, "python3", "-c", writer,
+               json.dumps((timestamp, busy, milliwatts, celsius)))
 
     @contextmanager
     def live_page(self, layout: int, busy: int, milliwatts: int, celsius: float, *,
-                  size: int = 0, power_lag: int = 0, waits: bool = False) -> Iterator[None]:
+                  size: int = 0, power_lag: int = 0) -> Iterator[None]:
         fitted, power = LAYOUTS[layout]
-        self.change("rm -f gb10 advance")
+        self.change("rm -f gb10")
         writer = docker("run", "-d", "--network", "none", "-v", f"{self.volume}:/fixture",
                         "-w", "/fixture", self.builder, "python3", "-c", LIVE_PAGE, str(size or fitted),
-                        str(power), str(power_lag * 10**9), str(busy), str(milliwatts), str(int(celsius * 256)), str(int(waits)))
+                        str(power), str(power_lag * 10**9), str(busy), str(milliwatts), str(int(celsius * 256)))
         try:
             wait_until(lambda: "written" in docker("logs", writer), "Waiting for the GPU telemetry page")
             yield
         finally:
             docker("rm", "-fv", writer)
             self.change("rm -f gb10")
+
+
+def verify_trial_limit(sensors: Sensors) -> list[str]:
+    root = Path(__file__).resolve().parents[2]
+    compiler = docker("build", "--quiet", "--target", "driver-headers", "-f", "deploy/hub/Dockerfile", ".")
+    headers = " ".join(f"-I/driver{path}" for path in (
+        "", "/src/common/sdk/nvidia/inc", "/src/common/inc", "/src/nvidia/arch/nvalloc/unix/include"))
+    return docker(
+        "run", "--rm", "--network", "none",
+        "-v", f"{sensors.volume}:/fixture", "-v", f"{sensors.volume}:/sys/class:ro",
+        "-v", f"{root / 'src/hardware/native'}:/native:ro", "-v", f"{root / 'tests/native/hardware'}:/cases:ro",
+        compiler, "sh", "-ec",
+        f"clang -Wall -Wextra -Werror -DCENDELE_GB10 -DCENDELE_TESTING -I/native {headers} "
+        "/native/gb10.c /cases/trial.c -o /tmp/trial && /tmp/trial",
+    ).splitlines()
 
 
 @contextmanager
@@ -194,6 +273,30 @@ def monitor(admin: Client, name: str, sensors: Sensors | None = None, *,
             agent.options.extend(["-e", "SLOW_POWER=1"])
         agent.start()
         yield agent
+
+
+def ordered_reports(agent: dict) -> list[dict]:
+    reports = [point["observation"] for point in agent["points"]]
+    for expected, item in enumerate(reports, 1):
+        if item["sequence"] != expected or item["tick"] != expected:
+            raise AssertionError(f"{agent['name']} expected report {expected}, "
+                                 f"got sequence {item['sequence']} at tick {item['tick']}")
+    latest = agent["latest"]
+    if latest and (latest["sequence"] != len(reports) or latest["tick"] != len(reports)):
+        raise AssertionError(f"{agent['name']} expected report {latest['sequence']} in history, found {len(reports)}")
+    return reports
+
+
+def hardware_reports(admin: Client, name: str, minimum: int, timeout: int = 15) -> list[dict]:
+    reports = []
+
+    def received() -> bool:
+        nonlocal reports
+        reports = ordered_reports(row(snapshot(admin), name))
+        return len(reports) >= minimum
+
+    wait_until(received, f"Waiting for {minimum} reports from {name}", timeout)
+    return reports
 
 
 def observe(admin: Client, name: str, after: int = 0,

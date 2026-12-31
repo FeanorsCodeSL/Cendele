@@ -160,6 +160,9 @@ static int hub_busy_wait(void *unused, int prior_calls) {
         last_busy_ms = now;
         return 0;
     }
+#ifdef CENDELE_TESTING
+    if (prior_calls == 0) unlink(HUB_DB ".waiting");
+#endif
     size_t index = prior_calls < 0 ? 0 : (size_t)prior_calls;
     if (index >= sizeof delays / sizeof delays[0]) index = sizeof delays / sizeof delays[0] - 1;
     uint64_t step = delays[index];

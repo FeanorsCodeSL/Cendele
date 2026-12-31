@@ -70,7 +70,7 @@ jobs:
           }
 
           $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("cendele-ci-win-" + [System.Guid]::NewGuid().ToString("N"))
-          $shimDir = Join-Path $workDir "shim"
+          $shimDir = Join-Path $workDir "shim-Cendelë"
           $httpDir = Join-Path $workDir "http"
           $tamperDir = Join-Path $workDir "tamper-install"
           $foreignDir = Join-Path $workDir "foreign-dir"
@@ -123,7 +123,7 @@ jobs:
             '    sys.stdout.write("Docker Compose version v2.29.0\n")',
             'raise SystemExit(0)'
           ))
-          [System.IO.File]::WriteAllText((Join-Path $shimDir "docker.cmd"), "@python `"$shimPy`" %*`r`n", [System.Text.Encoding]::ASCII)
+          [System.IO.File]::WriteAllText((Join-Path $shimDir "docker.cmd"), "@python `"%~dp0docker_shim.py`" %*`r`n", [System.Text.Encoding]::ASCII)
 
           Copy-Item "deploy/hub/compose.release.yaml" (Join-Path $httpDir "compose.yaml")
           $badSums = ("0" * 64) + "  compose.yaml`n"

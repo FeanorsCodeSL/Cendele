@@ -4,7 +4,7 @@ import unittest
 from agents import report
 from history import HistoryCase, connection
 from hub import native_arch, wait_until
-from overview import Reporter, disconnected, models, viewport
+from overview import Reporter, disconnected, models, reports_ready, viewport
 from performance import served
 from web import Client
 
@@ -49,6 +49,7 @@ class SeveralModels(HistoryCase):
         self.sender = self.channel(Client(self.hub))
         self.viewer = self.channel(self.admin)
         self.start = self.viewer.snapshot(0)["now"] + 1000
+        self.sent: dict[int, list[Reporter]] = {}
         self.addCleanup(viewport, self.browser, 1376)
 
     def send(self, tick: int, *sparks: list[dict] | None, peers: tuple[dict, ...] = ()) -> None:
@@ -59,13 +60,14 @@ class SeveralModels(HistoryCase):
             sample = report(node.generation, self.start + tick, services=services, peers=links)
             sample["addresses"] = [f"10.1.1.{index}"]
             self.sender.send((self.start + tick) * 1000, node.credential, sample)
+            self.sent.setdefault(self.start + tick, []).append(node)
 
     def show(self, tick: int, *, visit: bool = True) -> dict:
         self.viewer.snapshot((self.start + tick) * 1000)
         if visit:
             self.browser.visit()
-        wait_until(lambda: self.browser.script("return window.cendele?.snapshot?.now === arguments[0]", self.start + tick),
-                   "Waiting for the overview to show the reported second")
+        slot = self.start + tick
+        wait_until(lambda: reports_ready(self.browser, slot, self.sent), f"Waiting for reports through slot {slot}")
         return models(self.browser)
 
     def select(self, tick: int | None) -> dict:
@@ -75,6 +77,29 @@ class SeveralModels(HistoryCase):
 
     def rows(self, view: dict) -> dict:
         return {row["engine"].rsplit(":", 1)[1]: row for row in view["rows"]}
+
+    def test_partial_snapshot_requires_the_right_reports_for_the_same_second(self) -> None:
+        first, second, third, _ = self.nodes
+        slot = self.start + 12
+        self.send(12, [], None, [])
+        self.show(12)
+        expected = {slot: [first, second, third]}
+        self.assertTrue(reports_ready(self.browser, slot, {slot: [first, third]}))
+        self.assertFalse(reports_ready(self.browser, slot, expected))
+        self.assertFalse(reports_ready(self.browser, slot, {slot: [first, second]}))
+        self.send(12, None, [])
+        self.show(12, visit=False)
+        self.assertTrue(reports_ready(self.browser, slot, expected))
+        self.assertFalse(reports_ready(self.browser, slot + 1, expected))
+        self.assertFalse(reports_ready(self.browser, slot, {slot: [first, third]}))
+        stale = Reporter(second.credential, "previous-generation")
+        self.assertFalse(reports_ready(self.browser, slot, {slot: [first, stale, third]}))
+        self.sender.send(slot * 1000, second.credential, report(second.generation, slot + 2))
+        self.browser.visit()
+        wait_until(lambda: self.browser.script("""
+            return window.cendele?.history?.point(arguments[0], arguments[1])?.observation.sequence
+        """, second.credential.id, slot) == slot + 2, "Waiting for the same-slot replacement")
+        self.assertFalse(reports_ready(self.browser, slot, expected))
 
     def test_a_mix_of_engines_has_added_figures_and_a_row_and_line_per_model(self) -> None:
         for tick in range(1, 63):

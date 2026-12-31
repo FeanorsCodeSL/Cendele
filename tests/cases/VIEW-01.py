@@ -6,7 +6,7 @@ import unittest
 from agents import report
 from history import HistoryCase, connection
 from hub import native_arch, wait_until
-from overview import END, LEFT, Reporter, disconnected, press, screen, selected, service, viewport
+from overview import END, LEFT, Reporter, disconnected, press, reports_ready, screen, selected, service, viewport
 from web import Client
 
 STORY = "STORY:VIEW-01"
@@ -28,6 +28,7 @@ class SharedTimeline(HistoryCase):
         self.sender = self.channel(Client(self.hub))
         self.viewer = self.channel(self.admin)
         self.start = self.viewer.snapshot(0)["now"] + 1000
+        self.sent: dict[int, list[Reporter]] = {}
         self.first, self.second, self.third = [node.credential.id for node in self.nodes]
 
     def send(self, tick: int, *, group: str = "", omit: int = 0) -> None:
@@ -47,6 +48,7 @@ class SharedTimeline(HistoryCase):
                                           "memory_stall_pct": 18.75 if pressure else 0, "gpu_pct": 88 - tick})
             sample["addresses"] = [f"10.1.1.{index}"]
             self.sender.send((self.start + tick) * 1000, node.credential, sample)
+            self.sent.setdefault(self.start + tick, []).append(node)
 
     def at(self, tick: int) -> dict:
         return self.viewer.snapshot((self.start + tick) * 1000)
@@ -56,11 +58,17 @@ class SharedTimeline(HistoryCase):
             self.send(tick, omit=3 if tick == 5 else 0)
         return f'{self.at(8)["boot"]}.{self.start + 5}'
 
+    def live_reports(self, tick: int) -> dict:
+        slot = self.start + tick
+        wait_until(lambda: reports_ready(self.browser, slot, self.sent), f"Waiting for reports through slot {slot}")
+        state = screen(self.browser)
+        self.assertEqual(state["latest"], slot)
+        return state
+
     def open_live(self, width: int, tick: int) -> None:
         viewport(self.browser, width)
         self.browser.visit()
-        wait_until(lambda: screen(self.browser)["latest"] == self.start + tick, "Waiting for the live timeline")
-        state = screen(self.browser)
+        state = self.live_reports(tick)
         self.assertIn("Live", state["time"])
         self.assertEqual(state["width"], width)
         self.assertLessEqual(state["content"], width)
@@ -133,8 +141,7 @@ class SharedTimeline(HistoryCase):
             connection(self.browser, False)
         selected(self.browser, key, 390)
         self.send(18, omit=2)
-        wait_until(lambda: "Offline" in screen(self.browser)["cards"][self.second]["text"],
-                   "Waiting for the current offline warning while viewing history")
+        self.assertIn("Offline", self.live_reports(18)["cards"][self.second]["text"])
         view = selected(self.browser, key, 390)
         self.assertIn("Online", view["cards"][self.first]["text"])
         self.assertEqual(view["cards"][self.second]["memory"], "6 GiB")
@@ -178,7 +185,7 @@ class SharedTimeline(HistoryCase):
         self.assert_totals(5, 68, 4, False)
         for tick in (6, 7):
             self.send(tick, group="beta")
-        wait_until(lambda: screen(self.browser)["latest"] == self.start + 7, "Waiting for the replacement")
+        self.live_reports(7)
         self.assert_totals(7, 26, 1, True)
         for tick, rate, queue, partial in ((5, 68, 4, False), (2, 26, 1, True)):
             press(self.browser, END + LEFT * (7 - tick))
