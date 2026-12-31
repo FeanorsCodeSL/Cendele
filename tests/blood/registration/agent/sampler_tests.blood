@@ -12,6 +12,15 @@ test "Linux memory reports bytes and distinguishes a zero reading from a broken 
     assert read_memory("").memory_available == .None
 }
 
+test "HOST-03 reads the agent's own resident memory in bytes and never reports an unusable value as zero" {
+    assert read_agent_memory("Name:\tcendele\nVmHWM:\t    9000 kB\nVmRSS:\t    6144 kB\nRssAnon:\t    2048 kB\n") == .Some(6291456)
+    assert read_agent_memory("VmRSS:\t8796093022207 kB") == .Some(9007199254739968)
+    for text in ["", "VmHWM:\t9000 kB\nRssAnon:\t2048 kB", "VmRSS:\t0 kB", "VmRSS:\t6144", "VmRSS:\t6144 MB",
+                 "VmRSS:\tmany kB", "VmRSS:\t8796093022208 kB", "VmRSS:\t18446744073709551615 kB"] {
+        assert read_agent_memory(text) == .None
+    }
+}
+
 test "disconnects defer attempts by one, two and four ticks until a new contact" {
     let state = Upload {}
     record_result(mut state, 1, 0, "")

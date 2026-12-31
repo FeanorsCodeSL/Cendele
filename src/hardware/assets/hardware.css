@@ -31,6 +31,8 @@
 .hardware [data-stale] { color: var(--warn) }
 .hardware p { margin: .55rem 0 1rem; max-width: 62ch }
 .hardware .gpu-driver { color: var(--muted); overflow-wrap: anywhere }
+.spark-grid .agent-memory { order: 4; grid-column: 1 / -1 }
+.spark-grid .agent-memory > div { line-height: 1.35; padding-block: .14rem }
 .spark-grid .gpu-driver {
     order: 4;
     grid-column: 1 / -1;
@@ -38,8 +40,9 @@
     font-size: .8rem;
 }
 [data-connection="disconnected"] .hardware { color: var(--muted) }
-.spark-detail .hardware .sensors, .spark-detail [data-network] {
+.spark-detail .hardware .sensors, .spark-detail .agent-memory, .spark-detail [data-network] {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
     column-gap: 2rem;
 }
+.spark-detail .agent-memory { grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)) }

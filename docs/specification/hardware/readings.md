@@ -1,7 +1,7 @@
 # Hardware readings
 [Hardware](README.md) · [System specification](../README.md)
 
-Read this for how the agent schedules bounded Linux hardware probes, reads memory pressure and ACPI thermal zones, and populates `Measurement` fields defined in [Shared wire, hook, and browser contracts](../registration/contracts.md). GPU backend selection lives in [GPU telemetry source selection](gpu.md), and link counter derivation and browser display live in [Network port rates and display](network.md).
+Read this for how the agent schedules bounded Linux hardware probes, reads memory pressure and ACPI thermal zones, how the agent measures its own memory, and how both populate `Measurement` fields defined in [Shared wire, hook, and browser contracts](../registration/contracts.md). GPU backend selection lives in [GPU telemetry source selection](gpu.md), and link counter derivation and browser display live in [Network port rates and display](network.md).
 
 ## Unified memory and probe pool
 
@@ -9,6 +9,13 @@ Read this for how the agent schedules bounded Linux hardware probes, reads memor
 - `src/hardware/feature.json` wires three agent lifecycle hooks (`start_collectors`, `begin_collection`, `collect_extra`) to the FFI bindings in `src/hardware/hardware.ffi` (`agent_hardware_start`, `agent_hardware_begin`, `agent_hardware_finish`, `agent_hardware_driver`, `agent_hardware_read`).
 - `src/hardware/native/hardware.c` owns eight fixed probes in `probes[]`: `"gpu_pct"`, `"gpu_milliwatts"`, and `"gpu_celsius"` (`hardware_nvml`), `"TSOC"` and `"TGPU"` (`hardware_thermal`), `"pressure"` (`hardware_pressure`), `"rdma"` (`hardware_rdma`), and `"ethernet"` (`hardware_ethernet`).
 - Each probe holds a double buffer `data[2][HARDWARE_CAPACITY]` (`HARDWARE_CAPACITY = 8192` bytes in `src/hardware/native/hardware.h`). Flipping `slot ^= 1` each tick preserves the prior tick's raw text in `data[slot ^ 1]` for delta calculations.
+
+## Agent memory
+
+- `collect` in `src/registration/sampler.blood` reads `/proc/self/status` once per tick, after `/proc/meminfo`, and `read_agent_memory` takes `VmRSS` as `Measurement.agent_memory` in bytes. The read uses no probe thread and keeps no buffer between ticks.
+- `VmRSS` counts every resident page of the agent process, including pages of system libraries it shares with other programs, so the memory freed by stopping the agent is smaller. It covers the agent only, not the Hub.
+- `hardware_panel` in `src/hardware/panel.blood` renders it as `Cendelë memory` in its own `<dl class="agent-memory">` between the sensors and the driver line. The detail page adds one sentence that says what it measures.
+- `hardware.js` applies the same rules as for the other sensors: `Unavailable` when the agent does not send it, `Gap` for a missed second, `Stale · N s` from 3,000 ms, and `Offline` for an offline Spark. It has no trend line.
 
 ## Flow
 

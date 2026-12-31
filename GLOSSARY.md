@@ -60,6 +60,10 @@ _Avoid_: VRAM (dedicated GPU memory separate from system RAM)
 The percentage of time over the observed ten-second interval during which at least one task stalled waiting for memory.
 _Avoid_: memory usage (allocated bytes rather than stall time)
 
+**Cendelë memory**:
+The physical memory the agent process occupies on its Spark, including system libraries it shares with other programs.
+_Avoid_: unified memory (the whole machine's pool), Hub memory (a separate process)
+
 ### History
 
 **Observation slot**:
