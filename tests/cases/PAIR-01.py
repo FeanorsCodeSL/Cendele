@@ -281,6 +281,32 @@ class Registration(unittest.TestCase):
         agent.send(self.hub, boundary).expect(204)
         self.assertEqual(self.row(name)["latest"], boundary)
 
+    def test_only_disjoint_bounded_stop_markers_survive_admission(self) -> None:
+        name = "Service stops"
+        agent = pair(self.hub, issue_code(self.admin, name))
+        generation = agent.session(self.hub)
+        service = {"endpoint": "127.0.0.1:8000", "generation": "run-1", "names": [],
+                   "engines": [], "available": False, "missing_seconds": 90}
+        legacy = report(generation, 1, services=[service])
+        agent.send(self.hub, legacy).expect(204)
+        self.assertEqual(self.row(name)["latest"], legacy)
+        stops = [f"[::1]:{port}" for port in range(8100, 8108)]
+        next_report = report(generation, 2, services=[service])
+        for invalid in ("port", [42], [""], ["a/b"], ["x" * 97], [service["endpoint"]], stops[:1] * 2, stops):
+            with self.subTest(stopped=invalid):
+                agent.send(self.hub, {**next_report, "stopped": invalid}).expect(400)
+        self.assertEqual(self.row(name)["latest"], legacy)
+        accepted = {**next_report, "stopped": stops[:7]}
+        self.hub.set_time(self.now + 1)
+        agent.send(self.hub, accepted).expect(204)
+        current = self.row(name)
+        self.assertEqual(current["latest"], accepted)
+        self.assertEqual(current["points"][-1]["observation"], accepted)
+        self.hub.set_time(self.now + 2)
+        cleared = report(generation, 3)
+        agent.send(self.hub, {**cleared, "stopped": []}).expect(204)
+        self.assertEqual(self.row(name)["latest"], cleared)
+
     def test_restart_retains_credentials_but_forgets_reports_and_sessions(self) -> None:
         name = "Persistent"
         agent = pair(self.hub, issue_code(self.admin, name))

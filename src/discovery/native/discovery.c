@@ -19,6 +19,7 @@ struct transfer {
     size_t limit;
     size_t received;
     long status;
+    bool interrupted;
     bool answered;
     char server[32];
     char body[262144];
@@ -149,13 +150,14 @@ static bool enqueue(struct transfer *t, const char *ip, uint16_t port, bool on_l
         curl_multi_add_handle(multi, r) == CURLM_OK;
 }
 
-static void check_engines(const struct listener_evidence *evidence) {
+static void check_engines(struct listener_evidence *evidence) {
     for (size_t i = 0; i < registry.count; ++i) {
         struct service_origin *origin = &registry.origins[i];
         uint64_t current = sockets[i] = evidence->sockets[i];
+        if (origin->owner.pid) evidence->owners[i] = process_state(&origin->owner);
         if (!origin->engine.pid) continue;
-        if (observe_engine(origin, current, evidence->metrics_sockets[i], registry.bindings[i].on_link) &&
-            process_alive(&origin->engine)) continue;
+        if (evidence->owners[i] == PROCESS_RUNNING &&
+            observe_engine(origin, current, evidence->metrics_sockets[i], registry.bindings[i].on_link)) continue;
         locate_again(origin->engine.pid);
         origin->engine.pid = 0;
         origin->left = tick;
@@ -164,17 +166,16 @@ static void check_engines(const struct listener_evidence *evidence) {
 }
 
 static void inspect(void) {
+    struct candidate candidates[64];
     if (attached != completed_scans()) {
-        struct candidate candidates[64];
         attached = completed_scans();
         attach_engines(&registry, candidates, engine_candidates(candidates, 64), tick);
     }
     struct listener_evidence evidence = inspect_links(registry.bindings, registry.count, deadline, tick);
     plan = select_listeners(&registry.listeners, registry.bindings, registry.count, &evidence, tick);
-    for (size_t i = 0; i < registry.count; ++i) {
-        if (registry.origins[i].duplicate) plan.selected[i] = plan.scrape[i] = false;
-    }
     check_engines(&evidence);
+    size_t count = evidence.inventory == INVENTORY_FRESH ? engine_candidates(candidates, 64) : 0;
+    confirm_services(&registry, &plan, &evidence, candidates, count);
 }
 
 static void *collect(void *unused) {
@@ -238,12 +239,19 @@ uint64_t agent_service_source(uint64_t index, char *out, size_t capacity) {
     if (index >= registry.count) return 0;
     struct service_origin *origin = &registry.origins[index];
     const struct candidate *engine = &origin->engine;
+    const struct service_cache *service = &registry.listeners.services[index];
+    enum service_presence presence = plan.presence[index];
     size_t size = 0;
     append(out, capacity, &size,
            "{\"endpoint\":\"%s\",\"selected\":%s,\"due\":%s,\"rotated\":%s,\"automatic\":%s,\"standard\":%s,\"kind\":\"%s\"",
            registry.bindings[index].endpoint, json_flag(plan.selected[index]), json_flag(plan.scrape[index]),
-           json_flag(registry.listeners.services[index].rotated), json_flag(!origin->configured),
+           json_flag(service->rotated), json_flag(!origin->configured),
            json_flag(origin->standard), origin->kind);
+    append(out, capacity, &size,
+           ",\"absent\":%s,\"absence_cached\":%s,\"present\":%s,\"retired\":%s,\"fresh_generation\":%s",
+           json_flag(presence == SERVICE_ABSENT || presence == SERVICE_ABSENCE_CACHED),
+           json_flag(presence == SERVICE_ABSENCE_CACHED), json_flag(presence == SERVICE_PRESENT),
+           json_flag(service->retired), json_flag(service->fresh_generation));
     if (sockets[index]) append(out, capacity, &size, ",\"sockets\":\"%llx\"", (unsigned long long)sockets[index]);
     if (engine->pid) {
         append(out, capacity, &size,
@@ -256,7 +264,7 @@ uint64_t agent_service_source(uint64_t index, char *out, size_t capacity) {
         for (size_t i = 0; i < origin->runner_count; ++i) {
             struct candidate *runner = &origin->runners[i];
             const bool readable = !(runner->flags & (CANDIDATE_NO_SLOTS | CANDIDATE_SLEEP_IDLE)) &&
-                process_alive(runner);
+                process_state(runner) == PROCESS_RUNNING;
             append(out, capacity, &size, "%s{\"key\":\"%llx\",\"readable\":%s}", i ? "," : "",
                    (unsigned long long)process_key(runner), json_flag(readable));
         }
@@ -275,18 +283,19 @@ uint64_t agent_service_cache(uint64_t index, char *out, size_t capacity) {
 }
 
 void agent_save_service(uint64_t index, const char *data, size_t length, uint64_t due,
-                        bool observed, bool available) {
+                        bool observed, bool available, bool retired) {
     if (index >= registry.count || length > SERVICE_STATE) return;
     struct service_cache *service = &registry.listeners.services[index];
     memcpy(service->data, data, length);
     service->saved = length;
     service->observed = observed;
+    set_retirement(service, retired);
     if (available) service->rotated = false;
     if (!observed) service->kind = LISTENER_UNKNOWN;
     else if (plan.kind[index] != LISTENER_UNKNOWN && (available || service->kind == LISTENER_UNKNOWN)) {
         service->kind = plan.kind[index];
     }
-    if (service->due <= tick) service->due = due;
+    if (service->due <= tick || (observed && due < service->due)) service->due = due;
 }
 
 static bool serves(const struct resource *resource, const char *kind, size_t length) {
@@ -340,9 +349,11 @@ static uint64_t accept_answer(CURL *request, CURLcode result) {
     struct transfer *t = NULL;
     struct curl_header *server;
     curl_easy_getinfo(request, CURLINFO_PRIVATE, &t);
-    t->status = 0;
+    long code = 0;
+    curl_easy_getinfo(request, CURLINFO_RESPONSE_CODE, &code);
+    t->status = result == CURLE_OK ? code : 0;
+    t->interrupted = result != CURLE_OK && code > 0;
     t->server[0] = 0;
-    if (result == CURLE_OK) curl_easy_getinfo(request, CURLINFO_RESPONSE_CODE, &t->status);
     if (t->status == 200 && curl_easy_header(request, "Server", 0, CURLH_HEADER, -1, &server) == CURLHE_OK) {
         snprintf(t->server, sizeof t->server, "%s", server->value);
     }
@@ -372,6 +383,14 @@ uint64_t agent_next_answer(uint64_t budget) {
 
 uint64_t agent_answer_status(uint64_t ticket) {
     return ticket && ticket <= MAX_TRANSFERS ? (uint64_t)transfers[ticket - 1].status : 0;
+}
+
+bool agent_answer_interrupted(uint64_t ticket) {
+    if (!ticket || ticket > MAX_TRANSFERS) return false;
+    const struct transfer *t = &transfers[ticket - 1];
+    if (!t->request) return t->interrupted;
+    long code = 0;
+    return curl_easy_getinfo(t->request, CURLINFO_RESPONSE_CODE, &code) == CURLE_OK && code > 0;
 }
 
 uint64_t agent_answer_server(uint64_t ticket, char *out, size_t capacity) {

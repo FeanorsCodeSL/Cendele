@@ -10,7 +10,7 @@ Socket and process diagnostics run inside `inspect_links(bindings, count, deadli
 1. The deadline is `until = min(discovery_now() + 40 ms, deadline)`, where `agent_discover()` caps `deadline` at `240 ms` ([Local models and metrics](models.md#collection-flow-backoff-and-payload-cap)).
 2. `refresh_addresses()` walks `getifaddrs()` on the first tick, when a `NETLINK_ROUTE` socket subscribed to link, IPv4 and IPv6 address changes has a message, every `60` ticks otherwise, and on every tick when that socket cannot be opened. It keeps up to `128` addresses of interfaces with `IFF_UP`, without IPv6 link-local ones, to decide which services are local, and up to `32` unique non-loopback addresses in `addresses[]` for the report.
 3. `match_addresses()` sets `listener_evidence.local[i]` when the address of a service is an interface address, or a container address on a local bridge (`on_link`), and its port is neither the configured coordination port nor one that a serving process on this Spark names. A port that only a headless worker names belongs to another Spark, so a local service on it stays eligible.
-4. `identify_listeners()` asks the kernel which socket answers at each local service address, one exact lookup per service, and stores a value derived from its cookie in `listener_evidence.sockets[i]`. It is `0` when nothing listens. [Identity](models.md#identity) depends on it. A container address has none.
+4. `identify_listeners()` asks the kernel which socket answers at each local service address, one exact lookup per service. `listener_evidence.sockets[i]` holds a value derived from the socket cookie for [identity](models.md#identity). A zero means the identity is unknown. A direct bridge address has no lookup. [Service presence](#service-presence) uses the result of the lookup separately.
 5. `check_listeners()` dumps `TCP_LISTEN` for `AF_INET` and `AF_INET6` separately. `INET_DIAG_REQ_BYTECODE` filters to the ports in question before the row limit applies. It runs on every tick when two services share a port, because only then can they share a listener, and includes the ports of the services. Otherwise it runs every `4` ticks without peers and looks for a listener on a coordination port.
 6. `check_peers()` looks for coordination connections:
    - Known ones on every tick, with one exact `SOCK_DIAG_BY_FAMILY` lookup per entry of `links[]`, using its cached family and `struct inet_diag_sockid` (tuple, interface and 64-bit cookie).
@@ -31,7 +31,7 @@ Socket and process diagnostics run inside `inspect_links(bindings, count, deadli
 2. `comm` is read during the first four scans that see a process. After that it is read only when the last name was an engine, a worker, `docker-proxy`, an interpreter (`python*`, `pt_main_thread`) or a shell, because such a process can still become an engine through `exec` or a new title.
 3. `cmdline` is read on every scan for engine names and `docker-proxy`, and for an interpreter during its first four scans, after its name changes, or while its command names an engine. The buffer is cleared after parsing. A command above 16 KiB is ignored, because an option that forbids a request could lie beyond the limit.
 4. The address of an engine is worked out when it first appears and then kept for up to `15` scans while the process lives and its command keeps the same engine, options and coordination port. `locate_again()` ends that early when the listening socket at the address changes. An engine without a usable listener is tried on each of its first `75` scans and then on every fourth.
-5. A deadline that ends the walk keeps the entries of the processes not visited. A deadline that ends address selection keeps the last candidate of each engine still present.
+5. A deadline that ends the walk keeps the entries of the processes not visited. A deadline that ends address selection keeps the last candidate of each engine still present. The scan attempt advances the candidate list independently of its completeness. A failed directory walk, failed process or socket-table read, truncation, unresolved container address, deferred location, unresolved candidate conflicts or an expired deadline prevents that scan from confirming container absence. Workers of one engine sharing a listener count as one candidate. An explicit port takes precedence over default ports. Only different engine kinds still tied for the same endpoint make this part of the scan inconclusive.
 
 ### Start commands
 
@@ -104,10 +104,22 @@ The agent watches up to four ports: the configured one (default `29501`, set thr
 
 The order of cache changes matters when a specific listener moves between two bindings in one tick.
 
-1. Wake newly local bindings. Clear a selected wildcard binding's former specific history before accepting a handoff.
+1. Attaching a new process wakes the binding immediately, including during the retry delay after retirement. Wake newly local bindings. Clear a selected wildcard binding's former specific history before accepting a handoff.
 2. When a local specific listener displaces a wildcard, hand the wildcard history to its eligible fallback before clearing the displaced binding.
-3. Retire duplicate wildcard bindings, including departed addresses. A departed binding with a known specific service keeps its independent history. A duplicate with an observed wildcard or unknown listener wakes the representative and transfers history only if the representative has no observed service. A duplicate with a cached specific listener wakes an unseen representative once without transferring history. An unobserved duplicate leaves the representative's backoff intact.
+3. Clear duplicate wildcard caches, including departed addresses. A departed binding with a known specific service keeps its independent history. An active duplicate with an observed wildcard or unknown listener wakes the representative and transfers history only if the representative has no observed service. A duplicate with a cached specific listener wakes an unseen representative once without transferring history. An unobserved or retired duplicate leaves the representative's backoff intact.
 4. Clearing an observed cache marks that endpoint for [generation rotation](models.md#model-naming-and-generation-rotation). Only selected bindings whose retry tick has arrived receive a metrics request. [Collection](models.md#collection-flow-backoff-and-payload-cap) applies response-dependent updates.
+
+`set_retirement()` records `retired`, `fresh_generation` and pending rotation on the endpoint outside the transferable cache. Duplicate suppression and wildcard changes preserve them. An active source wakes a retired target without copying history. When an active target with `fresh_generation` accepts a handoff, it must rotate again. Only an available reading clears pending rotation. A reassigned slot clears both flags and starts with rotation pending.
+
+## Service presence
+
+`confirm_services()` in `src/discovery/native/listeners.c` evaluates each binding after listener selection and duplicate suppression. `agent_service_source()` returns mutually exclusive `present` and `absent` flags, both false for unknown, plus `absence_cached`, `retired` and `fresh_generation`. The [collection loop](models.md#collection-flow-backoff-and-payload-cap) combines this evidence with HTTP results.
+
+- Unselected bindings give unknown, including wildcard aliases with a socket, duplicate publications, unavailable interfaces and coordination ports. A departed direct bridge with no selectable host address can still confirm absence.
+- A selected binding with a live owner gives presence. `service_origin.owner` retains the last attached process across scans. `process_state()` checks the PID and start time in `/proc/<pid>/stat`. A missing process directory, a different start time or a zombie or dead state confirms departure. Failed or unreadable process data leaves ownership unknown.
+- A local `TCP_LISTEN` response gives presence even without a cookie. Only a complete kernel reply with the matching sequence, exact echoed request and `-ENOENT` confirms an empty port. Missing, truncated, interrupted, late or other error replies give unknown. An empty port confirms local absence only without a prior owner or after confirmed owner exit.
+- For a published container, a listener matching the original proxy cookie can outlive the engine. A different socket gives presence. A listener whose identity cannot be compared leaves the result unknown.
+- Both published and direct containers require confirmed owner exit and a complete [process scan](#process-scan) with no replacement at that endpoint. The current inventory includes newly found primary and alternate publications before attachment on the next tick. A direct bridge matches the exact address and port. Between complete scans, `absence_cached` can carry the last confirmed absence for the remaining three ticks of the four-tick cadence. A missed scan, incomplete scan or conflicting evidence invalidates that confirmation.
 
 ## Limits
 
@@ -119,6 +131,7 @@ The order of cache changes matters when a specific listener moves between two bi
 - Process scan bounds: one scan every `4` ticks, `4,096` processes, `16 KiB` per command line, `64` engines, `64` published ports, `32` workers, `64` listeners per engine, all within `until`.
 - Privacy boundary: command lines, process names, process IDs, interface indices and kernel socket cookies are never logged or sent to the Hub. Of a command only the fields of `struct start_command` survive parsing.
 
-## Decision
+## Decisions
 
-[Find engines from their processes and identify them before reading](../../adr/0013-engine-discovery.md)
+- [Remove a service from live views after 30 seconds of confirmed absence](../../adr/0017-confirm-service-departure.md)
+- [Find engines from their processes and identify them before reading](../../adr/0013-engine-discovery.md)

@@ -3,12 +3,12 @@ namespace registration
 priv fn found(kind: str) -> ServiceSource {
     ServiceSource {
         endpoint: "127.0.0.1:9000", selected: true, due: true, automatic: true
-        process: kind.clone(), key: "engine-1", sockets: "a1"
+        process: kind.clone(), key: "engine-1", sockets: "a1", present: !kind.is_empty()
     }
 }
 
 priv fn allowed(kind: str) -> ServiceSource {
-    ServiceSource { endpoint: "127.0.0.1:9000", selected: true, due: true, kind: kind.clone(), sockets: "a1" }
+    ServiceSource { endpoint: "127.0.0.1:9000", selected: true, due: true, kind: kind.clone(), sockets: "a1", present: true }
 }
 
 priv struct Endpoint { path: str, status: u64 = 200, body: str = "", target: u64 = 0 }
@@ -37,9 +37,8 @@ priv fn visit(source: ServiceSource, mut state: ServiceState, tick: u64, endpoin
         asks = next
     }
     close_read(mut read, tick)
-    if read.available {
-        update_inventory(mut read.state, read.metrics, tick, read.inventory.clone(), "run-$tick", read.rotated)
-    } else { read.state.names.clear() }
+    let id = if needs_generation(read, tick) { "run-$tick" } else { "" }
+    record_service(mut read, tick, id)
     state = read.state.clone()
     Visit { read, paths: paths.trim().clone() }
 }
@@ -116,6 +115,7 @@ test "an engine that takes over an address is identified again before any readin
     assert state.kind == "trtllm"
     let hidden = allowed("")
     hidden.sockets = ""
+    hidden.present = false
     assert visit(hidden, mut state, 3, [catalog("sglang"), loads("0.5.4"), vllm_metrics()]).paths == "/v1/models /v1/loads"
 }
 
@@ -242,6 +242,7 @@ test "a limited engine is only asked again after fifteen ticks and only while it
     }
     let gone = allowed("tensorfold")
     gone.sockets = ""
+    gone.present = false
     let silent = visit(gone, mut state, 10, [Endpoint { path: "/metrics", status: 0 }])
     assert silent.paths == "/metrics" && !silent.read.available
 }
@@ -260,6 +261,141 @@ test "an automatic address without its engine receives nothing and keeps its gro
     replaced.key = "engine-2"
     visit(replaced, mut state, 3, [])
     assert state.coordination == 0
+}
+
+priv fn departed() -> ServiceSource {
+    ServiceSource { endpoint: "127.0.0.1:9000", selected: true, due: true, automatic: true, absent: true }
+}
+
+test "FIND-01 continuous absence expires at thirty elapsed seconds and never starts on an unused port" {
+    let state = ServiceState { generation: "old", last_seen: 9, coordination: 29501 }
+    let unused = ServiceState {}
+    for tick in 10..40 {
+        assert !visit(departed(), mut state, tick, []).read.retired
+        assert !visit(departed(), mut unused, tick, []).read.retired
+        assert state.generation == "old" && state.last_seen == 9
+    }
+    assert !visit(departed(), mut unused, 40, []).read.retired
+    assert visit(departed(), mut state, 40, []).read.retired
+    assert state.generation.is_empty() && state.coordination == 0
+    let alias = allowed("")
+    alias.selected = false
+    alias.retired = true
+    alias.fresh_generation = true
+    assert visit(alias, mut state, 41, []).read.retired
+    assert state.generation.is_empty()
+    alias.selected = true
+    let back = visit(alias, mut state, 42, [catalog("vllm"), vllm_metrics()])
+    assert back.read.available && !back.read.retired && state.generation == "run-42"
+}
+
+test "FIND-02 uncertainty, a missed tick, another address or a return cancels a pending stop" {
+    for change in ["unknown", "skipped", "handoff", "return", "reply", "denied", "malformed"] {
+        let state = ServiceState { generation: "old", last_seen: 1 }
+        let source = departed()
+        for tick in 2..32 { assert !visit(source, mut state, tick, []).read.retired }
+        if change == "handoff" { source.endpoint = "10.0.0.1:9000" }
+        if change == "unknown" { source.absent = false }
+        if change == "return" { source = allowed("") }
+        if change == "reply" || change == "denied" || change == "malformed" {
+            source.automatic = false
+        }
+        let status: u64 = if change == "reply" { 500 } else if change == "denied" { 401 } else { 200 }
+        if change != "skipped" {
+            assert !visit(source, mut state, 32, [Endpoint { path: "/v1/models", status, body: "bad" }, vllm_metrics()]).read.retired
+        }
+        for tick in 33..63 { assert !visit(departed(), mut state, tick, []).read.retired }
+        assert visit(departed(), mut state, 63, []).read.retired
+    }
+}
+
+test "FIND-02 a surviving proxy and cached answers cannot certify life or expiry" {
+    let state = ServiceState { generation: "old", last_seen: 1, confirmed: true, hold_until: 60, limited: "slots-off" }
+    let source = departed()
+    source.automatic = false
+    source.kind = "llamacpp"
+    source.sockets = "unchanged-proxy"
+    for tick in 2..34 {
+        source.absence_cached = (tick - 2) % 4 != 0
+        let seen = visit(source, mut state, tick, [Endpoint { path: "/v1/models", status: 0 }])
+        assert !seen.read.available && !seen.read.retired
+    }
+    source.absence_cached = false
+    assert visit(source, mut state, 34, [Endpoint { path: "/v1/models", status: 0 }]).read.retired
+    let refused = ServiceState { generation: "warn", last_seen: 1, retry_at: 60, refused: true }
+    source.kind = ""
+    for tick in 2..32 { assert !visit(source, mut refused, tick, []).read.retired }
+    assert visit(source, mut refused, 32, []).read.retired
+}
+
+test "FIND-01 receiving HTTP headers cancels a stop even when the response body fails" {
+    let source = departed()
+    source.automatic = false
+    let read = ServiceRead {
+        source
+        state: ServiceState { generation: "old", last_seen: 1, absent_endpoint: "127.0.0.1:9000", absent_since: 2, last_absent: 31 }
+    }
+    let asks = begin_read(mut read, 32)
+    assert asks.len() == 1
+    assert accept_answer(mut read, asks[0], Answer { interrupted: true }, 32).is_empty()
+    close_read(mut read, 32)
+    assert !read.retired && !read.available && !read.refused
+    assert read.state.absent_endpoint.is_empty()
+}
+
+test "FIND-01 an observed process keeps its engine kind before a scheduled read" {
+    let source = found("tensorfold")
+    source.due = false
+    let state = ServiceState {}
+    let seen = visit(source, mut state, 44, [])
+    assert seen.paths.is_empty() && !seen.read.available
+    assert state.generation == "run-44" && state.kind == "tensorfold"
+}
+
+test "FIND-01 a refused standard address cannot revive an inherited start identifier" {
+    let source = allowed("")
+    source.endpoint = "127.0.0.1:8000"
+    source.standard = true
+    source.fresh_generation = true
+    source.rotated = true
+    for status in [401u64, 403, 404] {
+        let state = ServiceState { generation: "start-1000", last_seen: 43 }
+        let denied = visit(source, mut state, 44, [Endpoint { path: "/v1/models", status }])
+        assert denied.read.refused && state.generation.is_empty()
+        assert visit(source, mut state, 45, []).paths.is_empty()
+        assert state.generation.is_empty()
+    }
+}
+
+test "FIND-01 a late repeated start time cannot attach old data to a returning model" {
+    let source = allowed("vllm")
+    source.fresh_generation = true
+    source.retired = true
+    source.rotated = true
+    let state = ServiceState {}
+    let retry = visit(source, mut state, 43, [Endpoint { path: "/v1/models", status: 500 }])
+    assert !retry.read.available && !retry.read.retired
+    source.retired = false
+    let inherited = ServiceState { generation: "start-1000", last_seen: 43 }
+    visit(source, mut inherited, 44, [Endpoint { path: "/v1/models", status: 500 }])
+    assert inherited.generation == "run-44" && inherited.last_seen == 43
+    let first = visit(source, mut state, 44, [catalog("vllm"), vllm_metrics()])
+    assert first.read.available && state.generation == "run-44"
+    source.rotated = false
+    visit(source, mut state, 45, [vllm_metrics()])
+    assert state.generation == "run-44"
+    let timed = vllm_metrics()
+    timed.body.push("process_start_time_seconds 1000\n")
+    visit(source, mut state, 46, [timed.clone(), catalog("vllm")])
+    assert state.generation == "run-46"
+    visit(source, mut state, 47, [timed.clone()])
+    assert state.generation == "run-46"
+    source.rotated = true
+    inherited.generation = "start-1000"
+    inherited.last_seen = 47
+    inherited.start = "1000"
+    visit(source, mut inherited, 48, [timed, catalog("vllm")])
+    assert inherited.generation == "run-48"
 }
 
 test "an answer decides between the engine that answers and the one expected at its address" {

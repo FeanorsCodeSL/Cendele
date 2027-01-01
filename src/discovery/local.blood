@@ -71,6 +71,7 @@ priv fn read_source(index: u64, mut buffer: Vec<u8>) -> Option<ServiceRead> need
 
 priv fn read_answer(ticket: u64, mut buffer: Vec<u8>) -> Answer needs { Agent } {
     let answer = Answer { status: Agent.answer_status(ticket) }
+    if answer.status == 0 { answer.interrupted = Agent.answer_interrupted(ticket) }
     if answer.status != 200 { return answer }
     let named = Agent.answer_server(ticket, mut buffer)
     answer.server = read_text(named, buffer)
@@ -119,6 +120,9 @@ priv fn read_services(tick: u64, deadline: u64) -> Vec<ServiceRead> needs { Agen
             break
         }
     }
+    for request in open {
+        if request.ask.target == 0 && Agent.answer_interrupted(request.ticket) { reads[request.service].responded = true }
+    }
     Agent.finish_requests()
     for i in 0..reads.len() { close_read(mut reads[i], tick) }
     reads
@@ -130,40 +134,51 @@ priv fn next_run() -> str needs { Agent } {
     std.text.from_utf8_slice(buffer[0..size]) ?? ""
 }
 
-priv fn begin_generation(mut read: ServiceRead, tick: u64) needs { Agent } {
-    let reported = !read.source.process.is_empty() || (read.refused && !read.source.standard)
-    if !read.state.generation.is_empty() || !read.source.selected || !reported { return }
-    read.state.generation = next_run()
-    read.state.last_seen = tick - 1
-    read.state.kind = read.kind.clone()
-}
-
 priv fn stated(text: str) -> Option<str> {
     if text.is_empty() { .None } else { .Some(text.clone()) }
 }
 
-priv fn evidence(index: u64, tick: u64, mut read: ServiceRead) -> Option<ServiceEvidence> needs { Agent } {
-    let due = tick + 1
+priv fn needs_generation(read: ServiceRead, tick: u64) -> bool {
+    if read.retired || (read.refused && read.source.standard) { return false }
+    if read.available { return read.inventory.is_some() || read.rotated || changed_run(read.state, read.metrics, tick) }
+    if read.source.fresh_generation && read.state.generation.starts_with("start-") { return true }
+    let reported = !read.source.process.is_empty() || read.refused
+    read.source.selected && reported && (read.state.generation.is_empty() || (read.refused && !read.state.refused))
+}
+
+priv fn record_service(mut read: ServiceRead, tick: u64, run_id: str) {
+    if read.retired { return }
     if read.available {
-        let run_id = ""
-        if read.inventory.is_some() || read.rotated || changed_run(read.state, read.metrics, tick) { run_id = next_run() }
-        update_inventory(mut read.state, read.metrics, tick, read.inventory.clone(), run_id, read.rotated)
+        update_inventory(mut read.state, read.metrics, tick, read.inventory.clone(), run_id,
+                         read.rotated, read.source.fresh_generation)
         read.state.refused = false
-    } else {
-        read.state.names.clear()
-        if read.refused && !read.state.refused {
-            read.state.generation = ""
-            read.state.kind = ""
-            read.state.refused = true
-        }
-        begin_generation(mut read, tick)
-        if read.state.generation.is_empty() {
-            due = tick + read.state.backoff
-            if read.state.backoff < 4 { read.state.backoff *= 2 }
-        }
+        return
     }
-    let observed = !read.state.generation.is_empty()
-    Agent.save_service(index, std.json.encode(read.state), due, observed, read.available)
+    read.state.names.clear()
+    if read.refused && !read.state.refused {
+        read.state.generation = ""
+        read.state.kind = ""
+        read.state.refused = true
+    }
+    if !run_id.is_empty() {
+        if read.state.generation.is_empty() {
+            read.state.last_seen = tick - 1
+            read.state.kind = read.kind.clone()
+        }
+        read.state.generation = run_id.clone()
+    }
+}
+
+priv fn evidence(index: u64, tick: u64, mut read: ServiceRead) -> Option<ServiceEvidence> needs { Agent } {
+    let run_id = if needs_generation(read, tick) { next_run() } else { "" }
+    record_service(mut read, tick, run_id)
+    let observed = !read.retired && !read.state.generation.is_empty()
+    let due = tick + 1
+    if !observed {
+        due = tick + read.state.backoff
+        if read.state.backoff < 4 { read.state.backoff *= 2 }
+    }
+    Agent.save_service(index, std.json.encode(read.state), due, observed, read.available, read.retired)
     if !observed { return .None }
     let missing: Option<u64> = .None
     let coordination: Option<u64> = .None
@@ -188,7 +203,10 @@ priv fn collect_discovery(mut sample: Observation, deadline: u64) needs { Agent,
     let reads = read_services(sample.tick, deadline - 80000000)
     let remaining: u64 = 40960
     for index in 0..reads.len() {
-        let .Some(service) = evidence(index, sample.tick, mut reads[index]) else { continue }
+        let .Some(service) = evidence(index, sample.tick, mut reads[index]) else {
+            if reads[index].retired { sample.stopped.push(reads[index].source.endpoint.clone()) }
+            continue
+        }
         let size = std.json.encode(service).len()
         if size > remaining {
             for engine in mut service.engines { engine.buckets.clear() }

@@ -19,6 +19,7 @@ The addresses the agent may contact, engine identity, local HTTP reads of every 
 - [Listener selection](peers.md#listener-selection) chooses the first eligible binding for each shared wildcard listener, preserves independent listeners and decides which reads are due before HTTP begins. The selected binding inherits an ongoing wildcard outage without leaving a warning on the displaced binding.
 - Known coordination connections and workers are checked every tick, and new ones are searched for as often as a group is likely ([Coordination peer and worker checks](peers.md)).
 - Spark detail shows each service with its engine, its models or its state, and what would enable missing readings ([Hub Served models panel](models.md#hub-served-models-panel)).
+- After [30 seconds of confirmed absence](models.md#confirmed-departure), the agent reports the stopped address separately until rediscovery or eviction. A running engine with missing metrics stays visible.
 
 ## Where to change it
 
@@ -64,6 +65,7 @@ Product contract: [Discover locally served models without host administration](s
 | Only an address that belongs to a recognised engine becomes a candidate, including from another network namespace, and no text of a start command survives parsing | Run `python scripts/check.py FIND-01` | `tests/native/discovery/candidates.c`, `tests/cases/FIND-01.py::verify_native_decisions` |
 | When a specific listener moves, its replacement cannot inherit its counters. A shared listener retains its outage on the fallback binding. Duplicate bindings without a cached service leave the retry schedule intact. | Run `python scripts/check.py FIND-01` | `tests/native/discovery/listeners.c`, `tests/cases/FIND-01.py::verify_listener_transitions_and_backoff`, `tests/cases/FIND-01.py::verify_reuseport_and_interface_switch` |
 | An incomplete listener dump withdraws peers while preserving established listener deduplication. | Exceed the IPv6 row limit on a configured port with a connected worker. Check distinct services during failure and peer recovery after the listeners close. | `tests/native/discovery/listeners.c`, `tests/cases/FIND-01.py::verify_dual_stack_dedup` |
+| Stopping an engine removes its live cards after the grace period, preserves historical readings and starts a fresh count on return | Run FIND-01 and FIND-02 against a local service, configured ports and containers | `tests/blood/discovery/agent/requests_tests.blood`, `tests/cases/FIND-02.py`, `tests/live/FIND-01.py`, `tests/live/FIND-02.py` |
 
 ## Surface
 
@@ -76,6 +78,7 @@ Browser routes, static assets, wire interfaces, and browser events that surface 
 
 ## Architectural decisions
 
+- [Remove a service from live views after 30 seconds of confirmed absence](../../adr/0017-confirm-service-departure.md)
 - [Find engines from their processes and identify them before reading](../../adr/0013-engine-discovery.md)
 - [Link the agent with an HTTP-only libcurl build](../../adr/0010-agent-http-dependencies.md)
 - [Subordinate model aliases with safe-name redaction and shed histogram buckets first](../../adr/0600-model-name-redaction-and-bucket-shedding.md)

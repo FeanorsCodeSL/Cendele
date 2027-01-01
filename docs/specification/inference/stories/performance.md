@@ -27,6 +27,7 @@ Product contract for viewing generation speed, waiting requests, attention cache
 - **AC2:** Given an engine that counts tokens while it generates, when I view model performance, then I see its live speed, and a restart or an uncertain count leaves a gap instead of a spike.
 - **AC3:** Given an engine that counts tokens only when a request finishes, when I view model performance, then after one uninterrupted minute I see its averaged speed labelled as a one-minute average, and the cluster's live speed leaves it out and says so without being marked partial.
 - **AC4:** Given an engine reading a long prompt, when I view model performance, then it shows a request in progress beside a measured zero speed.
+- **AC5:** Given a Spark confirms a service has stopped, when I view model performance, then the service leaves the live cards and totals. If it was the last service, the panel disappears. Selecting an earlier second still shows its readings on both the overview and Spark detail.
 
 ## Test contract
 
@@ -41,3 +42,4 @@ Product contract for viewing generation speed, waiting requests, attention cache
 | RATE-02 | AC2 | `tests/cases/RATE-02.py` (`UnifiedNumbers.test_mixed_engines_share_names_units_totals_and_a_selected_second`, `UnifiedNumbers.test_resets_and_withheld_counts_leave_a_gap_and_recover`), `tests/live/RATE-02.py` (`main`) |
 | RATE-02 | AC3 | `tests/blood/inference/hub/average_tests.blood`, `tests/blood/inference/hub/unified_tests.blood` (`RATE-02 an averaged service is counted apart and leaves the live total whole`), `tests/cases/RATE-02.py` (`UnifiedNumbers.test_mixed_engines_share_names_units_totals_and_a_selected_second`, `UnifiedNumbers.test_an_averaged_service_restarts_its_minute_on_a_new_run`), `tests/live/RATE-02.py` (`main`) |
 | RATE-02 | AC4 | `tests/blood/inference/hub/unified_tests.blood` (`RATE-02 a request whose prompt is being read is in progress at a measured zero speed`), `tests/cases/RATE-02.py` (`UnifiedNumbers.test_mixed_engines_share_names_units_totals_and_a_selected_second`), `tests/live/RATE-02.py` (`main`) |
+| RATE-02 | AC5 | `tests/cases/RATE-02.py` (`UnifiedNumbers.test_last_stop_clears_cards_and_keeps_earlier_readings`), `tests/cases/VIEW-02.py` (`SeveralModels.test_a_stop_on_one_spark_rescales_the_chart_until_an_earlier_selection`), `tests/cases/GROUP-02.py` (`SeveralGroups.test_stopped_head_releases_its_port_and_a_new_run_needs_a_new_decision`), `tests/cases/PAIR-01.py` (`Registration.test_only_disjoint_bounded_stop_markers_survive_admission`) |

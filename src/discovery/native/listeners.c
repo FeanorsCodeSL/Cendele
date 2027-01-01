@@ -13,6 +13,14 @@ static enum wildcard_scope wildcard_scope(const struct listener_state *state, si
         ? WILDCARD_IPV4 : WILDCARD_NONE;
 }
 
+void set_retirement(struct service_cache *service, bool retired) {
+    service->retired = retired;
+    if (retired) {
+        service->fresh_generation = true;
+        service->rotated = true;
+    }
+}
+
 static void clear_service(struct service_cache *service) {
     if (service->observed) service->rotated = true;
     memset(service->data, 0, service->saved);
@@ -23,11 +31,13 @@ static void clear_service(struct service_cache *service) {
 }
 
 static void handoff_wildcard(const struct service_cache *service, struct service_cache *target) {
+    if (service->retired) return;
     target->due = 0;
-    if (target->observed || !service->saved) return;
+    if (target->retired || target->observed || !service->saved) return;
     memcpy(target->data, service->data, service->saved);
     target->saved = service->saved;
     target->observed = true;
+    if (target->fresh_generation) target->rotated = true;
     target->kind = LISTENER_WILDCARD;
 }
 
@@ -92,7 +102,7 @@ struct listener_plan select_listeners(struct listener_state *state, const struct
         struct service_cache *service = &state->services[i];
         if (!evidence->local[i] && service->kind == LISTENER_SPECIFIC) continue;
         struct service_cache *target = &state->services[representative[i]];
-        if (service->observed) {
+        if (service->observed && !service->retired) {
             if (service->kind != LISTENER_SPECIFIC) handoff_wildcard(service, target);
             else if (!target->observed) target->due = 0;
         }
@@ -135,6 +145,7 @@ size_t register_binding(struct service_registry *registry, const char *ip, int f
     service->saved = 0;
     service->due = 0;
     service->was_local = service->observed = false;
+    service->retired = service->fresh_generation = false;
     service->rotated = reused;
     service->kind = LISTENER_UNKNOWN;
     listeners->v4.specific[i] = listeners->v6.specific[i] = false;
@@ -161,7 +172,13 @@ static void attach_engine(struct service_registry *registry, size_t index, const
     struct binding *binding = &registry->bindings[index];
     const bool same = origin->engine.pid == engine->pid && origin->engine.started == engine->started;
     if (!same || !engine->checks) origin->settled = false;
-    if (!same) origin->metrics_sockets = 0;
+    if (!same) {
+        origin->metrics_sockets = 0;
+        registry->listeners.services[index].due = 0;
+    }
+    if (origin->owner.pid != engine->pid || origin->owner.started != engine->started) origin->sockets = 0;
+    origin->owner = *engine;
+    origin->container_absent = false;
     origin->engine = *engine;
     binding->metrics_port = engine->on_link ? 0 : engine->metrics_port;
     strcpy(binding->metrics_ip, engine->ip);
@@ -198,14 +215,60 @@ static bool attach_configured(struct service_registry *registry, const struct ca
 }
 
 bool observe_engine(struct service_origin *origin, uint64_t current, uint64_t metrics, bool on_link) {
-    if (!origin->settled) {
-        origin->sockets = current;
+    if (!origin->settled || !origin->sockets) {
+        if (current || !origin->owner.container) origin->sockets = current;
         origin->settled = true;
     }
     if (!origin->metrics_sockets) origin->metrics_sockets = metrics;
     origin->metrics_ready = origin->engine.metrics_port &&
         (on_link || (metrics && metrics == origin->metrics_sockets));
     return !current || !origin->sockets || current == origin->sockets;
+}
+
+static bool matches_binding(const struct binding *binding, bool bridge, const struct candidate *candidate) {
+    if (bridge) return binding->port == candidate->port && !strcmp(binding->ip, candidate->ip);
+    if (binding->port == candidate->port && (candidate->wildcard || !strcmp(binding->ip, candidate->ip))) return true;
+    for (size_t i = 0; i < candidate->other_count; ++i) {
+        const struct publication *other = &candidate->others[i];
+        if (binding->port == other->port && (other->wildcard || !strcmp(binding->ip, other->ip))) return true;
+    }
+    return false;
+}
+
+static enum service_presence service_presence(const struct service_origin *origin, const struct binding *binding,
+                                              size_t i, bool selected, const struct listener_evidence *evidence,
+                                              const struct candidate *candidates, size_t count) {
+    bool bridge = origin->owner.on_link && !evidence->local[i];
+    if (origin->duplicate || evidence->group[i] || (!selected && !bridge)) return SERVICE_UNKNOWN;
+    if (evidence->owners[i] == PROCESS_RUNNING) return selected ? SERVICE_PRESENT : SERVICE_UNKNOWN;
+    if (!bridge) {
+        if (evidence->listeners[i] == SOCKET_UNKNOWN) return SERVICE_UNKNOWN;
+        if (evidence->listeners[i] == SOCKET_LISTENING) {
+            if (!origin->owner.container || origin->owner.on_link) return SERVICE_PRESENT;
+            if (!origin->sockets || !evidence->sockets[i]) return SERVICE_UNKNOWN;
+            if (evidence->sockets[i] != origin->sockets) return SERVICE_PRESENT;
+        }
+    }
+    if (origin->owner.pid && evidence->owners[i] != PROCESS_EXITED) return SERVICE_UNKNOWN;
+    if (!origin->owner.container) return SERVICE_ABSENT;
+    if (evidence->inventory == INVENTORY_CACHED && origin->container_absent) return SERVICE_ABSENCE_CACHED;
+    if (evidence->inventory != INVENTORY_FRESH) return SERVICE_UNKNOWN;
+    for (size_t j = 0; j < count; ++j) {
+        if (matches_binding(binding, origin->owner.on_link, &candidates[j])) return SERVICE_UNKNOWN;
+    }
+    return SERVICE_ABSENT;
+}
+
+void confirm_services(struct service_registry *registry, struct listener_plan *plan,
+                      const struct listener_evidence *evidence, const struct candidate *candidates, size_t count) {
+    for (size_t i = 0; i < registry->count; ++i) {
+        struct service_origin *origin = &registry->origins[i];
+        if (origin->duplicate || evidence->group[i]) plan->selected[i] = plan->scrape[i] = false;
+        plan->presence[i] = service_presence(origin, &registry->bindings[i], i, plan->selected[i],
+                                             evidence, candidates, count);
+        origin->container_absent = origin->owner.container &&
+            (plan->presence[i] == SERVICE_ABSENT || plan->presence[i] == SERVICE_ABSENCE_CACHED);
+    }
 }
 
 static const struct candidate *serving_parent(const struct candidate *candidates, size_t count,

@@ -46,6 +46,40 @@
     state.engineLabel = engineLabel
     state.reported = reported
 
+    function retainedRuns(agent, points = state.history.points(agent.id)) {
+        const selected = state.history.selected
+        const marked = new Set()
+        const runs = new Map()
+        const latest = new Map()
+        function observe(observation, included) {
+            for (const endpoint of observation.stopped ?? []) {
+                marked.add(endpoint)
+                if (included) {
+                    runs.delete(endpoint)
+                    latest.delete(endpoint)
+                }
+            }
+            if (!included) return
+            for (const {endpoint, generation, available} of observation.services) {
+                latest.set(endpoint, generation)
+                if (!available) continue
+                if (!runs.has(endpoint)) runs.set(endpoint, new Set())
+                runs.get(endpoint).add(generation)
+            }
+        }
+        for (const {slot, observation} of points) observe(observation, selected === null || slot <= selected)
+        if (selected === null && agent.latest) observe(agent.latest, true)
+        return ({endpoint, generation}) => !marked.has(endpoint) ||
+            latest.get(endpoint) === generation || runs.get(endpoint)?.has(generation)
+    }
+
+    state.retainedRuns = retainedRuns
+
+    function hasRetainedService(agent, points) {
+        const retained = retainedRuns(agent, points)
+        return points.some(point => point.inference.some(retained))
+    }
+
     function absent(kind, field, averaged) {
         return reported(kind, field, averaged) ? "Unavailable" : "Not reported"
     }
@@ -175,7 +209,7 @@
             const point = live ? null : history.point(agent.id, history.selected)
             const services = live ? snapshot.inference.services.filter(row => row.id === agent.id) : point?.inference ?? []
             const points = history.points(agent.id)
-            if (!services.length && points.some(item => item.inference.length)) {
+            if (!services.length && hasRetainedService(agent, points)) {
                 const gap = document.createElement("p")
                 const missing = live ? agent.age_ms >= 1000 : !point
                 gap.textContent = agent.name + (missing ? " · Gap" : " · No service readings")
@@ -185,7 +219,7 @@
                 cards.push(serviceCard(agent, service, live ? agent.latest : point.observation, points, live))
             }
         }
-        totals.hidden = !live || !!spark || snapshot.inference.totals == null
+        totals.hidden = !live || !!spark || !snapshot.inference.services.length || snapshot.inference.totals == null
         if (!totals.hidden) clusterSummary(snapshot.inference.totals)
         rows.replaceChildren(...cards)
         panel.hidden = !cards.length

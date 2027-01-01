@@ -9,6 +9,11 @@ priv struct ServiceSource {
     selected: bool = false
     due: bool = false
     rotated: bool = false
+    absent: bool = false
+    absence_cached: bool = false
+    present: bool = false
+    retired: bool = false
+    fresh_generation: bool = false
     automatic: bool = false
     standard: bool = false
     kind: str = ""
@@ -27,7 +32,7 @@ priv struct ServiceSource {
 
 priv struct Ask { target: u64 = 0, path: str }
 
-priv struct Answer { status: u64 = 0, server: str = "", body: str = "" }
+priv struct Answer { status: u64 = 0, server: str = "", body: str = "", interrupted: bool = false }
 
 priv struct ServiceRead {
     source: ServiceSource
@@ -41,6 +46,8 @@ priv struct ServiceRead {
     naming: bool = false
     rotated: bool = false
     available: bool = false
+    responded: bool = false
+    retired: bool = false
     refused: bool = false
     limited: str = ""
     awaited: u64 = 0
@@ -66,7 +73,7 @@ priv fn takes_group(kind: str) -> bool {
 }
 
 priv fn known_kind(source: ServiceSource, state: ServiceState) -> str {
-    let kind = if !state.answered.is_empty() && present(source) { state.answered.clone() }
+    let kind = if !state.answered.is_empty() && source.present { state.answered.clone() }
                else if !source.process.is_empty() { source.process.clone() }
                else { source.kind.clone() }
     for named in [state.kind.clone(), source.kind.clone()] {
@@ -91,10 +98,6 @@ priv fn forget_engine(mut state: ServiceState) {
     state.confirmed = false
 }
 
-priv fn present(source: ServiceSource) -> bool {
-    !source.process.is_empty() || !source.sockets.is_empty()
-}
-
 priv fn vouched(source: ServiceSource) -> bool {
     !source.process.is_empty() || !source.kind.is_empty()
 }
@@ -116,10 +119,11 @@ priv fn begin_read(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
         read.state.coordination = if takes_group(read.source.process) { read.source.coordination } else { 0 }
     }
     if !read.source.sockets.is_empty() { read.state.sockets = read.source.sockets.clone() }
-    if !read.source.selected || !read.source.due { return [] }
+    if !read.source.selected { return [] }
     read.kind = known_kind(read.source, read.state)
+    if !read.source.due { return [] }
     if !read.kind.is_empty() {
-        if read.state.confirmed && (read.state.answered.is_empty() || present(read.source)) { return ask_readings(mut read, tick) }
+        if read.state.confirmed && (read.state.answered.is_empty() || read.source.present) { return ask_readings(mut read, tick) }
         if read.state.retry_at > tick { return [] }
         read.confirming = true
         return [Ask { path: names_path(read.kind) }]
@@ -172,7 +176,7 @@ priv fn refuse(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
 priv fn ask_readings(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
     let family = engine_family(read.kind)
     if starts_as(read) && (family == "llamacpp" || family == "ollama") && follow_runners(mut read) { return ask_runners(mut read, tick) }
-    if read.state.hold_until > tick && present(read.source) {
+    if read.state.hold_until > tick && read.source.present {
         let limited = read.state.limited.clone()
         return conclude(mut read, limited, tick)
     }
@@ -202,7 +206,7 @@ priv fn ask_metrics(mut read: ServiceRead) -> Vec<Ask> {
 
 priv fn ask_slots(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
     if !starts_as(read) {
-        if read.inventory.is_none() && read.source.sockets.is_empty() { return identify(mut read) }
+        if read.inventory.is_none() && !read.source.present { return identify(mut read) }
         return conclude(mut read, "unconfirmed", tick)
     }
     if read.source.sleeps { return conclude(mut read, "sleep-enabled", tick) }
@@ -251,6 +255,7 @@ priv fn ask_runners(mut read: ServiceRead, tick: u64) -> Vec<Ask> {
 }
 
 priv fn accept_answer(mut read: ServiceRead, ask: Ask, answer: Answer, tick: u64) -> Vec<Ask> {
+    if ask.target == 0 && (answer.status > 0 || answer.interrupted) { read.responded = true }
     if read.identifying { return accept_identity(mut read, answer, tick) }
     if read.confirming { return accept_confirmation(mut read, answer, tick) }
     if read.naming {
@@ -417,12 +422,36 @@ priv fn nothing_loaded(kind: str, body: str) -> bool {
     true
 }
 
+priv fn check_departure(mut read: ServiceRead, tick: u64) {
+    let alive = read.source.selected && (read.source.present || read.responded || read.available)
+    if read.source.retired {
+        read.retired = !alive
+        return
+    }
+    if alive || !read.source.absent || read.state.generation.is_empty() {
+        read.state.absent_endpoint = ""
+        return
+    }
+    if read.state.absent_endpoint != read.source.endpoint || read.state.last_absent + 1 != tick {
+        read.state.absent_endpoint = ""
+        if read.source.absence_cached { return }
+        read.state.absent_endpoint = read.source.endpoint.clone()
+        read.state.absent_since = tick
+    }
+    read.state.last_absent = tick
+    if !read.source.absence_cached && tick - read.state.absent_since >= 30 {
+        read.retired = true
+        read.state = ServiceState {}
+    }
+}
+
 priv fn close_read(mut read: ServiceRead, tick: u64) {
     if read.awaited > 0 {
         read.awaited = 0
         conclude(mut read, "", tick)
     }
     if read.naming && read.inventory.is_none() { read.inventory = .Some("") }
+    check_departure(mut read, tick)
     if !read.available || !read.state.idle || !read.source.runners.is_empty() || read.source.contained ||
        (read.limited != "metrics-off" && read.limited != "runner-unreachable") ||
        (read.kind != "ollama" && read.kind != "llamacpp") || read.source.process.is_empty() { return }

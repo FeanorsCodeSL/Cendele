@@ -63,7 +63,7 @@ class DeploymentCase(HistoryCase):
                                        "remote_ip": self.address(worker), "remote_port": local,
                                        "worker": False, **(serving or {})})
 
-    def send(self, count: int = 1) -> dict:
+    def send(self, count: int = 1, *, stopped: dict[str, list[str]] | None = None) -> dict:
         for _ in range(count):
             self.tick += 1
             for name, node in self.nodes.items():
@@ -75,6 +75,8 @@ class DeploymentCase(HistoryCase):
                 } for endpoint, service in self.services[name].items()]
                 sample = report(self.sessions[name], self.tick, services=services, peers=self.sockets[name])
                 sample["addresses"] = [self.address(name)]
+                if stopped and name in stopped:
+                    sample["stopped"] = stopped[name]
                 self.sender.send((self.start + self.tick) * 1000, node, sample)
         return self.view()
 
@@ -183,6 +185,35 @@ class SeveralGroups(DeploymentCase):
                         self.assert_totals(view, 11)
                     recorded = [self.recorded_rate(view, first + step) for step in (0, 2, 3, 4)]
                     self.assertEqual(recorded, [11, 34, 34, 11])
+
+    def test_stopped_head_releases_its_port_and_a_new_run_needs_a_new_decision(self) -> None:
+        self.serve(HEAD, PRIMARY, 11, kind="vllm", coordination=29501)
+        self.serve(HEAD, SECOND, 13, kind="vllm")
+        self.serve(SOUTH, THIRD, 17, kind="sglang")
+        self.join(NORTH, HEAD, 29501, kind="vllm", reciprocal=False)
+        before = self.send(3)
+        owner = self.assert_match(before, HEAD, PRIMARY, "unresolved", NORTH)
+        self.assert_match(before, HEAD, SECOND, "independent")
+        self.assertEqual(self.decide(owner, "confirm")["status"], "confirmed")
+        self.assert_totals(self.send(), 41)
+
+        del self.services[HEAD][PRIMARY]
+        stopped = self.send(stopped={HEAD: [PRIMARY]})
+        self.assertNotIn((HEAD, PRIMARY), self.matches(stopped))
+        self.assert_match(stopped, HEAD, SECOND, "unresolved", NORTH)
+        self.assert_totals(stopped, 17, partial=True)
+        self.assertEqual({row["endpoint"] for row in stopped["inference"]["services"]}, {SECOND, THIRD})
+
+        self.serve(HEAD, PRIMARY, 23, kind="vllm", coordination=29501, generation="new-run")
+        returned = self.send()
+        replacement = self.assert_match(returned, HEAD, PRIMARY, "unresolved", NORTH)
+        self.assertEqual(replacement["generation"], "new-run")
+        self.assert_match(returned, HEAD, SECOND, "independent")
+        self.assert_totals(returned, 30, partial=True)
+        self.assertEqual(self.decide(replacement, "confirm")["status"], "confirmed")
+        after = self.send()
+        self.assert_totals(after, 53)
+        self.assertEqual([self.recorded_rate(after, tick) for tick in (4, 5)], [41, 17])
 
     def test_two_possible_owners_stay_out_of_the_totals_until_decided(self) -> None:
         for coordination in ({}, {"coordination": 29501}):

@@ -109,6 +109,27 @@ class Spark:
         wait_until(lambda: self.latest()["tick"] >= start + ticks, f"Waiting {ticks} readings", timeout=ticks + 15)
         return start
 
+    def expect_stopped(self, start: int, *endpoints: str) -> None:
+        expected = set(endpoints)
+
+        def retired() -> bool:
+            sample = self.latest()
+            return expected.issubset(sample.get("stopped", []))
+
+        try:
+            wait_until(retired, f"Confirming departure of {endpoints}", timeout=65)
+        except TimeoutError as error:
+            sample = self.latest()
+            raise AssertionError(f"{self.name}: still waiting for {endpoints}, stopped {sample.get('stopped')}, "
+                                 f"services {sample['services']}") from error
+        samples = [point["observation"] for point in self.row()["points"] if point.get("observation")]
+        for endpoint in expected:
+            stopped = [sample for sample in samples if sample["tick"] >= start and endpoint in sample.get("stopped", [])]
+            if not stopped or stopped[0]["tick"] - start < 30:
+                raise AssertionError(f"{endpoint} retired before 30 seconds or lost its stop report")
+            if any(row["endpoint"] == endpoint for sample in stopped for row in sample["services"]):
+                raise AssertionError(f"{endpoint} was reported as both stopped and current")
+
     def uninterrupted(self, endpoint: str, start: int) -> None:
         observations = [point["observation"] for point in self.row()["points"] if point.get("observation")]
         ticks = [row["tick"] for row in observations if row["tick"] >= start]
@@ -269,6 +290,18 @@ def verify_allowed_addresses(spark: Spark) -> None:
     questions = [row for row in host.requests() if row["path"] == "/v1/models"]
     for port in (9302, 9303):
         verify_refusal_retry(port, points, questions)
+    before = spark.services()
+    start = spark.latest()["tick"]
+    host.stop(8000)
+    host.stop(9301)
+    spark.expect_stopped(start, STANDARD, local(9301))
+    remaining = spark.services()
+    if set(remaining) != set(before) - {STANDARD, local(9301)} or remaining[local(9307)].get("limited") != "denied":
+        raise AssertionError(f"A running service disappeared or lost its warning: {remaining}")
+    host.start("vllm", 9301, models=["Elm"])
+    returned = spark.expect(lambda s: s.get(local(9301), {}).get("names") == ["Elm"], "Rediscovering a configured address")
+    if returned[local(9301)]["generation"] == before[local(9301)]["generation"] or STANDARD in returned:
+        raise AssertionError("A restarted service reused its generation or restored another server")
 
 
 def verify_runners(spark: Spark) -> None:
@@ -302,6 +335,7 @@ def verify_runners(spark: Spark) -> None:
         raise AssertionError("A replaced runner continued the count of another")
     host.change(9405, delay={"/metrics": 2})
     spark.expect(lambda s: s[slow].get("missing_seconds", 0) >= 3, "Withholding a slow engine")
+    spark.expect(lambda s: s[slow].get("missing_seconds", 0) >= 32, "Keeping the live but slow engine visible", timeout=48)
     for endpoint in (first, router):
         spark.uninterrupted(endpoint, start)
     if spark.latest()["measurements"].get("memory_available") is None:
@@ -358,6 +392,12 @@ def verify_containers(spark: Spark, network: str) -> None:
         containers[8106].stop(8000)
         spark.expect(lambda s: all(s[endpoint].get("missing_seconds", 0) >= 3 for endpoint in (direct, shown[8106])),
                      "Noticing stopped container engines")
+        spark.expect_stopped(start, direct, shown[8106])
+        containers[8106].start("vllm", 8000, "--host", "0.0.0.0", user=2000, models=["Elm"])
+        returned = spark.expect(lambda s: s.get(shown[8106], {}).get("names") == ["Elm"],
+                                "Discovering the replacement behind the same proxy")
+        if returned[shown[8106]]["generation"] == found[shown[8106]]["generation"] or direct in returned:
+            raise AssertionError("Container restart restored old readings or a stopped neighbor")
         for port in (8100, 8101, 8102, 8103, 11434):
             spark.uninterrupted(local(port), start)
         if any(containers[port].requests() for port in (8104, 8108)):

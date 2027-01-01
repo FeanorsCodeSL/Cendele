@@ -188,6 +188,54 @@ static void lost_specific_address_retains_its_independent_outage(void) {
     puts(__func__);
 }
 
+static void a_retired_alias_never_wakes_or_supplies_history_to_the_representative(void) {
+    for (int kind = LISTENER_UNKNOWN; kind <= LISTENER_WILDCARD; ++kind) {
+        struct listener_state state = {0};
+        state.services[0] = (struct service_cache){.was_local = true, .due = 60};
+        state.services[1] = known_service(kind, "stopped");
+        set_retirement(&state.services[1], true);
+        struct listener_plan plan = select_listeners(&state, pair, 2, &shared, 45);
+        assert(plan.selected[0] && !plan.scrape[0] && !state.services[0].saved);
+        assert(state.services[1].retired && state.services[1].fresh_generation && state.services[1].rotated);
+    }
+    puts(__func__);
+}
+
+static void active_wildcard_handoff_preserves_retirement_then_rotates_a_returning_target(void) {
+    struct service_registry registry = {0};
+    register_binding(&registry, "127.0.0.1", AF_INET, 8104);
+    register_binding(&registry, "10.0.0.5", AF_INET, 8104);
+    struct listener_state *state = &registry.listeners;
+    struct service_cache *target = &state->services[1];
+    struct listener_evidence evidence = shared;
+    evidence.sockets[0] = evidence.sockets[1] = 1234;
+    evidence.listeners[0] = evidence.listeners[1] = SOCKET_LISTENING;
+    state->services[0] = known_service(LISTENER_WILDCARD, "start-1000");
+    set_retirement(target, true);
+    struct listener_plan plan = select_listeners(state, registry.bindings, 2, &evidence, 45);
+    confirm_services(&registry, &plan, &evidence, NULL, 0);
+    assert(plan.presence[0] == SERVICE_PRESENT && plan.presence[1] == SERVICE_UNKNOWN);
+    assert(!plan.selected[1] && !plan.scrape[1] && target->retired);
+    target->due = 60;
+    evidence.local[0] = false;
+    plan = select_listeners(state, registry.bindings, 2, &evidence, 46);
+    confirm_services(&registry, &plan, &evidence, NULL, 0);
+    assert(plan.scrape[1] && plan.presence[1] == SERVICE_PRESENT && !target->saved);
+    assert(target->retired && target->rotated && !state->services[0].saved);
+    set_retirement(target, false);
+    assert(!target->retired && target->fresh_generation && target->rotated);
+    target->rotated = false;
+    evidence.local[0] = true;
+    plan = select_listeners(state, registry.bindings, 2, &evidence, 47);
+    assert(!plan.selected[1] && !target->rotated);
+    state->services[0] = known_service(LISTENER_WILDCARD, "start-1000");
+    evidence.local[0] = false;
+    plan = select_listeners(state, registry.bindings, 2, &evidence, 48);
+    expect_history(target, "start-1000");
+    assert(plan.scrape[1] && target->fresh_generation && target->rotated);
+    puts(__func__);
+}
+
 static struct candidate engine(const char *kind, const char *ip, uint16_t port, uint32_t pid) {
     struct candidate found = {.port = port, .pid = pid, .started = pid};
     snprintf(found.kind, sizeof found.kind, "%s", kind);
@@ -209,6 +257,126 @@ static struct service_registry configured(size_t count) {
         registry.origins[register_binding(&registry, "127.0.0.1", AF_INET, (uint16_t)(8000 + i))].configured = true;
     }
     return registry;
+}
+
+static enum service_presence presence(struct service_registry *registry, struct listener_evidence evidence,
+                                      const struct candidate *replacement) {
+    struct listener_plan plan = select_listeners(&registry->listeners, registry->bindings,
+                                                 registry->count, &evidence, 10);
+    confirm_services(registry, &plan, &evidence, replacement, replacement != NULL);
+    return plan.presence[0];
+}
+
+static void an_empty_local_port_requires_a_definitive_lookup_and_no_live_owner(void) {
+    struct service_registry registry = configured(1);
+    struct listener_evidence evidence = {.local = {true}};
+    assert(presence(&registry, evidence, NULL) == SERVICE_UNKNOWN);
+    evidence.listeners[0] = SOCKET_LISTENING;
+    assert(presence(&registry, evidence, NULL) == SERVICE_PRESENT);
+    evidence.listeners[0] = SOCKET_EMPTY;
+    assert(presence(&registry, evidence, NULL) == SERVICE_ABSENT);
+    struct candidate found = engine("vllm", "127.0.0.1", 8000, 7);
+    attach_engines(&registry, &found, 1, 1);
+    attach_engines(&registry, NULL, 0, 5);
+    assert(presence(&registry, evidence, NULL) == SERVICE_UNKNOWN);
+    evidence.owners[0] = PROCESS_RUNNING;
+    assert(presence(&registry, evidence, NULL) == SERVICE_PRESENT);
+    evidence.owners[0] = PROCESS_EXITED;
+    assert(presence(&registry, evidence, NULL) == SERVICE_ABSENT);
+    evidence.local[0] = false;
+    assert(presence(&registry, evidence, NULL) == SERVICE_UNKNOWN);
+    evidence.listeners[0] = SOCKET_LISTENING;
+    assert(presence(&registry, evidence, NULL) == SERVICE_UNKNOWN);
+    puts(__func__);
+}
+
+static void a_container_requires_exit_and_a_current_inventory_without_a_replacement(void) {
+    for (int direct = 0; direct < 2; ++direct) {
+        struct service_registry registry = configured(0);
+        struct candidate found = engine("vllm", direct ? "10.0.0.5" : "127.0.0.1", 8000, 7);
+        found.container = true;
+        found.on_link = direct;
+        attach_engines(&registry, &found, 1, 1);
+        assert(observe_engine(&registry.origins[0], direct ? 0 : 17, 0, direct));
+        attach_engines(&registry, NULL, 0, 5);
+        struct listener_evidence evidence = {.local = {!direct}, .sockets = {direct ? 0 : 17},
+            .listeners = {direct ? SOCKET_UNKNOWN : SOCKET_LISTENING}, .inventory = INVENTORY_FRESH};
+        assert(presence(&registry, evidence, NULL) == SERVICE_UNKNOWN);
+        evidence.owners[0] = PROCESS_RUNNING;
+        assert(presence(&registry, evidence, NULL) == (direct ? SERVICE_UNKNOWN : SERVICE_PRESENT));
+        evidence.owners[0] = PROCESS_EXITED;
+        evidence.inventory = INVENTORY_CACHED;
+        assert(presence(&registry, evidence, NULL) == SERVICE_UNKNOWN);
+        evidence.inventory = INVENTORY_FRESH;
+        assert(presence(&registry, evidence, NULL) == SERVICE_ABSENT);
+        evidence.inventory = INVENTORY_CACHED;
+        assert(presence(&registry, evidence, NULL) == SERVICE_ABSENCE_CACHED);
+        evidence.inventory = INVENTORY_UNKNOWN;
+        assert(presence(&registry, evidence, NULL) == SERVICE_UNKNOWN);
+        evidence.inventory = INVENTORY_CACHED;
+        assert(presence(&registry, evidence, NULL) == SERVICE_UNKNOWN);
+        evidence.inventory = INVENTORY_FRESH;
+        struct candidate neighbor = engine("ollama", direct ? "127.0.0.1" : "10.0.0.5", 8000, 9);
+        neighbor.wildcard = direct;
+        assert(presence(&registry, evidence, &neighbor) == SERVICE_ABSENT);
+        found.pid = 8;
+        assert(presence(&registry, evidence, &found) == SERVICE_UNKNOWN);
+        evidence.group[0] = true;
+        evidence.local[0] = false;
+        assert(presence(&registry, evidence, NULL) == SERVICE_UNKNOWN);
+        attach_engines(&registry, &found, 1, 9);
+        evidence.group[0] = false;
+        evidence.local[0] = true;
+        evidence.owners[0] = PROCESS_RUNNING;
+        assert(presence(&registry, evidence, NULL) == SERVICE_PRESENT);
+    }
+    puts(__func__);
+}
+
+static void a_known_proxy_alone_does_not_keep_a_service_alive(void) {
+    struct service_registry registry = configured(1);
+    struct candidate found = engine("vllm", "127.0.0.1", 8100, 7);
+    found.container = true;
+    found.others[found.other_count++] = (struct publication){.ip = "127.0.0.1", .port = 8000};
+    attach_engines(&registry, &found, 1, 1);
+    assert(observe_engine(&registry.origins[0], 17, 0, false));
+    attach_engines(&registry, NULL, 0, 5);
+    struct listener_evidence evidence = {.local = {true}, .listeners = {SOCKET_LISTENING}, .sockets = {17},
+        .owners = {PROCESS_EXITED}, .inventory = INVENTORY_FRESH};
+    assert(presence(&registry, evidence, NULL) == SERVICE_ABSENT);
+    found.pid = 8;
+    assert(presence(&registry, evidence, &found) == SERVICE_UNKNOWN);
+    evidence.sockets[0] = 18;
+    assert(presence(&registry, evidence, NULL) == SERVICE_PRESENT);
+    evidence.sockets[0] = 0;
+    assert(presence(&registry, evidence, NULL) != SERVICE_ABSENT);
+    evidence.listeners[0] = SOCKET_UNKNOWN;
+    assert(presence(&registry, evidence, NULL) == SERVICE_UNKNOWN);
+    evidence.listeners[0] = SOCKET_EMPTY;
+    assert(presence(&registry, evidence, NULL) == SERVICE_ABSENT);
+    puts(__func__);
+}
+
+static void a_returning_process_wakes_a_retired_address_before_the_retry_tick(void) {
+    static struct service_registry registry;
+    registry = configured(1);
+    struct candidate service = engine("tensorfold", "127.0.0.1", 8000, 3);
+    struct service_cache *cache = &registry.listeners.services[0];
+    set_retirement(cache, true);
+    cache->due = 47;
+    cache->was_local = true;
+    struct listener_evidence evidence = {.local = {true}, .owners = {PROCESS_RUNNING}};
+    attach_engines(&registry, &service, 1, 44);
+    struct listener_plan plan = select_listeners(&registry.listeners, registry.bindings, 1, &evidence, 44);
+    confirm_services(&registry, &plan, &evidence, &service, 1);
+    assert(plan.presence[0] == SERVICE_PRESENT && plan.scrape[0]);
+    assert(cache->retired && cache->rotated);
+    set_retirement(cache, false);
+    cache->due = 47;
+    attach_engines(&registry, &service, 1, 45);
+    plan = select_listeners(&registry.listeners, registry.bindings, 1, &evidence, 45);
+    assert(!plan.scrape[0]);
+    puts(__func__);
 }
 
 static void engines_come_and_go_without_moving_another_history(void) {
@@ -243,10 +411,12 @@ static void a_full_registry_replaces_only_the_engine_missing_longest(void) {
     const struct candidate one[] = {found[0], found[2]};
     attach_engines(&registry, one, 2, 9);
     attach_engines(&registry, one, 1, 13);
+    set_retirement(&registry.listeners.services[6], true);
     const struct candidate next[] = {found[0], found[3]};
     attach_engines(&registry, next, 2, 17);
     assert(slot(&registry, "127.0.0.1:9002") == MAX_SERVICES && slot(&registry, "127.0.0.1:9004") == 6);
     assert(!registry.listeners.services[6].saved && registry.listeners.services[6].rotated);
+    assert(!registry.listeners.services[6].retired && !registry.listeners.services[6].fresh_generation);
     assert(!registry.listeners.v4.wildcard[6]);
     for (size_t i = 0; i < MAX_SERVICES; ++i) {
         if (i != 6) expect_history(&registry.listeners.services[i], "kept");
@@ -297,11 +467,17 @@ static void one_engine_published_twice_is_one_service(void) {
     assert(registry.count == 2 && registry.origins[0].engine.pid == 1 && !registry.origins[1].engine.pid);
     found.others[found.other_count++] = (struct publication){.ip = "127.0.0.1", .port = 8001};
     registry.listeners.services[1] = known_service(LISTENER_SPECIFIC, "same counters");
+    set_retirement(&registry.listeners.services[1], true);
     for (uint64_t tick = 2; tick < 4; ++tick) {
         attach_engines(&registry, &found, 1, tick);
         assert(registry.count == 2 && registry.origins[0].engine.pid == 1);
         assert(registry.origins[1].duplicate && !registry.origins[1].engine.pid);
         assert(!registry.listeners.services[1].saved && !registry.listeners.services[1].observed);
+        assert(registry.listeners.services[1].retired && registry.listeners.services[1].fresh_generation);
+        struct listener_evidence evidence = {.local = {true, true}, .listeners = {SOCKET_LISTENING, SOCKET_LISTENING}};
+        struct listener_plan plan = select_listeners(&registry.listeners, registry.bindings, 2, &evidence, tick);
+        confirm_services(&registry, &plan, &evidence, &found, 1);
+        assert(!plan.scrape[1] && !plan.selected[1] && plan.presence[1] == SERVICE_UNKNOWN);
     }
     attach_engines(&registry, NULL, 0, 4);
     assert(!registry.origins[1].duplicate);
@@ -364,6 +540,7 @@ int main(void) {
     address_return_wakes_a_binding_without_listener_evidence();
     alias_cannot_overwrite_an_observed_representative();
     lost_specific_address_retains_its_independent_outage();
+    a_returning_process_wakes_a_retired_address_before_the_retry_tick();
     engines_come_and_go_without_moving_another_history();
     a_full_registry_replaces_only_the_engine_missing_longest();
     configured_addresses_always_keep_their_slots();
@@ -371,5 +548,10 @@ int main(void) {
     one_engine_published_twice_is_one_service();
     a_changed_socket_outlives_a_scan_until_the_engine_is_located_again();
     runners_belong_to_the_process_that_started_them();
+    a_retired_alias_never_wakes_or_supplies_history_to_the_representative();
+    active_wildcard_handoff_preserves_retirement_then_rotates_a_returning_target();
+    an_empty_local_port_requires_a_definitive_lookup_and_no_live_owner();
+    a_container_requires_exit_and_a_current_inventory_without_a_replacement();
+    a_known_proxy_alone_does_not_keep_a_service_alive();
     return 0;
 }

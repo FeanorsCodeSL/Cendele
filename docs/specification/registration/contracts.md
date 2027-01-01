@@ -7,7 +7,8 @@ Read this for the shared JSON wire structs in `contracts.blood`, the agent and H
 
 `src/registration/contracts.blood` declares the JSON wire contract in `namespace access` and is compiled into both Hub and agent binaries via `"shared": ["contracts.blood"]` in `src/registration/feature.json`. Fields marked `@std.Json(omit_empty)` are omitted when absent or empty; a measured zero is preserved as `0`. Collection and range limits are owned by [Observation reporting and admission](reporting.md#validate-and-admit-observations-on-the-hub), and per-series freshness keys are owned by [Contact and sensor freshness](../history/freshness.md).
 
-- `Observation`: `version: u64`, `generation: str`, `sequence: u64`, `tick: u64`, `timestamp: u64`, `measurements: Measurement`, `services: Vec<ServiceEvidence>`, `peers: Vec<PeerEvidence>`, optional `addresses: Vec<str>` (host interface IP addresses), and optional `driver: GpuDriver`.
+- `Observation` carries `version: u64`, `generation: str`, `sequence: u64`, `tick: u64`, `timestamp: u64`, `measurements: Measurement`, `services: Vec<ServiceEvidence>`, `peers: Vec<PeerEvidence>`, optional `stopped: Vec<str>`, optional `addresses: Vec<str>` (host interface IP addresses), and optional `driver: GpuDriver`.
+- `stopped` lists endpoints on this Spark whose engines the agent has confirmed stopped. The agent repeats each endpoint while it tracks the stop and omits the field when empty. An omitted service, an absent field and `missing_seconds` alone give no evidence of a stop. The Hub preserves the markers in the latest observation and [retained points](../history/snapshot.md) for [model visibility](../overview/services.md#lines-and-rows).
 - `GpuDriver`: `version: str` (NVIDIA kernel driver version), `source: str` (`shared`, `nvml` or `none`: where GPU readings come from), and `support: str` (`supported`, `unverified`, `unsupported`, or `other` for a machine that is not a DGX Spark).
 - `Measurement`: all fields optional (`omit_empty`): `memory_total: Option<u64>` (bytes), `memory_available: Option<u64>` (bytes), `memory_stall_pct: Option<f64>` (%), `gpu_pct: Option<f64>` (%), `gpu_watts: Option<f64>` (W), `gpu_celsius: Option<f64>` (°C), `system_celsius: Option<f64>` (°C), `agent_memory: Option<u64>` (bytes: resident memory of the agent process; absent from an agent that does not send it), and `network: Vec<NetworkPath>`.
 - `NetworkPath`: `port: str`, `transport: str` (`"ethernet"` or `"rdma"`), optional `rx_bps: Option<f64>` (bytes/s), optional `tx_bps: Option<f64>` (bytes/s), and optional `link: Option<str>`.
@@ -74,6 +75,7 @@ Read this for the shared JSON wire structs in `contracts.blood`, the agent and H
 - `GET /api/v1/snapshot` query read cap in `src/registration/roster.blood`: 2,048 bytes.
 - Browser polling: 1 Hz target cadence (`Math.max(100, 1000 - elapsed)` ms connected, `1000` ms disconnected), at most 1 in-flight request, `3000` ms abort timeout.
 
-## Decision
+## Decisions
 
-[Re-encode admitted observations and poll snapshots over HTTP](../../adr/0300-observation-reencode-and-browser-polling.md)
+- [Remove a service from live views after 30 seconds of confirmed absence](../../adr/0017-confirm-service-departure.md)
+- [Re-encode admitted observations and poll snapshots over HTTP](../../adr/0300-observation-reencode-and-browser-polling.md)

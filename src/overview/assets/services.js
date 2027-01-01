@@ -45,7 +45,8 @@
         let run = agent.runs.get(key)
         if (!run) {
             run = {
-                key, endpoint: service.endpoint, kind: null, names: [], named: -1, averaged: false, style: null, slots: 0,
+                key, endpoint: service.endpoint, generation: service.generation, kind: null, names: [], named: -1,
+                averaged: false, style: null, slots: 0,
                 present: new Uint8Array(span), speeds: new Float64Array(span).fill(NaN), scopes: new Array(span).fill("")
             }
             agent.runs.set(key, run)
@@ -129,7 +130,9 @@
             lines.set(key, line)
         }
         const order = new Intl.Collator("en", {numeric: true})
-        return [...lines.values()].sort((a, b) => order.compare(a.endpoint, b.endpoint) || order.compare(a.key, b.key))
+        const retained = state.retainedRuns(agent)
+        return [...lines.values()].filter(line => line.current || line.runs.some(retained))
+            .sort((a, b) => order.compare(a.endpoint, b.endpoint) || order.compare(a.key, b.key))
     }
 
     function assignStyles(lines) {
@@ -477,7 +480,7 @@
         if (changed || state.snapshot.agents.some(({id}) => !recorded.has(id))) readWindow()
         const shown = shownServices()
         const lines = shown.flatMap(linesOf)
-        if (changed || lines.some(line => !drawn.has(line.key))) {
+        if (changed || lines.length !== drawn.size || lines.some(line => !drawn.has(line.key))) {
             assignStyles(lines)
             drawLines(lines)
         }
